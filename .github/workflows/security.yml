@@ -43,7 +43,7 @@ jobs:
           - language: python
             build-mode: none
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
@@ -66,7 +66,7 @@ jobs:
     name: Security regression suites (TLS, DB, Packages, HTTPS)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Build tools warning-free
         run: make -j"$(nproc)" EXTRA_CFLAGS=-Werror all
@@ -87,7 +87,7 @@ jobs:
     name: Static analysis (cppcheck) & ELF hardening audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install cppcheck & binutils
         run: sudo apt-get update && sudo apt-get install -y cppcheck binutils
