@@ -4051,14 +4051,40 @@ static void gen_stmt(ASTNode *n) {
                     e_mov_r_r(T, RCX, RDX);
                     e_mov_r_r(T, RDX, RAX);
                 } else {
+                    DataType cur_ot = ty(acc);
+                    int dyn_o = (cur_ot == TYPE_GENERIC || is_unresolved_obj_read(acc));
                     e_mov_r_mem(T, RDI, RSP, 8);
                     e_mov_r_mem(T, RSI, RSP, 0);
-                    nc_call_rt(C, RT_OBJ_GET);
+                    if (dyn_o) {
+                        e_push(T, RDI); e_push(T, RSI);
+                        nc_call_rt(C, RT_OBJ_GET_KIND);
+                        e_pop(T, RSI); e_pop(T, RDI);
+                        e_push(T, RAX);
+                        nc_call_rt(C, RT_OBJ_GET);
+                        e_pop(T, RSI);
+                        e_mov_r_r(T, RDI, RAX);
+                        nc_call_rt(C, RT_DYN_BOX);
+                        cur_ot = TYPE_GENERIC;
+                    } else {
+                        nc_call_rt(C, RT_OBJ_GET);
+                    }
                     e_push(T, RAX);
                     DataType out_t = TYPE_INT;
-                    gen_compound_rhs(op, acc, ty(acc), n->right, &out_t);
-                    e_mov_r_imm64(T, RCX, (uint64_t)vk_from_type(out_t));
-                    e_mov_r_r(T, RDX, RAX);
+                    gen_compound_rhs(op, acc, cur_ot, n->right, &out_t);
+                    if (out_t == TYPE_GENERIC) {
+                        e_test_r_r(T, RAX, RAX);
+                        size_t is_n = e_jcc(T, CC_E);
+                        e_mov_r_mem(T, RCX, RAX, DYN_KIND);
+                        e_mov_r_mem(T, RDX, RAX, DYN_VAL);
+                        size_t ok = e_jmp(T);
+                        here(is_n);
+                        e_xor_r_r(T, RDX, RDX);
+                        e_mov_r_imm64(T, RCX, VK_NULL);
+                        here(ok);
+                    } else {
+                        e_mov_r_imm64(T, RCX, (uint64_t)vk_from_type(out_t));
+                        e_mov_r_r(T, RDX, RAX);
+                    }
                 }
                 e_pop(T, RSI); e_pop(T, RDI);
                 e_push(T, RDX);
@@ -4188,14 +4214,40 @@ static void gen_stmt(ASTNode *n) {
                 e_mov_r_r(T, RCX, RDX);
                 e_mov_r_r(T, RDX, RAX);
             } else {
+                DataType cur_ot = ty(n->left);
+                int dyn_o = (cur_ot == TYPE_GENERIC || is_unresolved_obj_read(n->left));
                 e_mov_r_mem(T, RDI, RSP, 8);
                 e_mov_r_mem(T, RSI, RSP, 0);
-                nc_call_rt(C, RT_OBJ_GET);
+                if (dyn_o) {
+                    e_push(T, RDI); e_push(T, RSI);
+                    nc_call_rt(C, RT_OBJ_GET_KIND);
+                    e_pop(T, RSI); e_pop(T, RDI);
+                    e_push(T, RAX);
+                    nc_call_rt(C, RT_OBJ_GET);
+                    e_pop(T, RSI);
+                    e_mov_r_r(T, RDI, RAX);
+                    nc_call_rt(C, RT_DYN_BOX);
+                    cur_ot = TYPE_GENERIC;
+                } else {
+                    nc_call_rt(C, RT_OBJ_GET);
+                }
                 e_push(T, RAX);
                 DataType out_t = TYPE_INT;
-                gen_compound_rhs(op, n->left, ty(n->left), n->right, &out_t);
-                e_mov_r_imm64(T, RCX, (uint64_t)vk_from_type(out_t));
-                e_mov_r_r(T, RDX, RAX);
+                gen_compound_rhs(op, n->left, cur_ot, n->right, &out_t);
+                if (out_t == TYPE_GENERIC) {
+                    e_test_r_r(T, RAX, RAX);
+                    size_t is_n = e_jcc(T, CC_E);
+                    e_mov_r_mem(T, RCX, RAX, DYN_KIND);
+                    e_mov_r_mem(T, RDX, RAX, DYN_VAL);
+                    size_t ok = e_jmp(T);
+                    here(is_n);
+                    e_xor_r_r(T, RDX, RDX);
+                    e_mov_r_imm64(T, RCX, VK_NULL);
+                    here(ok);
+                } else {
+                    e_mov_r_imm64(T, RCX, (uint64_t)vk_from_type(out_t));
+                    e_mov_r_r(T, RDX, RAX);
+                }
             }
             e_pop(T, RSI); e_pop(T, RDI);
             e_push(T, RDX);
