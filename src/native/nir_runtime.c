@@ -2044,15 +2044,15 @@ static void build_sha256(NirModule *m) {
     int h0_off  = nir_intern_bytes(m, H0, sizeof(H0));
     int hex_off = nir_intern_str(m, "0123456789abcdef");
 
-    NirFunc *f = &m->funcs[m->rt_id[NRT_SHA256]];
+    NirFunc *f = &m->funcs[m->rt_id[NRT_SHA256_BUF]];
     int s_len = nir_new_local(f), s_w = nir_new_local(f), s_H = nir_new_local(f);
     int s_pad = nir_new_local(f), s_nblk = nir_new_local(f), s_blk = nir_new_local(f);
     int s_i = nir_new_local(f), s_a = nir_new_local(f), s_b = nir_new_local(f), s_c = nir_new_local(f);
     int s_d = nir_new_local(f), s_e = nir_new_local(f), s_f = nir_new_local(f), s_g = nir_new_local(f);
     int s_h = nir_new_local(f), s_t1 = nir_new_local(f), s_out = nir_new_local(f);
 
-    /* len = strlen(s) */
-    nir_ld_loc(f, V0, 0); rt_call1(f, m, NRT_STRLEN, V0, V0); nir_st_loc(f, s_len, V0);
+    /* len passed as param 1 (binary-safe: allows embedded NUL bytes) */
+    nir_ld_loc(f, V0, 1); nir_st_loc(f, s_len, V0);
     /* alloc W[64] (256B), H[8] (32B), pad (128B) */
     nir_imm(f, V0, 256); rt_call1(f, m, NRT_ALLOC, V0, V0); nir_st_loc(f, s_w, V0);
     nir_imm(f, V0, 32);  rt_call1(f, m, NRT_ALLOC, V0, V0); nir_st_loc(f, s_H, V0);
@@ -2260,6 +2260,71 @@ static void build_sha256(NirModule *m) {
         }
     }
     nir_ret(f, V0);
+
+    /* NRT_SHA256(str) -> NRT_SHA256_BUF(str, strlen(str)) */
+    {
+        NirFunc *sf = &m->funcs[m->rt_id[NRT_SHA256]];
+        nir_ld_loc(sf, V0, 0);
+        rt_call1(sf, m, NRT_STRLEN, V1, V0);
+        nir_ld_loc(sf, V0, 0);
+        rt_call2(sf, m, NRT_SHA256_BUF, V0, V0, V1);
+        nir_ret(sf, V0);
+    }
+    /* NRT_CWD() -> cwd string (or "" on error) */
+    {
+        NirFunc *cf = &m->funcs[m->rt_id[NRT_CWD]];
+        int s_buf = nir_new_local(cf);
+        int L_ok = nir_new_label(cf);
+        nir_imm(cf, V0, 4096); rt_call1(cf, m, NRT_ALLOC, V0, V0); nir_st_loc(cf, s_buf, V0);
+        nir_imm(cf, V1, 4096);
+        nir_arg(cf, 0, V0); nir_arg(cf, 1, V1);
+        nir_sys(cf, V0, NIR_SYS_GETCWD, 2);
+        nir_imm(cf, V1, 0); nir_bin(cf, NIR_GE, V2, V0, V1); nir_jnz(cf, V2, L_ok);
+        nir_rodata(cf, V0, nir_intern_str(m, "")); nir_ret(cf, V0);
+        nir_label(cf, L_ok);
+        nir_ld_loc(cf, V0, s_buf); nir_ret(cf, V0);
+    }
+    /* NRT_SHA256_FILE(path) -> 64-char hex digest of raw bytes, or "" if missing */
+    {
+        NirFunc *ff = &m->funcs[m->rt_id[NRT_SHA256_FILE]];
+        int s_fd = nir_new_local(ff), s_buf = nir_new_local(ff), s_cap = nir_new_local(ff), s_len = nir_new_local(ff);
+        int L_ok = nir_new_label(ff), L_loop = nir_new_label(ff), L_fit = nir_new_label(ff), L_done = nir_new_label(ff);
+        nir_imm(ff, V0, -100); nir_ld_loc(ff, V1, 0); nir_imm(ff, V2, 0); nir_imm(ff, V3, 0);
+        nir_arg(ff, 0, V0); nir_arg(ff, 1, V1); nir_arg(ff, 2, V2); nir_arg(ff, 3, V3);
+        nir_sys(ff, V0, NIR_SYS_OPENAT, 4);
+        nir_st_loc(ff, s_fd, V0);
+        nir_imm(ff, V1, 0); nir_bin(ff, NIR_GE, V2, V0, V1); nir_jnz(ff, V2, L_ok);
+        nir_rodata(ff, V0, nir_intern_str(m, "")); nir_ret(ff, V0);
+
+        nir_label(ff, L_ok);
+        nir_imm(ff, V0, 4096); nir_st_loc(ff, s_cap, V0);
+        rt_call1(ff, m, NRT_ALLOC, V0, V0); nir_st_loc(ff, s_buf, V0);
+        nir_imm(ff, V0, 0); nir_st_loc(ff, s_len, V0);
+
+        nir_label(ff, L_loop);
+        nir_ld_loc(ff, V0, s_len); nir_imm(ff, V1, 1024); nir_bin(ff, NIR_ADD, V2, V0, V1);
+        nir_ld_loc(ff, V3, s_cap); nir_bin(ff, NIR_LT, V4, V2, V3); nir_jnz(ff, V4, L_fit);
+        nir_imm(ff, V4, 1); nir_bin(ff, NIR_SHL, V3, V3, V4); nir_st_loc(ff, s_cap, V3);
+        rt_call1(ff, m, NRT_ALLOC, V2, V3);
+        nir_ld_loc(ff, V1, s_buf); nir_ld_loc(ff, V0, s_len);
+        rt_call3(ff, m, NRT_MEMCPY, V2, V2, V1, V0);
+        nir_st_loc(ff, s_buf, V2);
+        nir_label(ff, L_fit);
+        nir_ld_loc(ff, V0, s_fd);
+        nir_ld_loc(ff, V1, s_buf); nir_ld_loc(ff, V2, s_len); nir_bin(ff, NIR_ADD, V1, V1, V2);
+        nir_ld_loc(ff, V3, s_cap); nir_bin(ff, NIR_SUB, V2, V3, V2);
+        nir_arg(ff, 0, V0); nir_arg(ff, 1, V1); nir_arg(ff, 2, V2);
+        nir_sys(ff, V0, NIR_SYS_READ, 3);
+        nir_imm(ff, V1, 0); nir_bin(ff, NIR_LE, V2, V0, V1); nir_jnz(ff, V2, L_done);
+        nir_ld_loc(ff, V1, s_len); nir_bin(ff, NIR_ADD, V1, V1, V0); nir_st_loc(ff, s_len, V1);
+        nir_jmp(ff, L_loop);
+
+        nir_label(ff, L_done);
+        nir_ld_loc(ff, V0, s_fd); nir_arg(ff, 0, V0); nir_sys(ff, V0, NIR_SYS_CLOSE, 1);
+        nir_ld_loc(ff, V0, s_buf); nir_ld_loc(ff, V1, s_len);
+        rt_call2(ff, m, NRT_SHA256_BUF, V0, V0, V1);
+        nir_ret(ff, V0);
+    }
 }
 
 /* Emit all runtime functions into module `m` */
@@ -2324,6 +2389,9 @@ void nir_emit_runtime(NirModule *m) {
         { NRT_LIST_DIR,    "__rt_list_dir",    1 },
         { NRT_READ_BYTES,  "__rt_read_bytes",  1 },
         { NRT_WRITE_BYTES, "__rt_write_bytes", 2 },
+        { NRT_CWD,         "__rt_cwd",         0 },
+        { NRT_SHA256_BUF,  "__rt_sha256_buf",  2 },
+        { NRT_SHA256_FILE, "__rt_sha256_file", 1 },
         { NRT_SHA256,      "__rt_sha256",      1 },
         { NRT_VAL_STR,     "__rt_val_str",     2 },
         { NRT_ARR_STR,     "__rt_arr_str",     2 },

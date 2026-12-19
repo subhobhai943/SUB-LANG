@@ -28,6 +28,7 @@
 #include "sub_fast.h"
 #include "sub_tls.h"
 #include "sub_db.h"
+#include "sub_gpu.h"
 #include "foreign.h"
 #include <stdio.h>
 #include <stdint.h>
@@ -4530,6 +4531,126 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
 
         /* ---- Database Builtins (SQLite3 + PostgreSQL Wire v3.0) ---- */
 
+        if (fn && strcmp(fn, "gpu_available") == 0) {
+            return make_bool(sub_gpu_probe()->available != 0);
+        }
+        if (fn && strcmp(fn, "gpu_backend") == 0) {
+            return make_str(sub_gpu_probe()->backend);
+        }
+        if (fn && strcmp(fn, "gpu_device_name") == 0) {
+            return make_str(sub_gpu_probe()->device_name);
+        }
+        if (fn && strcmp(fn, "gpu_info") == 0) {
+            const SubGpuInfo *gi = sub_gpu_probe();
+            SubVal r = make_object_val();
+            object_set(r.obj, "available", make_bool(gi->available != 0));
+            object_set(r.obj, "backend", make_str(gi->backend));
+            object_set(r.obj, "device", make_str(gi->device_name));
+            object_set(r.obj, "devices", make_int(gi->device_count));
+            return r;
+        }
+        if (fn && (strcmp(fn, "gpu_vec_add") == 0 || strcmp(fn, "gpu_vec_mul") == 0 ||
+                   strcmp(fn, "gpu_vec_dot") == 0)) {
+            if (node->child_count < 2) runtime_error("%s needs two arrays", fn);
+            SubVal av = eval(node->children[0], env);
+            SubVal bv = eval(node->children[1], env);
+            if (av.type != VAL_ARRAY || !av.arr || bv.type != VAL_ARRAY || !bv.arr) {
+                val_free(av); val_free(bv);
+                runtime_error("%s requires array arguments", fn);
+                return NULL_VAL;
+            }
+            size_t n = (size_t)(av.arr->count < bv.arr->count ? av.arr->count : bv.arr->count);
+            double *da = n ? malloc(n * sizeof(double)) : NULL;
+            double *db = n ? malloc(n * sizeof(double)) : NULL;
+            for (size_t i = 0; i < n; i++) {
+                SubVal xa = av.arr->items[i], xb = bv.arr->items[i];
+                da[i] = (xa.type == VAL_FLOAT) ? xa.fv : (double)val_as_int(xa);
+                db[i] = (xb.type == VAL_FLOAT) ? xb.fv : (double)val_as_int(xb);
+            }
+            val_free(av); val_free(bv);
+            if (strcmp(fn, "gpu_vec_dot") == 0) {
+                double res = n ? sub_gpu_vec_dot(da, db, n) : 0.0;
+                free(da); free(db);
+                return make_float(res);
+            }
+            double *dc = n ? malloc(n * sizeof(double)) : NULL;
+            if (n) {
+                if (strcmp(fn, "gpu_vec_add") == 0) sub_gpu_vec_add(da, db, dc, n);
+                else                                 sub_gpu_vec_mul(da, db, dc, n);
+            }
+            SubVal r = make_array_val();
+            for (size_t i = 0; i < n; i++) array_push(r.arr, make_float(dc[i]));
+            free(da); free(db); free(dc);
+            return r;
+        }
+        if (fn && (strcmp(fn, "gpu_vec_scale") == 0 || strcmp(fn, "gpu_relu") == 0)) {
+            int is_scale = (strcmp(fn, "gpu_vec_scale") == 0);
+            if (node->child_count < (is_scale ? 2 : 1)) runtime_error("%s missing argument", fn);
+            SubVal av = eval(node->children[0], env);
+            double sc = 0.0;
+            if (is_scale) {
+                SubVal sv = eval(node->children[1], env);
+                sc = (sv.type == VAL_FLOAT) ? sv.fv : (double)val_as_int(sv);
+                val_free(sv);
+            }
+            if (av.type != VAL_ARRAY || !av.arr) {
+                val_free(av);
+                runtime_error("%s requires an array argument", fn);
+                return NULL_VAL;
+            }
+            size_t n = (size_t)av.arr->count;
+            double *da = n ? malloc(n * sizeof(double)) : NULL;
+            double *dc = n ? malloc(n * sizeof(double)) : NULL;
+            for (size_t i = 0; i < n; i++) {
+                SubVal x = av.arr->items[i];
+                da[i] = (x.type == VAL_FLOAT) ? x.fv : (double)val_as_int(x);
+            }
+            val_free(av);
+            if (n) {
+                if (is_scale) sub_gpu_vec_scale(da, sc, dc, n);
+                else          sub_gpu_relu(da, dc, n);
+            }
+            SubVal r = make_array_val();
+            for (size_t i = 0; i < n; i++) array_push(r.arr, make_float(dc[i]));
+            free(da); free(dc);
+            return r;
+        }
+        if (fn && strcmp(fn, "gpu_matmul") == 0) {
+            if (node->child_count < 5) runtime_error("gpu_matmul needs (a, b, m, k, n)");
+            SubVal av = eval(node->children[0], env);
+            SubVal bv = eval(node->children[1], env);
+            SubVal mv = eval(node->children[2], env);
+            SubVal kv = eval(node->children[3], env);
+            SubVal nv = eval(node->children[4], env);
+            long long m_dim = val_as_int(mv), k_dim = val_as_int(kv), n_dim = val_as_int(nv);
+            val_free(mv); val_free(kv); val_free(nv);
+            if (av.type != VAL_ARRAY || !av.arr || bv.type != VAL_ARRAY || !bv.arr ||
+                m_dim <= 0 || k_dim <= 0 || n_dim <= 0 ||
+                (size_t)av.arr->count < (size_t)m_dim * (size_t)k_dim ||
+                (size_t)bv.arr->count < (size_t)k_dim * (size_t)n_dim) {
+                val_free(av); val_free(bv);
+                runtime_error("gpu_matmul: invalid matrix dimensions or arrays");
+                return NULL_VAL;
+            }
+            size_t ms = (size_t)m_dim, ks = (size_t)k_dim, ns = (size_t)n_dim;
+            double *da = malloc(ms * ks * sizeof(double));
+            double *db = malloc(ks * ns * sizeof(double));
+            double *dc = malloc(ms * ns * sizeof(double));
+            for (size_t i = 0; i < ms * ks; i++) {
+                SubVal x = av.arr->items[i];
+                da[i] = (x.type == VAL_FLOAT) ? x.fv : (double)val_as_int(x);
+            }
+            for (size_t i = 0; i < ks * ns; i++) {
+                SubVal x = bv.arr->items[i];
+                db[i] = (x.type == VAL_FLOAT) ? x.fv : (double)val_as_int(x);
+            }
+            val_free(av); val_free(bv);
+            sub_gpu_matmul(da, db, dc, ms, ks, ns);
+            SubVal r = make_array_val();
+            for (size_t i = 0; i < ms * ns; i++) array_push(r.arr, make_float(dc[i]));
+            free(da); free(db); free(dc);
+            return r;
+        }
         if (fn && strcmp(fn, "db_sqlite_available") == 0) {
             return make_bool(sub_db_sqlite_available() != 0);
         }

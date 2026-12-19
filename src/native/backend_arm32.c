@@ -154,6 +154,7 @@ static int arm32_sysno(NirSyscallId id) {
         case NIR_SYS_FCHMODAT:   return 333;
         case NIR_SYS_FSTATAT:    return 327;
         case NIR_SYS_GETDENTS64: return 217;
+        case NIR_SYS_GETCWD:     return 183;
         case NIR_SYS_PIPE2:      return 359;
         case NIR_SYS_CLONE:      return 120;
         case NIR_SYS_DUP3:       return 358;

@@ -1,0 +1,18 @@
+# ============================================================
+# SUB Standard Library - gpu
+#
+#   import "gpu"
+#
+# Cross-platform GPU compute API. Probes Vulkan, OpenCL, and
+# CUDA dynamically at runtime with a deterministic multi-arch
+# CPU vector fallback so programs work identically everywhere.
+# ============================================================
+
+fn gpu_is_ready(): bool {
+    return gpu_available()
+}
+
+fn gpu_summary(): string {
+    let info = gpu_info()
+    return str(info["backend"]) + ": " + str(info["device"])
+}

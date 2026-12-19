@@ -972,6 +972,12 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
     if (!strcmp(name, "sha256") && n->child_count >= 1) {
         gen_as(L, n->children[0], TYPE_STRING); call_rt1(L, NRT_SHA256, V0, V0); *out_t = TYPE_STRING; return 1;
     }
+    if (!strcmp(name, "sha256_file") && n->child_count >= 1) {
+        gen_as(L, n->children[0], TYPE_STRING); call_rt1(L, NRT_SHA256_FILE, V0, V0); *out_t = TYPE_STRING; return 1;
+    }
+    if (!strcmp(name, "cwd")) {
+        nir_call(L->F, V0, L->M->rt_id[NRT_CWD], 0); *out_t = TYPE_STRING; return 1;
+    }
     if (!strcmp(name, "exit")) {
         if (n->child_count >= 1) gen_as(L, n->children[0], TYPE_INT);
         else nir_imm(L->F, V0, 0);
@@ -1007,7 +1013,6 @@ static int is_c_backend_only_fn(const char *name) {
            !strcmp(name, "https_respond") || !strcmp(name, "https_request") ||
            !strcmp(name, "https_download") ||
            !strcmp(name, "exec") || !strcmp(name, "exec_argv") ||
-           !strcmp(name, "sha256_file") || !strcmp(name, "cwd") ||
            !strcmp(name, "json_parse") || !strcmp(name, "json_parse_array") ||
            !strcmp(name, "json_stringify") || !strcmp(name, "json_valid") ||
            !strcmp(name, "json_get_str") ||

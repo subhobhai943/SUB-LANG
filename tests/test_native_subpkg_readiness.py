@@ -364,13 +364,20 @@ def test_nir_cross_arches():
 
     def fs_syscall(mem, stdout_buf, stderr_buf, nr, a0, a1, a2, a3, abi):
         if abi == "generic":
-            SYS_OPENAT, SYS_CLOSE, SYS_READ, SYS_MKDIRAT, SYS_UNLINKAT, SYS_GETDENTS64, SYS_WRITE = 56, 57, 63, 34, 35, 61, 64
+            SYS_OPENAT, SYS_CLOSE, SYS_READ, SYS_MKDIRAT, SYS_UNLINKAT, SYS_GETDENTS64, SYS_WRITE, SYS_GETCWD = 56, 57, 63, 34, 35, 61, 64, 17
         elif abi == "arm32":
-            SYS_OPENAT, SYS_CLOSE, SYS_READ, SYS_MKDIRAT, SYS_UNLINKAT, SYS_GETDENTS64, SYS_WRITE = 322, 6, 3, 323, 328, 217, 4
+            SYS_OPENAT, SYS_CLOSE, SYS_READ, SYS_MKDIRAT, SYS_UNLINKAT, SYS_GETDENTS64, SYS_WRITE, SYS_GETCWD = 322, 6, 3, 323, 328, 217, 4, 183
         elif abi == "i386":
-            SYS_OPENAT, SYS_CLOSE, SYS_READ, SYS_MKDIRAT, SYS_UNLINKAT, SYS_GETDENTS64, SYS_WRITE = 295, 6, 3, 296, 301, 220, 4
+            SYS_OPENAT, SYS_CLOSE, SYS_READ, SYS_MKDIRAT, SYS_UNLINKAT, SYS_GETDENTS64, SYS_WRITE, SYS_GETCWD = 295, 6, 3, 296, 301, 220, 4, 183
         else:
             return orig_sys(mem, stdout_buf, stderr_buf, nr, a0, a1, a2, a3, abi)
+
+        if nr == SYS_GETCWD:
+            cb = (os.getcwd() + "\x00").encode("utf-8")
+            if len(cb) > a1:
+                return -34, None
+            mem.write_bytes(a0, cb)
+            return len(cb), None
 
         if nr == SYS_OPENAT:
             path = read_cstr(mem, a1)
@@ -510,6 +517,8 @@ println("list_len:", len(items))
 write_bytes(root + "/b.bin", [65, 66, 67])
 let rb = read_bytes(root + "/b.bin")
 println("bytes:", len(rb), rb[0], rb[1], rb[2])
+println("sha_file:", sha256_file(root + "/b.bin"))
+println("cwd_ok:", len(cwd()) > 0)
 remove(root + "/a.txt")
 remove(root + "/b.bin")
 remove(root + "/sub")
@@ -552,6 +561,8 @@ println("gone:", file_exists(root))
                     "is_dir_dir: true is_dir_file: false\n"
                     "list_len: 2\n"
                     "bytes: 3 65 66 67\n"
+                    "sha_file: b5d4045c3f466fa91fe2cc6abe79232a1a57cdf104f7a26e716e0a1e2789df78\n"
+                    "cwd_ok: true\n"
                     "gone: false\n"
                 )
                 assert rc == 0 and out_s == expected, f"{target} emu rc={rc}: {out_s!r} err={err!r}"

@@ -115,6 +115,7 @@ static int x86_sysno(NirSyscallId id) {
         case NIR_SYS_FCHMODAT:   return 306;
         case NIR_SYS_FSTATAT:    return 300;
         case NIR_SYS_GETDENTS64: return 220;
+        case NIR_SYS_GETCWD:     return 183;
         case NIR_SYS_PIPE2:      return 331;
         case NIR_SYS_CLONE:      return 120;
         case NIR_SYS_DUP3:       return 330;

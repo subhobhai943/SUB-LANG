@@ -736,6 +736,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                                 strcmp(fn_name, "tls_available") == 0 ||
                                 strcmp(fn_name, "tls_close") == 0 ||
                                 strcmp(fn_name, "db_sqlite_available") == 0 ||
+                                strcmp(fn_name, "gpu_available") == 0 ||
                                 strcmp(fn_name, "db_close") == 0 ||
                                 strcmp(fn_name, "db_begin") == 0 ||
                                 strcmp(fn_name, "db_commit") == 0 ||
@@ -751,7 +752,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     node->data_type = TYPE_BOOL;
                     return TYPE_BOOL;
                 }
-                if (fn_name && (strcmp(fn_name, "vec_dot") == 0 ||
+                if (fn_name && (strcmp(fn_name, "vec_dot") == 0 || strcmp(fn_name, "gpu_vec_dot") == 0 ||
                                 strcmp(fn_name, "vec_norm") == 0 ||
                                 strcmp(fn_name, "vec_cosine") == 0)) {
                     for (int i = 0; i < node->child_count; i++)
@@ -894,7 +895,9 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                                 strcmp(fn_name, "tcp_peer") == 0 ||
                                 strcmp(fn_name, "ffi_error") == 0 ||
                                 strcmp(fn_name, "ffi_call_str") == 0 ||
-                                strcmp(fn_name, "ffi_read_str") == 0)) {
+                                strcmp(fn_name, "ffi_read_str") == 0 ||
+                                strcmp(fn_name, "gpu_backend") == 0 ||
+                                strcmp(fn_name, "gpu_device_name") == 0)) {
                     for (int i = 0; i < node->child_count; i++)
                         check_expression_type(node->children[i], table);
                     node->data_type = TYPE_STRING;
@@ -911,11 +914,20 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     return TYPE_BOOL;
                 }
                 /* split() / slice() hand back arrays. */
-                if (fn_name && (strcmp(fn_name, "split") == 0 || strcmp(fn_name, "slice") == 0)) {
+                if (fn_name && (strcmp(fn_name, "split") == 0 || strcmp(fn_name, "slice") == 0 ||
+                                strcmp(fn_name, "gpu_vec_add") == 0 ||
+                                strcmp(fn_name, "gpu_vec_mul") == 0 ||
+                                strcmp(fn_name, "gpu_vec_scale") == 0 ||
+                                strcmp(fn_name, "gpu_relu") == 0 ||
+                                strcmp(fn_name, "gpu_matmul") == 0)) {
                     for (int i = 0; i < node->child_count; i++)
                         check_expression_type(node->children[i], table);
                     node->data_type = TYPE_ARRAY;
                     return TYPE_ARRAY;
+                }
+                if (fn_name && strcmp(fn_name, "gpu_info") == 0) {
+                    node->data_type = TYPE_OBJECT;
+                    return TYPE_OBJECT;
                 }
                 if (fn_name && strcmp(fn_name, "find") == 0) {
                     for (int i = 0; i < node->child_count; i++)
