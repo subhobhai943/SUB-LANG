@@ -573,11 +573,59 @@ println("gone:", file_exists(root))
         emu.handle_linux_syscall = orig_sys
 
 
+def test_native_json_cwd_sha256_file():
+    import hashlib
+    with tempfile.TemporaryDirectory() as d:
+        bin_path = os.path.join(d, "sample.bin")
+        payload = b"\x00\x01\x02SUBPKG\x00\xff\xfe\x00END"
+        with open(bin_path, "wb") as f:
+            f.write(payload)
+        want_sha = hashlib.sha256(payload).hexdigest()
+        missing_path = os.path.join(d, "does_not_exist.bin")
+        prog = (
+            'import "json"\n'
+            'println("jv1=", json_valid("{\\"a\\":[1,true,null]}"))\n'
+            'println("jv2=", json_valid("[1,2,3]"))\n'
+            'println("jv3=", json_valid("{bad"))\n'
+            'println("jv4=", json_valid("{\\"a\\":1} x"))\n'
+            'println("jv5=", json_valid("   "))\n'
+            'let m = json_parse("{\\"name\\":\\"kit\\",\\"port\\":8080,\\"ok\\":true,\\"deps\\":{\\"u\\":\\"^1\\"},\\"tags\\":[\\"a\\",\\"b\\"]}")\n'
+            'println(json_get_str(m, "name", "x"), json_get_str(m, "miss", "fb"))\n'
+            'println(json_get_int(m, "port", 0), json_get_int(m, "miss", 42))\n'
+            'println(json_get_bool(m, "ok", false), json_get_bool(m, "miss", true))\n'
+            'let deps = json_get_obj(m, "deps")\n'
+            'println(json_get_str(deps, "u", ""))\n'
+            'let tags = json_get_arr(m, "tags")\n'
+            'println(len(tags), tags[0], tags[1])\n'
+            'let nums = json_parse_array("[10,20,30]")\n'
+            'println(len(nums), int(nums[0]) + int(nums[1]) + int(nums[2]))\n'
+            'println("cwd=", cwd())\n'
+            f'println("sha=", sha256_file("{bin_path}"))\n'
+            f'println("miss=", len(sha256_file("{missing_path}")))\n'
+        )
+        sb = os.path.join(d, "jcs.sb")
+        exe = os.path.join(d, "jcs")
+        with open(sb, "w") as f:
+            f.write(prog)
+        compile_native(sb, exe)
+        r_nat = run_bin([exe], cwd=d)
+        r_subi = run_bin([SUBI, sb], cwd=d)
+        assert r_nat.returncode == 0, f"jcs native failed ({r_nat.returncode}): {r_nat.stderr}"
+        assert r_subi.returncode == 0, f"jcs subi failed ({r_subi.returncode}): {r_subi.stderr}"
+        assert r_nat.stdout == r_subi.stdout, (
+            f"jcs parity mismatch!\n--- subi ---\n{r_subi.stdout}\n--- native ---\n{r_nat.stdout}"
+        )
+        assert f"sha= {want_sha}\n" in r_nat.stdout
+        assert f"cwd= {os.path.realpath(d)}\n" in r_nat.stdout or f"cwd= {d}\n" in r_nat.stdout
+    print("  PASS native json_valid/json_get_*/json_parse_array + cwd() + sha256_file() parity")
+
+
 if __name__ == "__main__":
     print("=== SUB Native Compiler Readiness Tests ===")
     test_parity_suites()
     test_dyn_try_methods_builtins()
     test_stdlib_subpkg_parity()
+    test_native_json_cwd_sha256_file()
     test_input_and_uncaught_throw()
     test_nir_cross_arches()
     print("ALL NATIVE READINESS TESTS PASSED!")

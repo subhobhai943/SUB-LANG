@@ -151,6 +151,14 @@ typedef enum {
     RT_JSON_PARSE_VAL, /* rdi=&ptr                  -> rax=val, rdx=VK_* */
     RT_JSON_PARSE,     /* rdi=str                   -> rax=val       */
     RT_JSON_STRINGIFY, /* rdi=val, rsi=VK_*         -> rax=json str  */
+    RT_JSON_VALID,     /* rdi=str                   -> rax=0/1       */
+    RT_JSON_GET_STR,   /* rdi=obj, rsi=key, rdx=def -> rax=str       */
+    RT_JSON_GET_INT,   /* rdi=obj, rsi=key, rdx=def -> rax=i64       */
+    RT_JSON_GET_BOOL,  /* rdi=obj, rsi=key, rdx=def -> rax=0/1       */
+    RT_JSON_GET_OBJ,   /* rdi=obj, rsi=key          -> rax=obj       */
+    RT_JSON_GET_ARR,   /* rdi=obj, rsi=key          -> rax=arr       */
+    RT_CWD,            /*                           -> rax=cwd str   */
+    RT_SHA256_FILE,    /* rdi=path                  -> rax=hex64/""  */
     RT_COUNT
 } RtId;
 

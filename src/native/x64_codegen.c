@@ -395,8 +395,12 @@ static int builtin_fixed_type(const char *name, DataType *out) {
         {"starts_with", TYPE_BOOL}, {"ends_with", TYPE_BOOL}, {"substr", TYPE_STRING},
         {"bool", TYPE_BOOL}, {"delete_key", TYPE_BOOL}, {"clear", TYPE_NULL},
         {"slice", TYPE_ARRAY}, {"find", TYPE_INT},
+        {"cwd", TYPE_STRING}, {"sha256_file", TYPE_STRING},
         {"json_parse", TYPE_OBJECT}, {"json_parse_array", TYPE_ARRAY},
-        {"json_stringify", TYPE_STRING},
+        {"json_stringify", TYPE_STRING}, {"json_valid", TYPE_BOOL},
+        {"json_get_str", TYPE_STRING}, {"json_get_int", TYPE_INT},
+        {"json_get_bool", TYPE_BOOL}, {"json_get_obj", TYPE_OBJECT},
+        {"json_get_arr", TYPE_ARRAY},
         {"exec", TYPE_OBJECT}, {"keys", TYPE_ARRAY}, {"object_keys", TYPE_ARRAY},
         {"has_key", TYPE_BOOL}, {"exit", TYPE_VOID},
         {"net_fetch", TYPE_STRING}, {"net_post", TYPE_STRING}, {"net_download", TYPE_INT},
@@ -570,6 +574,8 @@ static DataType elem_type_of(ASTNode *n) {
         if (t != TYPE_UNKNOWN && t != TYPE_AUTO) return t;
     }
     if (n->type == AST_CALL_EXPR && n->value) {
+        if (!strcmp(n->value, "json_get_arr") || !strcmp(n->value, "json_parse_array"))
+            return TYPE_GENERIC;
         if (!strcmp(n->value, "slice") && n->child_count >= 1)
             return elem_type_of(n->children[0]);
         if (!strcmp(n->value, "split") || !strcmp(n->value, "keys") ||
@@ -2298,11 +2304,6 @@ static void gen_call(ASTNode *n) {
         !strcmp(fn, "https_read_request") || !strcmp(fn, "https_send_response") ||
         !strcmp(fn, "https_respond") || !strcmp(fn, "https_request") ||
         !strcmp(fn, "https_download") || !strcmp(fn, "exec_argv") ||
-        !strcmp(fn, "sha256_file") || !strcmp(fn, "cwd") ||
-        !strcmp(fn, "json_valid") ||
-        !strcmp(fn, "json_get_str") ||
-        !strcmp(fn, "json_get_int") || !strcmp(fn, "json_get_bool") ||
-        !strcmp(fn, "json_get_obj") || !strcmp(fn, "json_get_arr") ||
         !strcmp(fn, "db_sqlite_available") || !strcmp(fn, "db_sqlite_version") ||
         !strcmp(fn, "db_last_error") || !strcmp(fn, "db_open") ||
         !strcmp(fn, "sqlite_open") || !strcmp(fn, "pg_connect") ||
@@ -2666,6 +2667,76 @@ static void gen_call(ASTNode *n) {
         e_mov_r_r(T, RDI, RAX);
         e_mov_r_r(T, RSI, RDX);
         nc_call_rt(C, RT_JSON_STRINGIFY);
+        return;
+    }
+    if (!strcmp(fn, "json_valid") && a0) {
+        gen_as(a0, TYPE_STRING);
+        e_mov_r_r(T, RDI, RAX);
+        nc_call_rt(C, RT_JSON_VALID);
+        return;
+    }
+    if (!strcmp(fn, "json_get_str") && n->child_count >= 3) {
+        gen_as(a0, TYPE_OBJECT);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_push(T, RAX);
+        gen_as(n->children[2], TYPE_STRING);
+        e_mov_r_r(T, RDX, RAX);
+        e_pop(T, RSI);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_JSON_GET_STR);
+        return;
+    }
+    if (!strcmp(fn, "json_get_int") && n->child_count >= 3) {
+        gen_as(a0, TYPE_OBJECT);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_push(T, RAX);
+        gen_as(n->children[2], TYPE_INT);
+        e_mov_r_r(T, RDX, RAX);
+        e_pop(T, RSI);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_JSON_GET_INT);
+        return;
+    }
+    if (!strcmp(fn, "json_get_bool") && n->child_count >= 3) {
+        gen_as(a0, TYPE_OBJECT);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_push(T, RAX);
+        gen_as(n->children[2], TYPE_BOOL);
+        e_mov_r_r(T, RDX, RAX);
+        e_pop(T, RSI);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_JSON_GET_BOOL);
+        return;
+    }
+    if (!strcmp(fn, "json_get_obj") && n->child_count >= 2) {
+        gen_as(a0, TYPE_OBJECT);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_mov_r_r(T, RSI, RAX);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_JSON_GET_OBJ);
+        return;
+    }
+    if (!strcmp(fn, "json_get_arr") && n->child_count >= 2) {
+        gen_as(a0, TYPE_OBJECT);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_mov_r_r(T, RSI, RAX);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_JSON_GET_ARR);
+        return;
+    }
+    if (!strcmp(fn, "cwd")) {
+        nc_call_rt(C, RT_CWD);
+        return;
+    }
+    if (!strcmp(fn, "sha256_file") && a0) {
+        gen_as(a0, TYPE_STRING);
+        e_mov_r_r(T, RDI, RAX);
+        nc_call_rt(C, RT_SHA256_FILE);
         return;
     }
     if (!strcmp(fn, "bool")) {

@@ -6724,6 +6724,268 @@ static void emit_json_stringify(NCtx *c) {
     e_ret(T);
 }
 
+/* -> rax=current working directory string (or "" on error) */
+static void emit_cwd(NCtx *c) {
+    if (c->os == X64_OS_WINDOWS) {
+        nc_load_cstr(c, RAX, "");
+        e_ret(T);
+        return;
+    }
+    e_push(T, R12);
+    e_mov_r_imm64(T, RDI, 4096);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, R12, RAX);
+    e_mov_r_r(T, RDI, R12);
+    e_mov_r_imm64(T, RSI, 4096);
+    e_mov_r_imm64(T, RAX, 79);           /* sys_getcwd */
+    e_syscall(T);
+    e_test_r_r(T, RAX, RAX);
+    size_t ok = e_jcc(T, CC_NS);
+    nc_load_cstr(c, RAX, "");
+    size_t done = e_jmp(T);
+    here(c, ok);
+    e_mov_r_r(T, RAX, R12);
+    here(c, done);
+    e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=path -> rax=64-char lowercase hex SHA-256 of raw file bytes, or "" if missing */
+static void emit_sha256_file(NCtx *c) {
+    if (c->os == X64_OS_WINDOWS) {
+        nc_load_cstr(c, RAX, "");
+        e_ret(T);
+        return;
+    }
+    e_push(T, RBX); e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_sub_r_imm(T, RSP, 40);             /* out32 at [RSP..RSP+31] */
+
+    /* openat(AT_FDCWD=-100, path, O_RDONLY=0, 0) */
+    e_mov_r_r(T, RSI, RDI);
+    e_mov_r_imm64(T, RDI, (uint64_t)-100);
+    e_xor_r_r(T, RDX, RDX);
+    e_xor_r_r(T, R10, R10);
+    e_mov_r_imm64(T, RAX, 257);          /* sys_openat */
+    e_syscall(T);
+    e_test_r_r(T, RAX, RAX);
+    size_t open_ok = e_jcc(T, CC_NS);
+    nc_load_cstr(c, RAX, "");
+    size_t done_fail = e_jmp(T);
+
+    here(c, open_ok);
+    e_mov_r_r(T, R12, RAX);              /* fd */
+    e_mov_r_imm64(T, R14, 4096);         /* cap */
+    e_mov_r_r(T, RDI, R14);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, R13, RAX);              /* buf */
+    e_xor_r_r(T, R15, R15);              /* len */
+
+    size_t rloop = T->len;
+    e_mov_r_r(T, RAX, R14);
+    e_sub_r_r(T, RAX, R15);
+    e_cmp_r_imm(T, RAX, 1024);
+    size_t have_room = e_jcc(T, CC_AE);
+    e_shl_r_imm8(T, R14, 1);
+    e_mov_r_r(T, RDI, R14);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, RBX, RAX);
+    e_mov_r_r(T, RDI, RBX);
+    e_mov_r_r(T, RSI, R13);
+    e_mov_r_r(T, RDX, R15);
+    nc_call_rt(c, RT_MEMCPY);
+    e_mov_r_r(T, R13, RBX);
+    here(c, have_room);
+
+    e_mov_r_r(T, RDI, R12);
+    e_mov_r_r(T, RSI, R13); e_add_r_r(T, RSI, R15);
+    e_mov_r_r(T, RDX, R14); e_sub_r_r(T, RDX, R15);
+    e_xor_r_r(T, RAX, RAX);              /* sys_read */
+    e_syscall(T);
+    e_test_r_r(T, RAX, RAX);
+    size_t rdone = e_jcc(T, CC_LE);
+    e_add_r_r(T, R15, RAX);
+    size_t rback = e_jmp(T); e_patch_rel32(T, rback, rloop);
+
+    here(c, rdone);
+    e_mov_r_r(T, RDI, R12);
+    e_mov_r_imm64(T, RAX, 3);            /* sys_close */
+    e_syscall(T);
+
+    e_mov_r_r(T, RDI, R13);
+    e_mov_r_r(T, RSI, R15);
+    e_mov_r_r(T, RDX, RSP);
+    nc_call_rt(c, RT_SHA256_RAW);
+    e_mov_r_r(T, RDI, RSP);
+    emit_hex32_inline(c);
+
+    here(c, done_fail);
+    e_add_r_imm(T, RSP, 40);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12); e_pop(T, RBX);
+    e_ret(T);
+}
+
+/* rdi=str -> rax=1 if valid JSON, 0 otherwise */
+static void emit_json_valid(NCtx *c) {
+    e_push(T, RBP);
+    e_mov_r_r(T, RBP, RSP);
+    e_push(T, RBX); e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_test_r_r(T, RDI, RDI);
+    size_t bad_null = e_jcc(T, CC_E);
+
+    /* Push exception handler frame so RT_DIE from RT_JSON_PARSE returns 0 */
+    nc_load_bss(c, R11, X64_BSS_EX_TOP);
+    e_mov_r_mem(T, RCX, R11, 0);
+    e_cmp_r_imm(T, RCX, X64_EX_MAX_DEPTH);
+    size_t bad_depth = e_jcc(T, CC_AE);
+    e_mov_r_r(T, RDX, RCX);
+    e_shl_r_imm8(T, RDX, 6);
+    nc_load_bss(c, R10, X64_BSS_EX_STACK);
+    e_add_r_r(T, R10, RDX);
+    e_mov_mem_r(T, R10, 0,  RSP);
+    e_mov_mem_r(T, R10, 8,  RBP);
+    buf_u8(T, 0x48); buf_u8(T, 0x8D); buf_u8(T, 0x15);
+    size_t rip_patch = T->len;
+    buf_u32(T, 0);
+    e_mov_mem_r(T, R10, 16, RDX);
+    e_mov_mem_r(T, R10, 24, RBX);
+    e_mov_mem_r(T, R10, 32, R12);
+    e_mov_mem_r(T, R10, 40, R13);
+    e_mov_mem_r(T, R10, 48, R14);
+    e_mov_mem_r(T, R10, 56, R15);
+    e_add_r_imm(T, RCX, 1);
+    e_mov_mem_r(T, R11, 0, RCX);
+
+    nc_call_rt(c, RT_JSON_PARSE);
+
+    /* Pop handler frame on valid JSON */
+    nc_load_bss(c, R11, X64_BSS_EX_TOP);
+    e_mov_r_mem(T, RCX, R11, 0);
+    e_sub_r_imm(T, RCX, 1);
+    e_mov_mem_r(T, R11, 0, RCX);
+    e_mov_r_imm64(T, RAX, 1);
+    size_t done = e_jmp(T);
+
+    here(c, rip_patch);
+    here(c, bad_null);
+    here(c, bad_depth);
+    e_xor_r_r(T, RAX, RAX);
+
+    here(c, done);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12); e_pop(T, RBX);
+    e_pop(T, RBP);
+    e_ret(T);
+}
+
+/* rdi=obj, rsi=key, rdx=default_str -> rax=str */
+static void emit_json_get_str(NCtx *c) {
+    e_push(T, R12);
+    e_mov_r_r(T, R12, RDX);
+    e_test_r_r(T, RDI, RDI);
+    size_t miss0 = e_jcc(T, CC_E);
+    nc_call_rt(c, RT_OBJ_FIND);
+    e_test_r_r(T, RAX, RAX);
+    size_t miss1 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RSI, RAX, SLOT_KIND);
+    e_cmp_r_imm(T, RSI, VK_NULL);
+    size_t miss2 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RDI, RAX, SLOT_VAL);
+    nc_call_rt(c, RT_VAL_STR);
+    size_t done = e_jmp(T);
+    here(c, miss0); here(c, miss1); here(c, miss2);
+    e_mov_r_r(T, RAX, R12);
+    here(c, done);
+    e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=obj, rsi=key, rdx=default_int -> rax=i64 */
+static void emit_json_get_int(NCtx *c) {
+    e_push(T, R12);
+    e_mov_r_r(T, R12, RDX);
+    e_test_r_r(T, RDI, RDI);
+    size_t miss0 = e_jcc(T, CC_E);
+    nc_call_rt(c, RT_OBJ_FIND);
+    e_test_r_r(T, RAX, RAX);
+    size_t miss1 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RSI, RAX, SLOT_KIND);
+    e_mov_r_mem(T, RDI, RAX, SLOT_VAL);
+    e_cmp_r_imm(T, RSI, VK_INT);    size_t is_i = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_BOOL);   size_t is_b = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_FLOAT);  size_t is_f = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_STRING); size_t is_s = e_jcc(T, CC_E);
+    size_t miss2 = e_jmp(T);
+    here(c, is_i); here(c, is_b);
+    e_mov_r_r(T, RAX, RDI); size_t done0 = e_jmp(T);
+    here(c, is_f);
+    e_movq_x_r(T, XMM0, RDI); e_cvttsd2si(T, RAX, XMM0); size_t done1 = e_jmp(T);
+    here(c, is_s);
+    nc_call_rt(c, RT_STRTOL); size_t done2 = e_jmp(T);
+    here(c, miss0); here(c, miss1); here(c, miss2);
+    e_mov_r_r(T, RAX, R12);
+    here(c, done0); here(c, done1); here(c, done2);
+    e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=obj, rsi=key, rdx=default_bool -> rax=0/1 */
+static void emit_json_get_bool(NCtx *c) {
+    e_push(T, R12);
+    e_mov_r_r(T, R12, RDX);
+    e_test_r_r(T, RDI, RDI);
+    size_t miss0 = e_jcc(T, CC_E);
+    nc_call_rt(c, RT_OBJ_FIND);
+    e_test_r_r(T, RAX, RAX);
+    size_t miss1 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RSI, RAX, SLOT_KIND);
+    e_cmp_r_imm(T, RSI, VK_NULL);
+    size_t miss2 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RDI, RAX, SLOT_VAL);
+    nc_call_rt(c, RT_BOOL_VAL);
+    size_t done = e_jmp(T);
+    here(c, miss0); here(c, miss1); here(c, miss2);
+    e_mov_r_r(T, RAX, R12);
+    here(c, done);
+    e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=obj, rsi=key -> rax=obj (or empty obj) */
+static void emit_json_get_obj(NCtx *c) {
+    e_test_r_r(T, RDI, RDI);
+    size_t miss0 = e_jcc(T, CC_E);
+    nc_call_rt(c, RT_OBJ_FIND);
+    e_test_r_r(T, RAX, RAX);
+    size_t miss1 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RSI, RAX, SLOT_KIND);
+    e_cmp_r_imm(T, RSI, VK_OBJECT);
+    size_t miss2 = e_jcc(T, CC_NE);
+    e_mov_r_mem(T, RAX, RAX, SLOT_VAL);
+    e_ret(T);
+    here(c, miss0); here(c, miss1); here(c, miss2);
+    e_mov_r_imm64(T, RDI, 4);
+    nc_call_rt(c, RT_OBJ_NEW);
+    e_ret(T);
+}
+
+/* rdi=obj, rsi=key -> rax=arr (or empty arr) */
+static void emit_json_get_arr(NCtx *c) {
+    e_test_r_r(T, RDI, RDI);
+    size_t miss0 = e_jcc(T, CC_E);
+    nc_call_rt(c, RT_OBJ_FIND);
+    e_test_r_r(T, RAX, RAX);
+    size_t miss1 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RSI, RAX, SLOT_KIND);
+    e_cmp_r_imm(T, RSI, VK_ARRAY);
+    size_t miss2 = e_jcc(T, CC_NE);
+    e_mov_r_mem(T, RAX, RAX, SLOT_VAL);
+    e_ret(T);
+    here(c, miss0); here(c, miss1); here(c, miss2);
+    e_mov_r_imm64(T, RDI, 4);
+    e_mov_r_imm64(T, RSI, AK_DYNAMIC);
+    nc_call_rt(c, RT_ARR_NEW);
+    e_ret(T);
+}
+
 /* ----------------------------------------------------------------
    Driver
    ---------------------------------------------------------------- */
@@ -6840,6 +7102,14 @@ void nc_emit_runtime(NCtx *c) {
         { RT_JSON_PARSE_VAL,  emit_json_parse_val },
         { RT_JSON_PARSE,      emit_json_parse },
         { RT_JSON_STRINGIFY,  emit_json_stringify },
+        { RT_JSON_VALID,      emit_json_valid },
+        { RT_JSON_GET_STR,    emit_json_get_str },
+        { RT_JSON_GET_INT,    emit_json_get_int },
+        { RT_JSON_GET_BOOL,   emit_json_get_bool },
+        { RT_JSON_GET_OBJ,    emit_json_get_obj },
+        { RT_JSON_GET_ARR,    emit_json_get_arr },
+        { RT_CWD,             emit_cwd },
+        { RT_SHA256_FILE,     emit_sha256_file },
     };
     int n = (int)(sizeof(routines) / sizeof(routines[0]));
     for (int i = 0; i < n; i++) {
