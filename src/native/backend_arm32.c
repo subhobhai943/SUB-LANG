@@ -699,11 +699,17 @@ static int nir_emit_arm32_os(const NirModule *m, const char *out_path,
 
     size_t entry_off = C.code.len;
     arm_imm32(&C, AR_BSS, NIR_BSS_BASE);
-    arm_ldr32(&C, AR_R0, AR_SP, 0);
-    arm_dp_imm(&C, ARM_AL, 13, 0, AR_R1, 0, 0);
+    arm_ldr32(&C, AR_R0, AR_SP, 0);                 /* r0 = argc */
+    arm_dp_imm(&C, ARM_AL, 13, 0, AR_R1, 0, 0);     /* r1 = 0 */
     arm_st64(&C, AR_R0, AR_R1, AR_BSS, NIR_BSS_ARGC);
-    arm_addr_off(&C, AR_R0, AR_SP, 4);
-    arm_st64(&C, AR_R0, AR_R1, AR_BSS, NIR_BSS_ARGV);
+    arm_addr_off(&C, AR_R2, AR_SP, 4);              /* r2 = argv */
+    arm_st64(&C, AR_R2, AR_R1, AR_BSS, NIR_BSS_ARGV);
+    arm_dp_imm(&C, ARM_AL, 4, 0, AR_R0, AR_R0, 1);  /* add r0, r0, #1 */
+    emit32(&C, (ARM_AL << 28) | (13u << 21) | (AR_R0 << 12) | (2u << 7) | AR_R0); /* lsl r0, r0, #2 */
+    emit32(&C, (ARM_AL << 28) | (4u << 21) | (AR_R2 << 16) | (AR_R2 << 12) | AR_R0); /* add r2, r2, r0 */
+    arm_st64(&C, AR_R2, AR_R1, AR_BSS, NIR_BSS_ENVP);
+    arm_dp_imm(&C, ARM_AL, 13, 0, AR_R0, 0, 4);     /* mov r0, #4 */
+    arm_st64(&C, AR_R0, AR_R1, AR_BSS, NIR_BSS_PTRSZ);
     push_fix(&C.fn_fix, &C.nfn_fix, &C.cfn_fix, (ArmFix){ C.code.len, m->entry_func, ARM_AL, 1 });
     emit32(&C, 0xEB000000u);
     arm_dp_imm(&C, ARM_AL, 13, 0, AR_R0, 0, 0);

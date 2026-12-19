@@ -51,7 +51,14 @@ typedef struct LoopCtx {
     size_t *brk;  int nbrk,  cbrk;
     size_t *cont; int ncont, ccont;
     int is_switch;   /* catches `break`, but `continue` belongs to a loop */
+    int finally_depth; /* enclosing finally depth when this loop was entered */
 } LoopCtx;
+
+typedef struct FinallyCtx {
+    struct FinallyCtx *prev;
+    ASTNode *body;
+    int depth;
+} FinallyCtx;
 
 typedef struct { char *name; ASTNode *decl; } FnRec;
 
@@ -75,6 +82,7 @@ static struct {
     int      ret_nullable;
     size_t  *rets;   int nrets, crets;
     LoopCtx *loop;
+    FinallyCtx *fin;
 } F;
 
 static FnRec *g_fns; static int g_nfns, g_cfns;
@@ -317,9 +325,22 @@ static ASTNode *fn_find(const char *name) {
     return NULL;
 }
 
+static int is_json_stdlib_fn_x64(const char *name) {
+    if (!name) return 0;
+    if (strncmp(name, "_json_", 6) == 0) return 1;
+    return strcmp(name, "json_parse") == 0 ||
+           strcmp(name, "json_parse_array") == 0 ||
+           strcmp(name, "json_stringify") == 0 ||
+           strcmp(name, "json_get_str") == 0 ||
+           strcmp(name, "json_get_int") == 0 ||
+           strcmp(name, "json_get_bool") == 0 ||
+           strcmp(name, "json_get_obj") == 0 ||
+           strcmp(name, "json_get_arr") == 0;
+}
+
 static void fn_register(ASTNode *n) {
     if (!n) return;
-    if (n->type == AST_FUNCTION_DECL && n->value) {
+    if (n->type == AST_FUNCTION_DECL && n->value && !is_json_stdlib_fn_x64(n->value)) {
         if (g_nfns == g_cfns) g_fns = grow(g_fns, &g_cfns, sizeof(FnRec));
         g_fns[g_nfns].name = strdup(n->value);
         g_fns[g_nfns].decl = n;
@@ -368,8 +389,14 @@ static int builtin_fixed_type(const char *name, DataType *out) {
         {"read_file", TYPE_STRING}, {"sha256", TYPE_STRING}, {"write_file", TYPE_INT},
         {"append_file", TYPE_INT}, {"read_bytes", TYPE_ARRAY}, {"write_bytes", TYPE_INT},
         {"file_exists", TYPE_BOOL}, {"is_dir", TYPE_BOOL}, {"mkdir", TYPE_BOOL},
-        {"list_dir", TYPE_ARRAY}, {"remove", TYPE_BOOL}, {"rename", TYPE_BOOL},
+        {"list_dir", TYPE_ARRAY}, {"rename", TYPE_BOOL},
         {"chmod", TYPE_BOOL}, {"env", TYPE_STRING}, {"args", TYPE_ARRAY},
+        {"input", TYPE_STRING}, {"hmac_sha256", TYPE_STRING}, {"ct_equal", TYPE_BOOL},
+        {"starts_with", TYPE_BOOL}, {"ends_with", TYPE_BOOL}, {"substr", TYPE_STRING},
+        {"bool", TYPE_BOOL}, {"delete_key", TYPE_BOOL}, {"clear", TYPE_NULL},
+        {"slice", TYPE_ARRAY}, {"find", TYPE_INT},
+        {"json_parse", TYPE_OBJECT}, {"json_parse_array", TYPE_ARRAY},
+        {"json_stringify", TYPE_STRING},
         {"exec", TYPE_OBJECT}, {"keys", TYPE_ARRAY}, {"object_keys", TYPE_ARRAY},
         {"has_key", TYPE_BOOL}, {"exit", TYPE_VOID},
         {"net_fetch", TYPE_STRING}, {"net_post", TYPE_STRING}, {"net_download", TYPE_INT},
@@ -411,6 +438,7 @@ static DataType ty(ASTNode *n) {
         if (lt == TYPE_OBJECT || (n->left && infer_expr_type(n->left) == TYPE_OBJECT))
             return infer_expr_type(n);
         if (lt == TYPE_STRING) return TYPE_STRING;
+        if (lt == TYPE_GENERIC) return TYPE_GENERIC;
         return elem_type_of(n->left);
     }
     case AST_MEMBER_ACCESS:
@@ -429,6 +457,10 @@ static DataType ty(ASTNode *n) {
                    !strcmp(op, "<<") || !strcmp(op, ">>")))
             return TYPE_INT;
         DataType lt = ty(n->left), rt = ty(n->right);
+        if ((lt == TYPE_GENERIC || rt == TYPE_GENERIC) && op &&
+            (!strcmp(op, "+") || !strcmp(op, "-") || !strcmp(op, "*") ||
+             !strcmp(op, "/") || !strcmp(op, "%")))
+            return TYPE_GENERIC;
         if (op && !strcmp(op, "+") && (lt == TYPE_STRING || rt == TYPE_STRING))
             return TYPE_STRING;
         if (op && !strcmp(op, "**")) {
@@ -449,23 +481,46 @@ static DataType ty(ASTNode *n) {
         if (a == b) return a;
         if (a == TYPE_UNKNOWN || a == TYPE_NULL) return b;
         if (b == TYPE_UNKNOWN || b == TYPE_NULL) return a;
-        return num_merge(a, b);
+        if ((a == TYPE_INT || a == TYPE_FLOAT) && (b == TYPE_INT || b == TYPE_FLOAT))
+            return num_merge(a, b);
+        return TYPE_GENERIC;
     }
     case AST_CALL_EXPR: {
         DataType t;
-        if (n->value && builtin_fixed_type(n->value, &t)) return t;
-        if (n->value && (!strcmp(n->value, "abs") || !strcmp(n->value, "min") ||
-                         !strcmp(n->value, "max"))) {
+        const char *cname = n->value;
+        if (!cname && n->left && n->left->type == AST_MEMBER_ACCESS && n->left->value) {
+            const char *m = n->left->value;
+            if (!strcmp(m, "trim") || !strcmp(m, "lower") || !strcmp(m, "upper") ||
+                !strcmp(m, "substring") || !strcmp(m, "substr") || !strcmp(m, "replace") ||
+                !strcmp(m, "join") || !strcmp(m, "char_at"))
+                return TYPE_STRING;
+            if (!strcmp(m, "length") || !strcmp(m, "find"))
+                return TYPE_INT;
+            if (!strcmp(m, "contains") || !strcmp(m, "starts_with") ||
+                !strcmp(m, "ends_with") || !strcmp(m, "has_key") || !strcmp(m, "delete_key"))
+                return TYPE_BOOL;
+            if (!strcmp(m, "split") || !strcmp(m, "slice") || !strcmp(m, "keys"))
+                return TYPE_ARRAY;
+            if (!strcmp(m, "push") || !strcmp(m, "append") || !strcmp(m, "clear"))
+                return TYPE_NULL;
+            if (!strcmp(m, "pop") || !strcmp(m, "remove"))
+                return elem_type_of(n->left->left);
+        }
+        if (cname && builtin_fixed_type(cname, &t)) return t;
+        if (cname && !strcmp(cname, "remove"))
+            return n->child_count >= 2 ? elem_type_of(n->children[0]) : TYPE_BOOL;
+        if (cname && (!strcmp(cname, "abs") || !strcmp(cname, "min") ||
+                      !strcmp(cname, "max"))) {
             DataType a = ty(n->child_count > 0 ? n->children[0] : NULL);
             DataType b = n->child_count > 1 ? ty(n->children[1]) : a;
             return num_merge(a, b);
         }
-        if (n->value && !strcmp(n->value, "pop") && n->child_count > 0)
+        if (cname && !strcmp(cname, "pop") && n->child_count > 0)
             return elem_type_of(n->children[0]);
-        if (n->value && (!strcmp(n->value, "push") ||
-                         !strcmp(n->value, "append")))
+        if (cname && (!strcmp(cname, "push") ||
+                      !strcmp(cname, "append")))
             return TYPE_NULL;
-        ASTNode *d = fn_find(n->value);
+        ASTNode *d = fn_find(cname);
         if (d && d->data_type != TYPE_UNKNOWN && d->data_type != TYPE_AUTO)
             return d->data_type;
         break;
@@ -473,9 +528,11 @@ static DataType ty(ASTNode *n) {
     default: break;
     }
     DataType t = infer_expr_type(n);
-    if (t == TYPE_AUTO || t == TYPE_GENERIC) t = TYPE_UNKNOWN;
+    if (t == TYPE_AUTO) t = TYPE_UNKNOWN;
     return t;
 }
+
+static int is_unresolved_obj_read(ASTNode *n);
 
 /* The element type of an array-valued expression. */
 static DataType elem_type_of(ASTNode *n) {
@@ -508,10 +565,13 @@ static DataType elem_type_of(ASTNode *n) {
         if (t != TYPE_UNKNOWN) return t;
     }
     if (n->type == AST_MEMBER_ACCESS || n->type == AST_ARRAY_ACCESS) {
+        if (is_unresolved_obj_read(n)) return TYPE_GENERIC;
         DataType t = infer_elem_type(n);
         if (t != TYPE_UNKNOWN && t != TYPE_AUTO) return t;
     }
     if (n->type == AST_CALL_EXPR && n->value) {
+        if (!strcmp(n->value, "slice") && n->child_count >= 1)
+            return elem_type_of(n->children[0]);
         if (!strcmp(n->value, "split") || !strcmp(n->value, "keys") ||
             !strcmp(n->value, "object_keys") || !strcmp(n->value, "args") ||
             !strcmp(n->value, "list_dir"))
@@ -522,6 +582,13 @@ static DataType elem_type_of(ASTNode *n) {
         if (decl && decl->elem_type != TYPE_UNKNOWN &&
             decl->elem_type != TYPE_AUTO)
             return decl->elem_type;
+    }
+    if (n->type == AST_CALL_EXPR && !n->value && n->left &&
+        n->left->type == AST_MEMBER_ACCESS && n->left->value &&
+        !strcmp(n->left->value, "slice") && n->left->left)
+        return elem_type_of(n->left->left);
+    if (n->type == AST_ARRAY_ACCESS || n->type == AST_MEMBER_ACCESS) {
+        if (is_unresolved_obj_read(n)) return TYPE_GENERIC;
     }
     return TYPE_INT;
 }
@@ -557,6 +624,11 @@ static DataType concrete(DataType t) {
     case TYPE_OBJECT:                    return t;
     default: return TYPE_INT;
     }
+}
+
+static DataType slot_type(DataType t) {
+    if (t == TYPE_GENERIC) return TYPE_GENERIC;
+    return concrete(t);
 }
 
 /* Names for the AST node kinds this backend may refuse, so a fallback
@@ -642,6 +714,37 @@ static void gen_obj_base_and_key(ASTNode *n) {
 }
 
 static void convert(DataType from, DataType want, ASTNode *src) {
+    if (want == TYPE_GENERIC) {
+        if (from == TYPE_GENERIC) return;
+        if (from == TYPE_NULL) { e_xor_r_r(T, RAX, RAX); return; }
+        e_mov_r_r(T, RDI, RAX);
+        e_mov_r_imm64(T, RSI, (uint64_t)vk_from_type(from));
+        nc_call_rt(C, RT_DYN_BOX);
+        return;
+    }
+    if (from == TYPE_GENERIC) {
+        DataType cw = concrete(want);
+        if (cw == TYPE_FLOAT) {
+            e_mov_r_r(T, RDI, RAX);
+            nc_call_rt(C, RT_DYN_UNBOX_FLT);
+            return;
+        }
+        if (cw == TYPE_STRING) {
+            e_mov_r_r(T, RDI, RAX);
+            nc_call_rt(C, RT_DYN_UNBOX_STR);
+            return;
+        }
+        if (cw == TYPE_ARRAY || cw == TYPE_OBJECT) {
+            e_test_r_r(T, RAX, RAX);
+            size_t is_n = e_jcc(T, CC_E);
+            e_mov_r_mem(T, RAX, RAX, DYN_VAL);
+            here(is_n);
+            return;
+        }
+        e_mov_r_r(T, RDI, RAX);
+        nc_call_rt(C, RT_DYN_UNBOX_INT);
+        return;
+    }
     from = concrete(from);
     want = concrete(want);
     if (from == want) return;
@@ -700,7 +803,8 @@ static void convert(DataType from, DataType want, ASTNode *src) {
                 src ? src->line : 0);
         return;
     }
-    nc_fail(C, "unsupported conversion at line %d", src ? src->line : 0);
+    nc_fail(C, "unsupported conversion (%d -> %d) at line %d",
+            (int)from, (int)want, src ? src->line : 0);
 }
 
 /* Bind a value expression with D3 reference semantics: arrays and objects
@@ -723,6 +827,23 @@ static void gen_as(ASTNode *n, DataType want) {
         nc_call_rt(C, RT_OBJ_GETS);
         return;
     }
+    if ((want == TYPE_ARRAY || want == TYPE_OBJECT) && is_unresolved_obj_read(n)) {
+        gen_obj_base_and_key(n);
+        nc_call_rt(C, RT_OBJ_GET);
+        return;
+    }
+    if (want == TYPE_GENERIC && is_unresolved_obj_read(n)) {
+        gen_obj_base_and_key(n);
+        e_push(T, RDI); e_push(T, RSI);
+        nc_call_rt(C, RT_OBJ_GET_KIND);
+        e_pop(T, RSI); e_pop(T, RDI);
+        e_push(T, RAX);
+        nc_call_rt(C, RT_OBJ_GET);
+        e_pop(T, RSI);
+        e_mov_r_r(T, RDI, RAX);
+        nc_call_rt(C, RT_DYN_BOX);
+        return;
+    }
     gen_expr(n);
     convert(have, want, n);
 }
@@ -743,6 +864,19 @@ static void gen_expr_with_vk(ASTNode *v, DataType target_t) {
         e_push(T, RAX);
         nc_call_rt(C, RT_OBJ_GET);
         e_pop(T, RDX);
+        return;
+    }
+    if (v && ty(v) == TYPE_GENERIC &&
+        (target_t == TYPE_UNKNOWN || target_t == TYPE_AUTO || target_t == TYPE_GENERIC)) {
+        gen_expr(v);
+        e_test_r_r(T, RAX, RAX);
+        size_t is_n = e_jcc(T, CC_E);
+        e_mov_r_mem(T, RDX, RAX, DYN_KIND);
+        e_mov_r_mem(T, RAX, RAX, DYN_VAL);
+        size_t gd = e_jmp(T);
+        here(is_n);
+        e_mov_r_imm64(T, RDX, VK_NULL);
+        here(gd);
         return;
     }
     DataType eff = (target_t != TYPE_UNKNOWN && target_t != TYPE_AUTO && target_t != TYPE_GENERIC)
@@ -953,7 +1087,7 @@ static size_t gen_jump_cond(ASTNode *n, int jump_if_true) {
     if (n && n->type == AST_BINARY_EXPR && n->value && is_cmp_op(n->value) &&
         !expr_is_null_literal(n->left) && !expr_is_null_literal(n->right)) {
         DataType lt = ty(n->left), rt = ty(n->right);
-        if (lt != TYPE_STRING && rt != TYPE_STRING) {
+        if (lt != TYPE_STRING && rt != TYPE_STRING && lt != TYPE_GENERIC && rt != TYPE_GENERIC) {
             DataType common = num_merge(concrete(lt), concrete(rt));
             if (common != TYPE_FLOAT) {
                 int cc = cmp_cc(n->value, 0);
@@ -1088,6 +1222,31 @@ static void gen_binary(ASTNode *n) {
     if (gen_null_compare(n)) return;
 
     DataType lt = ty(n->left), rt = ty(n->right);
+
+    /* Dynamic (TYPE_GENERIC) equality & arithmetic */
+    if (lt == TYPE_GENERIC || rt == TYPE_GENERIC) {
+        if (!strcmp(op, "==") || !strcmp(op, "!=") ||
+            !strcmp(op, "+")  || !strcmp(op, "-")  ||
+            !strcmp(op, "*")  || !strcmp(op, "/")  || !strcmp(op, "%")) {
+            gen_expr_with_vk(n->left, lt);
+            e_push(T, RAX); e_push(T, RDX);
+            gen_expr_with_vk(n->right, rt);
+            e_mov_r_r(T, RCX, RDX);
+            e_mov_r_r(T, RDX, RAX);
+            e_pop(T, RSI); e_pop(T, RDI);
+            if (!strcmp(op, "==") || !strcmp(op, "!=")) {
+                nc_call_rt(C, RT_DYN_EQ);
+                if (!strcmp(op, "!=")) e_xor_r_imm(T, RAX, 1);
+            } else if (!strcmp(op, "+")) {
+                nc_call_rt(C, RT_DYN_ADD);
+            } else {
+                int aop = !strcmp(op, "-") ? 0 : !strcmp(op, "*") ? 1 : !strcmp(op, "/") ? 2 : 3;
+                e_mov_r_imm64(T, R8, (uint64_t)aop);
+                nc_call_rt(C, RT_DYN_ARITH);
+            }
+            return;
+        }
+    }
 
     /* String concatenation and string comparison */
     if (lt == TYPE_STRING || rt == TYPE_STRING) {
@@ -1437,7 +1596,15 @@ static void gen_unary(ASTNode *n) {
         return;
     }
 
-    DataType t = concrete(ty(v));
+    DataType raw_t = ty(v);
+    if (raw_t == TYPE_GENERIC) {
+        gen_expr_with_vk(v, raw_t);
+        e_mov_r_r(T, RDI, RAX);
+        e_mov_r_r(T, RSI, RDX);
+        nc_call_rt(C, RT_DYN_NEG);
+        return;
+    }
+    DataType t = concrete(raw_t);
     gen_expr(v);
     if (t == TYPE_FLOAT) {
         /* flipping the sign bit also negates zero and NaN correctly */
@@ -1532,6 +1699,7 @@ static int try_inline_leaf_call(ASTNode *n, ASTNode *decl) {
    without clobbering earlier ARG_REGS[0..i-1] (uses at most R11 for globals). */
 static int arg_is_direct(ASTNode *arg, DataType want_t) {
     if (!arg) return 0;
+    if (want_t == TYPE_GENERIC || ty(arg) == TYPE_GENERIC) return 0;
     DataType cw = concrete(want_t);
     DataType at = concrete(ty(arg));
     if (cw == TYPE_STRING || cw == TYPE_FLOAT) return 0;
@@ -1589,7 +1757,7 @@ static void gen_user_call(ASTNode *n, ASTNode *decl) {
         }
         for (int i = 0; i < argc; i++) {
             DataType pt = decl->children[i]->data_type;
-            gen_bind(n->children[i], concrete(pt));
+            gen_bind(n->children[i], slot_type(pt));
             e_push(T, RAX);
         }
         for (int i = argc - 1; i >= 0; i--) e_pop(T, ARG_REGS[i]);
@@ -1602,7 +1770,7 @@ static void gen_user_call(ASTNode *n, ASTNode *decl) {
     e_sub_r_imm(T, RSP, save_bytes + extra_bytes);
     for (int i = 0; i < argc; i++) {
         DataType pt = decl->children[i]->data_type;
-        gen_bind(n->children[i], concrete(pt));
+        gen_bind(n->children[i], slot_type(pt));
         int32_t off = (i < 6) ? (8 * i) : (save_bytes + 8 * (i - 6));
         e_mov_mem_r(T, RSP, off, RAX);
     }
@@ -1705,6 +1873,26 @@ static void gen_rounding(ASTNode *arg, const char *which) {
 
 static void gen_call(ASTNode *n) {
     const char *fn = n->value;
+    if (!fn && n->left && n->left->type == AST_MEMBER_ACCESS &&
+        n->left->value && n->left->left) {
+        ASTNode *acc = n->left;
+        const char *m = acc->value;
+        /* Rewrite receiver.method(args...) transiently to method(receiver, args...) */
+        ASTNode fake;
+        fake = *n;
+        fake.value = (char *)m;
+        fake.left = NULL;
+        if (!strcmp(m, "length")) fake.value = "len";
+        ASTNode **args = malloc(sizeof(ASTNode *) * (size_t)(n->child_count + 1));
+        if (!args) abort();
+        args[0] = acc->left;
+        for (int i = 0; i < n->child_count; i++) args[i + 1] = n->children[i];
+        fake.children = args;
+        fake.child_count = n->child_count + 1;
+        gen_call(&fake);
+        free(args);
+        return;
+    }
     if (!fn) { nc_fail(C, "call with no callee (line %d)", n->line); return; }
 
     if (!strcmp(fn, "print") || !strcmp(fn, "show")) { gen_print_fd(n, 0, 0); return; }
@@ -1830,6 +2018,20 @@ static void gen_call(ASTNode *n) {
         return;
     }
     if (!strcmp(fn, "remove") && a0) {
+        if (n->child_count >= 2 && (concrete(ty(a0)) == TYPE_ARRAY || ty(a0) == TYPE_GENERIC)) {
+            gen_as(a0, TYPE_ARRAY);
+            e_push(T, RAX);
+            gen_as(n->children[1], TYPE_INT);
+            e_mov_r_r(T, RSI, RAX);
+            e_pop(T, RDI);
+            nc_call_rt(C, RT_ARR_REMOVE);
+            if (elem_type_of(a0) == TYPE_GENERIC) {
+                e_mov_r_r(T, RDI, RAX);
+                e_mov_r_r(T, RSI, RDX);
+                nc_call_rt(C, RT_DYN_BOX);
+            }
+            return;
+        }
         gen_as(a0, TYPE_STRING);
         e_mov_r_r(T, RDI, RAX);
         nc_call_rt(C, RT_REMOVE);
@@ -2097,8 +2299,7 @@ static void gen_call(ASTNode *n) {
         !strcmp(fn, "https_respond") || !strcmp(fn, "https_request") ||
         !strcmp(fn, "https_download") || !strcmp(fn, "exec_argv") ||
         !strcmp(fn, "sha256_file") || !strcmp(fn, "cwd") ||
-        !strcmp(fn, "json_parse") || !strcmp(fn, "json_parse_array") ||
-        !strcmp(fn, "json_stringify") || !strcmp(fn, "json_valid") ||
+        !strcmp(fn, "json_valid") ||
         !strcmp(fn, "json_get_str") ||
         !strcmp(fn, "json_get_int") || !strcmp(fn, "json_get_bool") ||
         !strcmp(fn, "json_get_obj") || !strcmp(fn, "json_get_arr") ||
@@ -2115,6 +2316,13 @@ static void gen_call(ASTNode *n) {
 
     if (!strcmp(fn, "len")) {
         DataType at = ty(a0);
+        if (at == TYPE_GENERIC || is_unresolved_obj_read(a0)) {
+            gen_expr_with_vk(a0, at);
+            e_mov_r_r(T, RDI, RAX);
+            e_mov_r_r(T, RSI, RDX);
+            nc_call_rt(C, RT_LEN_DYN);
+            return;
+        }
         if (at == TYPE_OBJECT || infer_expr_type(a0) == TYPE_OBJECT) {
             gen_expr(a0);
             e_mov_r_r(T, RDI, RAX);
@@ -2186,6 +2394,19 @@ static void gen_call(ASTNode *n) {
             return;
         }
         gen_expr(a0);
+        if (elem_type_of(a0) == TYPE_GENERIC) {
+            e_push(T, RAX);
+            e_mov_r_r(T, RDI, RAX);
+            e_mov_r_imm64(T, RSI, (uint64_t)-1);
+            nc_call_rt(C, RT_ARR_GET_KIND);
+            e_pop(T, RDI);
+            e_push(T, RAX);
+            nc_call_rt(C, RT_ARR_POP);
+            e_pop(T, RSI);
+            e_mov_r_r(T, RDI, RAX);
+            nc_call_rt(C, RT_DYN_BOX);
+            return;
+        }
         e_mov_r_r(T, RDI, RAX);
         nc_call_rt(C, RT_ARR_POP);
         return;
@@ -2242,12 +2463,217 @@ static void gen_call(ASTNode *n) {
         return;
     }
     if (!strcmp(fn, "contains") && n->child_count >= 2) {
+        DataType ct = ty(a0);
+        if (is_unresolved_obj_read(a0)) {
+            gen_obj_base_and_key(a0);
+            e_push(T, RDI); e_push(T, RSI);
+            nc_call_rt(C, RT_OBJ_GET_KIND);
+            e_pop(T, RSI); e_pop(T, RDI);
+            e_push(T, RAX);                  /* [RSP+0]=base_kind */
+            nc_call_rt(C, RT_OBJ_GET);
+            e_push(T, RAX);                  /* [RSP+0]=base_val, [RSP+8]=base_kind */
+            gen_expr_with_vk(n->children[1], ty(n->children[1]));
+            e_mov_r_r(T, RSI, RAX);          /* needle_val */
+            /* RDX = needle_kind */
+            e_pop(T, RDI);                   /* base_val */
+            e_pop(T, RCX);                   /* base_kind */
+            e_cmp_r_imm(T, RCX, VK_ARRAY);
+            size_t is_arr = e_jcc(T, CC_E);
+            e_push(T, RDI);                  /* base_val (string) */
+            e_mov_r_r(T, RDI, RSI);          /* needle_val */
+            e_mov_r_r(T, RSI, RDX);          /* needle_kind */
+            nc_call_rt(C, RT_VAL_STR);
+            e_mov_r_r(T, RSI, RAX);          /* needle_str */
+            e_pop(T, RDI);                   /* base_str */
+            nc_call_rt(C, RT_CONTAINS);
+            size_t cdone = e_jmp(T);
+            here(is_arr);
+            nc_call_rt(C, RT_ARR_CONTAINS_VK);
+            here(cdone);
+            return;
+        }
+        if (ct == TYPE_ARRAY || (a0 && infer_expr_type(a0) == TYPE_ARRAY)) {
+            gen_expr(a0);
+            e_push(T, RAX);
+            gen_expr_with_vk(n->children[1], ty(n->children[1]));
+            e_mov_r_r(T, RSI, RAX);
+            e_pop(T, RDI);
+            nc_call_rt(C, RT_ARR_CONTAINS_VK);
+            return;
+        }
         gen_as(a0, TYPE_STRING);
         e_push(T, RAX);
         gen_as(n->children[1], TYPE_STRING);
         e_mov_r_r(T, RSI, RAX);
         e_pop(T, RDI);
         nc_call_rt(C, RT_CONTAINS);
+        return;
+    }
+    if (!strcmp(fn, "input")) {
+        if (a0) {
+            gen_as(a0, TYPE_STRING);
+            e_mov_r_r(T, RDI, RAX);
+        } else {
+            e_xor_r_r(T, RDI, RDI);
+        }
+        nc_call_rt(C, RT_INPUT);
+        return;
+    }
+    if (!strcmp(fn, "hmac_sha256") && n->child_count >= 2) {
+        gen_as(a0, TYPE_STRING);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_mov_r_r(T, RSI, RAX);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_HMAC_SHA256);
+        return;
+    }
+    if (!strcmp(fn, "ct_equal") && n->child_count >= 2) {
+        gen_as(a0, TYPE_STRING);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_mov_r_r(T, RSI, RAX);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_CT_EQUAL);
+        return;
+    }
+    if (!strcmp(fn, "find") && n->child_count >= 2) {
+        gen_as(a0, TYPE_STRING);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_push(T, RAX);
+        if (n->child_count > 2) {
+            gen_as(n->children[2], TYPE_INT);
+            e_mov_r_r(T, RDX, RAX);
+        } else {
+            e_xor_r_r(T, RDX, RDX);
+        }
+        e_pop(T, RSI);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_FIND);
+        return;
+    }
+    if (!strcmp(fn, "starts_with") && n->child_count >= 2) {
+        gen_as(a0, TYPE_STRING);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_mov_r_r(T, RSI, RAX);
+        e_pop(T, RDI);
+        e_xor_r_r(T, RDX, RDX);
+        nc_call_rt(C, RT_FIND);
+        e_test_r_r(T, RAX, RAX);
+        e_setcc(T, CC_E, RAX);
+        e_movzx_r_r8(T, RAX, RAX);
+        return;
+    }
+    if (!strcmp(fn, "ends_with") && n->child_count >= 2) {
+        gen_as(a0, TYPE_STRING);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_push(T, RAX);
+        e_mov_r_r(T, RDI, RAX);
+        nc_call_rt(C, RT_STRLEN);
+        e_push(T, RAX);                      /* suf_len */
+        e_mov_r_mem(T, RDI, RSP, 16);
+        nc_call_rt(C, RT_STRLEN);            /* s_len */
+        e_pop(T, R8);                        /* suf_len */
+        e_pop(T, RSI);                       /* suf */
+        e_pop(T, RDI);                       /* s */
+        e_sub_r_r(T, RAX, R8);               /* start = s_len - suf_len */
+        size_t too_short = e_jcc(T, CC_S);
+        e_add_r_r(T, RDI, RAX);
+        nc_call_rt(C, RT_STRCMP);
+        e_test_r_r(T, RAX, RAX);
+        e_setcc(T, CC_E, RAX);
+        e_movzx_r_r8(T, RAX, RAX);
+        size_t ew_done = e_jmp(T);
+        here(too_short);
+        e_xor_r_r(T, RAX, RAX);
+        here(ew_done);
+        return;
+    }
+    if (!strcmp(fn, "substr") && n->child_count >= 2) {
+        gen_as(a0, TYPE_STRING);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_INT);
+        e_push(T, RAX);
+        if (n->child_count > 2) {
+            gen_as(n->children[2], TYPE_INT);
+            e_mov_r_r(T, RDX, RAX);
+            e_pop(T, RSI);
+            e_pop(T, RDI);
+        } else {
+            e_pop(T, RSI);
+            e_pop(T, RDI);
+            e_push(T, RDI);
+            e_push(T, RSI);
+            nc_call_rt(C, RT_STRLEN);
+            e_mov_r_r(T, RDX, RAX);
+            e_pop(T, RSI);
+            e_pop(T, RDI);
+        }
+        nc_call_rt(C, RT_SUBSTR);
+        return;
+    }
+    if (!strcmp(fn, "slice") && n->child_count >= 3) {
+        gen_as(a0, TYPE_ARRAY);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_INT);
+        e_push(T, RAX);
+        gen_as(n->children[2], TYPE_INT);
+        e_mov_r_r(T, RDX, RAX);
+        e_pop(T, RSI);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_ARR_SLICE);
+        return;
+    }
+    if (!strcmp(fn, "delete_key") && n->child_count >= 2) {
+        gen_as(a0, TYPE_OBJECT);
+        e_push(T, RAX);
+        gen_as(n->children[1], TYPE_STRING);
+        e_mov_r_r(T, RSI, RAX);
+        e_pop(T, RDI);
+        nc_call_rt(C, RT_OBJ_DELETE);
+        return;
+    }
+    if (!strcmp(fn, "clear") && a0) {
+        DataType ct = ty(a0);
+        if (ct == TYPE_OBJECT || infer_expr_type(a0) == TYPE_OBJECT) {
+            gen_as(a0, TYPE_OBJECT);
+            e_mov_r_r(T, RDI, RAX);
+            nc_call_rt(C, RT_OBJ_CLEAR);
+        } else {
+            gen_as(a0, TYPE_ARRAY);
+            e_mov_r_r(T, RDI, RAX);
+            nc_call_rt(C, RT_ARR_CLEAR);
+        }
+        return;
+    }
+    if (!strcmp(fn, "json_parse") && a0) {
+        gen_as(a0, TYPE_STRING);
+        e_mov_r_r(T, RDI, RAX);
+        nc_call_rt(C, RT_JSON_PARSE);
+        return;
+    }
+    if (!strcmp(fn, "json_parse_array") && a0) {
+        gen_as(a0, TYPE_STRING);
+        e_mov_r_r(T, RDI, RAX);
+        nc_call_rt(C, RT_JSON_PARSE);
+        return;
+    }
+    if (!strcmp(fn, "json_stringify") && a0) {
+        gen_expr_with_vk(a0, ty(a0));
+        e_mov_r_r(T, RDI, RAX);
+        e_mov_r_r(T, RSI, RDX);
+        nc_call_rt(C, RT_JSON_STRINGIFY);
+        return;
+    }
+    if (!strcmp(fn, "bool")) {
+        if (!a0) { e_xor_r_r(T, RAX, RAX); return; }
+        gen_expr_with_vk(a0, ty(a0));
+        e_mov_r_r(T, RDI, RAX);
+        e_mov_r_r(T, RSI, RDX);
+        nc_call_rt(C, RT_BOOL_VAL);
         return;
     }
     if (!strcmp(fn, "replace") && n->child_count >= 3) {
@@ -2306,6 +2732,18 @@ static void gen_call(ASTNode *n) {
         return;
     }
     if (!strcmp(fn, "type")) {
+        if (a0 && ty(a0) == TYPE_GENERIC) {
+            gen_expr(a0);
+            e_test_r_r(T, RAX, RAX);
+            size_t is_n = e_jcc(T, CC_E);
+            e_mov_r_mem(T, RDI, RAX, DYN_KIND);
+            nc_call_rt(C, RT_TYPE_OF);
+            size_t td = e_jmp(T);
+            here(is_n);
+            nc_load_cstr(C, RAX, "null");
+            here(td);
+            return;
+        }
         if (a0 && is_unresolved_obj_read(a0)) {
             gen_obj_base_and_key(a0);
             nc_call_rt(C, RT_OBJ_GET_KIND);
@@ -2396,6 +2834,64 @@ static void gen_expr(ASTNode *n) {
             nc_call_rt(C, RT_OBJ_GET);
             break;
         }
+        if (lt == TYPE_GENERIC) {
+            /* Unwrap DynBox* base: dispatch object vs array vs string at runtime. */
+            gen_expr_with_vk(n->left, lt);
+            e_push(T, RAX); e_push(T, RDX);   /* [RSP+8]=base_val, [RSP+0]=base_kind */
+            gen_expr_with_vk(n->right, ty(n->right));
+            e_push(T, RAX); e_push(T, RDX);   /* [RSP+8]=idx_val, [RSP+0]=idx_kind */
+            e_mov_r_mem(T, RCX, RSP, 16);     /* base_kind */
+            e_cmp_r_imm(T, RCX, VK_OBJECT);
+            size_t dyn_obj = e_jcc(T, CC_E);
+            e_cmp_r_imm(T, RCX, VK_STRING);
+            size_t dyn_str = e_jcc(T, CC_E);
+            /* Array */
+            e_mov_r_mem(T, RDI, RSP, 8);      /* idx_val */
+            e_mov_r_mem(T, RSI, RSP, 0);      /* idx_kind */
+            e_mov_r_mem(T, R10, RSP, 24);     /* base_val */
+            e_push(T, R10);
+            e_mov_r_r(T, RAX, RDI);
+            e_cmp_r_imm(T, RSI, VK_FLOAT); size_t af0 = e_jcc(T, CC_NE);
+            e_movq_x_r(T, XMM0, RAX); e_cvttsd2si(T, RAX, XMM0); here(af0);
+            e_pop(T, RDI);                    /* arr */
+            e_mov_r_r(T, RSI, RAX);           /* idx */
+            e_push(T, RDI); e_push(T, RSI);
+            nc_call_rt(C, RT_ARR_GET_KIND);
+            e_pop(T, RSI); e_pop(T, RDI);
+            e_push(T, RAX);
+            nc_call_rt(C, RT_ARR_GET);
+            e_pop(T, RSI);
+            e_mov_r_r(T, RDI, RAX);
+            nc_call_rt(C, RT_DYN_BOX);
+            size_t dyn_done0 = e_jmp(T);
+            /* Object */
+            here(dyn_obj);
+            e_mov_r_mem(T, RDI, RSP, 8);
+            e_mov_r_mem(T, RSI, RSP, 0);
+            nc_call_rt(C, RT_VAL_STR);
+            e_mov_r_r(T, RSI, RAX);
+            e_mov_r_mem(T, RDI, RSP, 24);
+            e_push(T, RDI); e_push(T, RSI);
+            nc_call_rt(C, RT_OBJ_GET_KIND);
+            e_pop(T, RSI); e_pop(T, RDI);
+            e_push(T, RAX);
+            nc_call_rt(C, RT_OBJ_GET);
+            e_pop(T, RSI);
+            e_mov_r_r(T, RDI, RAX);
+            nc_call_rt(C, RT_DYN_BOX);
+            size_t dyn_done1 = e_jmp(T);
+            /* String */
+            here(dyn_str);
+            e_mov_r_mem(T, RDI, RSP, 24);
+            e_mov_r_mem(T, RSI, RSP, 8);
+            nc_call_rt(C, RT_CHARAT);
+            e_mov_r_r(T, RDI, RAX);
+            e_mov_r_imm64(T, RSI, VK_STRING);
+            nc_call_rt(C, RT_DYN_BOX);
+            here(dyn_done0); here(dyn_done1);
+            e_add_r_imm(T, RSP, 32);
+            break;
+        }
         if (lt == TYPE_STRING) {
             gen_as(n->left, TYPE_STRING);
             e_push(T, RAX);
@@ -2403,6 +2899,24 @@ static void gen_expr(ASTNode *n) {
             e_mov_r_r(T, RSI, RAX);
             e_pop(T, RDI);
             nc_call_rt(C, RT_CHARAT);
+            break;
+        }
+        if (elem_type_of(n->left) == TYPE_GENERIC) {
+            gen_as(n->left, TYPE_ARRAY);
+            e_push(T, RAX);
+            gen_as(n->right, TYPE_INT);
+            e_push(T, RAX);
+            e_mov_r_mem(T, RDI, RSP, 8);
+            e_mov_r_mem(T, RSI, RSP, 0);
+            nc_call_rt(C, RT_ARR_GET_KIND);
+            e_push(T, RAX);
+            e_mov_r_mem(T, RDI, RSP, 16);
+            e_mov_r_mem(T, RSI, RSP, 8);
+            nc_call_rt(C, RT_ARR_GET);
+            e_pop(T, RSI);
+            e_add_r_imm(T, RSP, 16);
+            e_mov_r_r(T, RDI, RAX);
+            nc_call_rt(C, RT_DYN_BOX);
             break;
         }
         Local *al = (n->left && n->left->type == AST_IDENTIFIER) ? loc_find(n->left->value) : NULL;
@@ -2439,15 +2953,15 @@ static void gen_expr(ASTNode *n) {
         DataType base = ty(n->left);
         if (!strcmp(m, "length")) {
             if (base == TYPE_OBJECT || infer_expr_type(n->left) == TYPE_OBJECT) {
-                gen_expr(n->left);
+                gen_as(n->left, TYPE_OBJECT);
                 e_mov_r_r(T, RDI, RAX);
                 nc_call_rt(C, RT_OBJ_LEN);
             } else if (base == TYPE_STRING) {
-                gen_expr(n->left);
+                gen_as(n->left, TYPE_STRING);
                 e_mov_r_r(T, RDI, RAX);
                 nc_call_rt(C, RT_STRLEN);
             } else {
-                gen_expr(n->left);
+                gen_as(n->left, TYPE_ARRAY);
                 e_mov_r_mem(T, RAX, RAX, ARR_COUNT);
             }
             break;
@@ -2489,7 +3003,14 @@ static void gen_expr(ASTNode *n) {
 
         if (base == TYPE_OBJECT || base == TYPE_GENERIC ||
             infer_expr_type(n->left) == TYPE_OBJECT) {
-            gen_obj_base_and_key(n);
+            if (base == TYPE_GENERIC) {
+                gen_as(n->left, TYPE_OBJECT);
+                e_push(T, RAX);
+                nc_load_cstr(C, RSI, n->value ? n->value : "");
+                e_pop(T, RDI);
+            } else {
+                gen_obj_base_and_key(n);
+            }
             nc_call_rt(C, RT_OBJ_GET);
             break;
         }
@@ -2531,7 +3052,7 @@ static void gen_expr(ASTNode *n) {
     }
 
     case AST_TERNARY_EXPR: {
-        DataType t = concrete(ty(n));
+        DataType t = (ty(n) == TYPE_GENERIC) ? TYPE_GENERIC : concrete(ty(n));
         size_t els = gen_jump_if_false(n->condition);
         gen_as(n->left, t);
         size_t done = e_jmp(T);
@@ -2637,6 +3158,7 @@ static void gen_if(ASTNode *n) {
 static void loop_enter(LoopCtx *lc) {
     memset(lc, 0, sizeof(*lc));
     lc->prev = F.loop;
+    lc->finally_depth = F.fin ? F.fin->depth : 0;
     F.loop = lc;
 }
 
@@ -3075,8 +3597,19 @@ static void gen_for(ASTNode *n) {
         size_t out = e_jcc(T, CC_GE);
 
         e_mov_r_mem(T, RDI, RBP, disp(arr));
-        e_mov_r_r(T, RSI, RCX);
-        nc_call_rt(C, RT_ARR_GET);
+        e_mov_r_mem(T, RSI, RBP, disp(idx));
+        if (elem == TYPE_GENERIC) {
+            e_push(T, RDI); e_push(T, RSI);
+            nc_call_rt(C, RT_ARR_GET_KIND);
+            e_pop(T, RSI); e_pop(T, RDI);
+            e_push(T, RAX);
+            nc_call_rt(C, RT_ARR_GET);
+            e_pop(T, RSI);
+            e_mov_r_r(T, RDI, RAX);
+            nc_call_rt(C, RT_DYN_BOX);
+        } else {
+            nc_call_rt(C, RT_ARR_GET);
+        }
         var_store(&F.locals[v_idx], RAX);
 
         gen_block(n->body);
@@ -3154,6 +3687,16 @@ static void gen_for(ASTNode *n) {
     loc_release(mark);
 }
 
+static void emit_active_finallies(int stop_depth) {
+    /* Snapshot enclosing finally blocks and emit them without re-triggering themselves. */
+    FinallyCtx *saved = F.fin;
+    for (FinallyCtx *fc = saved; fc && fc->depth > stop_depth; fc = fc->prev) {
+        F.fin = fc->prev;
+        gen_block(fc->body);
+    }
+    F.fin = saved;
+}
+
 static void gen_return(ASTNode *n) {
     ASTNode *v = n->right ? n->right : n->left;
     if (!v) v = n->body;
@@ -3162,7 +3705,140 @@ static void gen_return(ASTNode *n) {
         e_mov_r_imm64(T, RAX, NULL_F64);
     else
         e_xor_r_r(T, RAX, RAX);
+    if (F.fin) {
+        e_push(T, RAX);
+        emit_active_finallies(0);
+        e_pop(T, RAX);
+    }
     push_site(&F.rets, &F.nrets, &F.crets, e_jmp(T));
+}
+
+static void gen_throw(ASTNode *n) {
+    ASTNode *v = n->right ? n->right : n->left;
+    if (v) {
+        gen_expr_with_vk(v, ty(v));
+        e_mov_r_r(T, RDI, RAX);
+        e_mov_r_r(T, RSI, RDX);
+    } else {
+        nc_load_cstr(C, RDI, "error");
+        e_mov_r_imm64(T, RSI, VK_STRING);
+    }
+    nc_call_rt(C, RT_THROW);
+}
+
+static void gen_try(ASTNode *n) {
+    ASTNode *catch_node = NULL;
+    ASTNode *finally_node = NULL;
+    for (ASTNode *c = n->right; c; c = c->next) {
+        if (c->type == AST_CATCH_CLAUSE && !catch_node) catch_node = c;
+        else if (c->type == AST_FINALLY_CLAUSE && !finally_node) finally_node = c;
+    }
+
+    int ex_flag_s, ex_val_s, ex_kind_s;
+    {
+        Local *fl = loc_add_hidden("exf");
+        Local *vl = loc_add_hidden("exv");
+        Local *kl = loc_add_hidden("exk");
+        ex_flag_s = fl->slot; ex_val_s = vl->slot; ex_kind_s = kl->slot;
+    }
+    e_xor_r_r(T, RAX, RAX);
+    e_mov_mem_r(T, RBP, disp(ex_flag_s), RAX);
+
+    /* Push exception handler frame at X64_BSS_EX_STACK[depth] */
+    nc_load_bss(C, R11, X64_BSS_EX_TOP);
+    e_mov_r_mem(T, RCX, R11, 0);
+    e_cmp_r_imm(T, RCX, X64_EX_MAX_DEPTH);
+    size_t depth_ok = e_jcc(T, CC_B);
+    nc_load_cstr(C, RDI, "try/catch nesting limit exceeded");
+    nc_call_rt(C, RT_DIE);
+    here(depth_ok);
+
+    e_mov_r_r(T, RDX, RCX);
+    e_shl_r_imm8(T, RDX, 6);
+    nc_load_bss(C, R10, X64_BSS_EX_STACK);
+    e_add_r_r(T, R10, RDX);
+    e_mov_mem_r(T, R10, 0,  RSP);
+    e_mov_mem_r(T, R10, 8,  RBP);
+    /* Write handler RIP via lea rdx, [rip + disp32] */
+    buf_u8(T, 0x48); buf_u8(T, 0x8D); buf_u8(T, 0x15);
+    size_t rip_patch = T->len;
+    buf_u32(T, 0);
+    e_mov_mem_r(T, R10, 16, RDX);
+    e_mov_mem_r(T, R10, 24, RBX);
+    e_mov_mem_r(T, R10, 32, R12);
+    e_mov_mem_r(T, R10, 40, R13);
+    e_mov_mem_r(T, R10, 48, R14);
+    e_mov_mem_r(T, R10, 56, R15);
+    e_add_r_imm(T, RCX, 1);
+    e_mov_mem_r(T, R11, 0, RCX);
+
+    /* Run try body (with finally_node registered if present) */
+    FinallyCtx fc;
+    if (finally_node) {
+        fc.prev = F.fin;
+        fc.body = finally_node->body;
+        fc.depth = F.fin ? F.fin->depth + 1 : 1;
+        F.fin = &fc;
+    }
+    gen_block(n->body);
+    if (finally_node) F.fin = fc.prev;
+
+    /* Normal try exit: pop handler */
+    nc_load_bss(C, R11, X64_BSS_EX_TOP);
+    e_mov_r_mem(T, RCX, R11, 0);
+    e_sub_r_imm(T, RCX, 1);
+    e_mov_mem_r(T, R11, 0, RCX);
+    size_t skip_handler = e_jmp(T);
+
+    /* Handler landing pad (patched above) */
+    here(rip_patch);
+    nc_load_bss(C, R10, X64_BSS_EX_VAL);
+    e_mov_r_mem(T, RAX, R10, 0);
+    e_mov_mem_r(T, RBP, disp(ex_val_s), RAX);
+    nc_load_bss(C, R10, X64_BSS_EX_KIND);
+    e_mov_r_mem(T, RAX, R10, 0);
+    e_mov_mem_r(T, RBP, disp(ex_kind_s), RAX);
+
+    if (catch_node) {
+        int mark = loc_mark();
+        if (catch_node->value && catch_node->value[0]) {
+            Local *ev = loc_declare(catch_node->value, TYPE_GENERIC);
+            ev->type = TYPE_GENERIC;
+            e_mov_r_mem(T, RDI, RBP, disp(ex_val_s));
+            e_mov_r_mem(T, RSI, RBP, disp(ex_kind_s));
+            nc_call_rt(C, RT_DYN_BOX);
+            var_store(ev, RAX);
+        }
+        if (finally_node) {
+            /* Wrap catch body too? If catch throws, save and rethrow after finally. */
+            FinallyCtx cfc;
+            cfc.prev = F.fin;
+            cfc.body = finally_node->body;
+            cfc.depth = F.fin ? F.fin->depth + 1 : 1;
+            F.fin = &cfc;
+            gen_block(catch_node->body);
+            F.fin = cfc.prev;
+        } else {
+            gen_block(catch_node->body);
+        }
+        loc_release(mark);
+    } else {
+        /* No catch clause: record pending rethrow for finally */
+        e_mov_r_imm64(T, RAX, 1);
+        e_mov_mem_r(T, RBP, disp(ex_flag_s), RAX);
+    }
+
+    here(skip_handler);
+    if (finally_node) {
+        gen_block(finally_node->body);
+        e_mov_r_mem(T, RAX, RBP, disp(ex_flag_s));
+        e_test_r_r(T, RAX, RAX);
+        size_t no_rethrow = e_jcc(T, CC_E);
+        e_mov_r_mem(T, RDI, RBP, disp(ex_val_s));
+        e_mov_r_mem(T, RSI, RBP, disp(ex_kind_s));
+        nc_call_rt(C, RT_THROW);
+        here(no_rethrow);
+    }
 }
 
 /* Compute `cur <op> rhs`, where `cur` (typed `cur_t`) is pushed at [RSP].
@@ -3171,6 +3847,39 @@ static void gen_compound_rhs(const char *op, ASTNode *lhs, DataType cur_t,
                              ASTNode *rhs, DataType *out_t) {
     DataType ct = concrete(cur_t);
     DataType rt = ty(rhs);
+
+    if ((cur_t == TYPE_GENERIC || rt == TYPE_GENERIC) &&
+        (!strcmp(op, "+=") || !strcmp(op, "-=") || !strcmp(op, "*=") ||
+         !strcmp(op, "/=") || !strcmp(op, "%="))) {
+        /* Top of stack holds cur value; unwrap if cur_t==TYPE_GENERIC */
+        e_pop(T, RDI);
+        if (cur_t == TYPE_GENERIC) {
+            e_test_r_r(T, RDI, RDI);
+            size_t is_n = e_jcc(T, CC_E);
+            e_mov_r_mem(T, RSI, RDI, DYN_KIND);
+            e_mov_r_mem(T, RDI, RDI, DYN_VAL);
+            size_t ok = e_jmp(T);
+            here(is_n);
+            e_mov_r_imm64(T, RSI, VK_NULL);
+            here(ok);
+        } else {
+            e_mov_r_imm64(T, RSI, (uint64_t)vk_from_type(cur_t));
+        }
+        e_push(T, RDI); e_push(T, RSI);
+        gen_expr_with_vk(rhs, rt);
+        e_mov_r_r(T, RCX, RDX);
+        e_mov_r_r(T, RDX, RAX);
+        e_pop(T, RSI); e_pop(T, RDI);
+        if (!strcmp(op, "+=")) {
+            nc_call_rt(C, RT_DYN_ADD);
+        } else {
+            int aop = !strcmp(op, "-=") ? 0 : !strcmp(op, "*=") ? 1 : !strcmp(op, "/=") ? 2 : 3;
+            e_mov_r_imm64(T, R8, (uint64_t)aop);
+            nc_call_rt(C, RT_DYN_ARITH);
+        }
+        *out_t = TYPE_GENERIC;
+        return;
+    }
 
     if (!strcmp(op, "+=") && (ct == TYPE_STRING || rt == TYPE_STRING)) {
         if (ct != TYPE_STRING) {
@@ -3297,7 +4006,8 @@ static void gen_stmt(ASTNode *n) {
             DataType it = infer_expr_type(&probe);
             if (it != TYPE_UNKNOWN && it != TYPE_AUTO && it != TYPE_NULL) vt = it;
         }
-        DataType t = concrete(rt == TYPE_ARRAY ? TYPE_ARRAY : vt);
+        DataType t = (rt == TYPE_ARRAY) ? TYPE_ARRAY :
+                     (vt == TYPE_GENERIC || rt == TYPE_GENERIC) ? TYPE_GENERIC : concrete(vt);
         /* At the top level this declaration *is* the global's, so it fills
            in the BSS cell the functions already resolve to. Anywhere else a
            `let` of the same name is a new local. */
@@ -3309,7 +4019,9 @@ static void gen_stmt(ASTNode *n) {
             /* What the variable is later pushed to beats what the literal
                shows, which for an empty literal is nothing. */
             DataType shared = infer_elem_type_of_var(n->value);
-            l->elem = (shared != TYPE_UNKNOWN) ? shared : elem_type_of(n->right);
+            DataType rhs_elem = elem_type_of(n->right);
+            l->elem = (rhs_elem == TYPE_GENERIC) ? TYPE_GENERIC :
+                      (shared != TYPE_UNKNOWN) ? shared : rhs_elem;
             g_literal_elem = l->elem;
         }
         if (n->right) {
@@ -3370,12 +4082,35 @@ static void gen_stmt(ASTNode *n) {
             } else {
                 e_mov_r_mem(T, RDI, RSP, 8);
                 e_mov_r_mem(T, RSI, RSP, 0);
-                nc_call_rt(C, RT_ARR_GET);
+                if (elem == TYPE_GENERIC) {
+                    e_push(T, RDI); e_push(T, RSI);
+                    nc_call_rt(C, RT_ARR_GET_KIND);
+                    e_pop(T, RSI); e_pop(T, RDI);
+                    e_push(T, RAX);
+                    nc_call_rt(C, RT_ARR_GET);
+                    e_pop(T, RSI);
+                    e_mov_r_r(T, RDI, RAX);
+                    nc_call_rt(C, RT_DYN_BOX);
+                } else {
+                    nc_call_rt(C, RT_ARR_GET);
+                }
                 e_push(T, RAX);
                 DataType out_t = elem;
                 gen_compound_rhs(op, acc, elem, n->right, &out_t);
-                e_mov_r_imm64(T, RCX, (uint64_t)vk_from_type(out_t));
-                e_mov_r_r(T, RDX, RAX);
+                if (out_t == TYPE_GENERIC) {
+                    e_test_r_r(T, RAX, RAX);
+                    size_t is_n = e_jcc(T, CC_E);
+                    e_mov_r_mem(T, RCX, RAX, DYN_KIND);
+                    e_mov_r_mem(T, RDX, RAX, DYN_VAL);
+                    size_t ok = e_jmp(T);
+                    here(is_n);
+                    e_xor_r_r(T, RDX, RDX);
+                    e_mov_r_imm64(T, RCX, VK_NULL);
+                    here(ok);
+                } else {
+                    e_mov_r_imm64(T, RCX, (uint64_t)vk_from_type(out_t));
+                    e_mov_r_r(T, RDX, RAX);
+                }
             }
             e_pop(T, RSI);
             e_pop(T, RDI);
@@ -3482,7 +4217,8 @@ static void gen_stmt(ASTNode *n) {
                 nc_fail(C, "assignment to undeclared '%s' (line %d)", name, n->line);
                 break;
             }
-            if (l->reg >= 0 && concrete(l->type) == TYPE_INT &&
+            if (l->reg >= 0 && l->type != TYPE_GENERIC && ty(n->right) != TYPE_GENERIC &&
+                concrete(l->type) == TYPE_INT &&
                 concrete(ty(n->right)) == TYPE_INT &&
                 (!strcmp(op, "+=") || !strcmp(op, "-=") || !strcmp(op, "*=") ||
                  !strcmp(op, "&=") || !strcmp(op, "|=") || !strcmp(op, "^="))) {
@@ -3512,6 +4248,8 @@ static void gen_stmt(ASTNode *n) {
             e_push(T, RAX);
             DataType out_t = l->type;
             gen_compound_rhs(op, n->left, l->type, n->right, &out_t);
+            if (out_t == TYPE_GENERIC && l->type != TYPE_GENERIC)
+                convert(out_t, l->type, n);
             var_store(l, RAX);
         }
         break;
@@ -3524,8 +4262,13 @@ static void gen_stmt(ASTNode *n) {
     case AST_FOR_STMT:   gen_for(n);   break;
     case AST_RETURN_STMT: gen_return(n); break;
 
+    case AST_TRY_STMT:    gen_try(n);   break;
+    case AST_THROW_STMT:  gen_throw(n); break;
+
     case AST_BREAK_STMT:
         if (!F.loop) { nc_fail(C, "break outside a loop or switch (line %d)", n->line); break; }
+        if (F.fin && F.fin->depth > F.loop->finally_depth)
+            emit_active_finallies(F.loop->finally_depth);
         push_site(&F.loop->brk, &F.loop->nbrk, &F.loop->cbrk, e_jmp(T));
         break;
 
@@ -3533,6 +4276,8 @@ static void gen_stmt(ASTNode *n) {
         LoopCtx *l = F.loop;
         while (l && l->is_switch) l = l->prev;
         if (!l) { nc_fail(C, "continue outside a loop (line %d)", n->line); break; }
+        if (F.fin && F.fin->depth > l->finally_depth)
+            emit_active_finallies(l->finally_depth);
         push_site(&l->cont, &l->ncont, &l->ccont, e_jmp(T));
         break;
     }
@@ -3731,8 +4476,8 @@ static int try_emit_recursive_binadd_fn(ASTNode *fn, const char *name, DataType 
 }
 
 static void emit_function(ASTNode *fn, const char *name) {
-    DataType ret = concrete(fn && fn->data_type != TYPE_VOID
-                            ? fn->data_type : TYPE_INT);
+    DataType ret = (fn && fn->data_type != TYPE_VOID)
+                       ? slot_type(fn->data_type) : TYPE_INT;
     if (try_emit_recursive_binadd_fn(fn, name, ret)) return;
 
     reset_fn(ret, fn && fn->value ? function_is_nullable(fn->value) : 0);
@@ -3750,8 +4495,8 @@ static void emit_function(ASTNode *fn, const char *name) {
     if (fn) {
         for (int i = 0; i < fn->child_count; i++) {
             ASTNode *p = fn->children[i];
-            Local *l = loc_declare(p->value, concrete(p->data_type));
-            l->type = p->data_type != TYPE_UNKNOWN ? concrete(p->data_type)
+            Local *l = loc_declare(p->value, slot_type(p->data_type));
+            l->type = p->data_type != TYPE_UNKNOWN ? slot_type(p->data_type)
                                                    : TYPE_UNKNOWN;
             if (l->type == TYPE_ARRAY && p->elem_type != TYPE_UNKNOWN)
                 l->elem = p->elem_type;
@@ -3883,7 +4628,7 @@ static void globals_bind(ASTNode *program) {
         Local *l = &GLOB[NGLOB];
         l->name    = strdup(d->value ? d->value : "_");
         l->slot    = NGLOB;
-        l->type    = concrete(t);
+        l->type    = (t == TYPE_GENERIC) ? TYPE_GENERIC : concrete(t);
         l->global  = 1;
         l->reg     = -1;
         l->reg_idx = -1;

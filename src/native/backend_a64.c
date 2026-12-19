@@ -447,8 +447,16 @@ static int nir_emit_aarch64_os(const NirModule *m, const char *out_path,
     a_mov_imm64(&C, A_BSS, NIR_BSS_BASE);
     a_ldr64_off(&C, A_X9, A_SP, 0);                 /* argc */
     a_str64_off(&C, A_X9, A_BSS, NIR_BSS_ARGC);
-    a_add_imm(&C, A_X9, A_SP, 8);                   /* argv */
-    a_str64_off(&C, A_X9, A_BSS, NIR_BSS_ARGV);
+    a_add_imm(&C, A_X10, A_SP, 8);                  /* argv */
+    a_str64_off(&C, A_X10, A_BSS, NIR_BSS_ARGV);
+    a_add_imm(&C, A_X9, A_X9, 1);                   /* (argc + 1) */
+    emit32(&C, 0x8B090129u);                        /* add x9, x9, x9 (*2) */
+    emit32(&C, 0x8B090129u);                        /* add x9, x9, x9 (*4) */
+    emit32(&C, 0x8B090129u);                        /* add x9, x9, x9 (*8) */
+    emit32(&C, 0x8B09014Au);                        /* add x10, x10, x9 (envp) */
+    a_str64_off(&C, A_X10, A_BSS, NIR_BSS_ENVP);
+    a_mov_imm64(&C, A_X9, 8);
+    a_str64_off(&C, A_X9, A_BSS, NIR_BSS_PTRSZ);
     push_fix(&C.fn_fix, &C.nfn_fix, &C.cfn_fix, (A64Fix){ C.code.len, m->entry_func, 3, 0 });
     emit32(&C, 0x94000000u);                        /* bl _sub_main */
     a_mov_imm64(&C, A_X0, 0);

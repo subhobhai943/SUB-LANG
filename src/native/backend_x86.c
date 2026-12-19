@@ -639,9 +639,18 @@ static int nir_emit_x86_os(const NirModule *m, const char *out_path,
     x_xor_r_r(&C, X_EDX, X_EDX);
     x_mov_m_r(&C, X_ECX, NIR_BSS_ARGC,     X_EAX);
     x_mov_m_r(&C, X_ECX, NIR_BSS_ARGC + 4, X_EDX);
-    x_mov_r_r(&C, X_EAX, X_ESP); x_add_r_imm(&C, X_EAX, 4);
-    x_mov_m_r(&C, X_ECX, NIR_BSS_ARGV,     X_EAX);
+    x_mov_r_r(&C, X_EBX, X_ESP); x_add_r_imm(&C, X_EBX, 4);
+    x_mov_m_r(&C, X_ECX, NIR_BSS_ARGV,     X_EBX);
     x_mov_m_r(&C, X_ECX, NIR_BSS_ARGV + 4, X_EDX);
+    /* envp = argv + (argc + 1) * 4 */
+    x_add_r_imm(&C, X_EAX, 1);
+    b8(&C, 0xC1); b8(&C, 0xE0); b8(&C, 0x02); /* shl eax, 2 */
+    b8(&C, 0x01); b8(&C, 0xC3);               /* add ebx, eax */
+    x_mov_m_r(&C, X_ECX, NIR_BSS_ENVP,     X_EBX);
+    x_mov_m_r(&C, X_ECX, NIR_BSS_ENVP + 4, X_EDX);
+    x_mov_r_imm(&C, X_EAX, 4);
+    x_mov_m_r(&C, X_ECX, NIR_BSS_PTRSZ,     X_EAX);
+    x_mov_m_r(&C, X_ECX, NIR_BSS_PTRSZ + 4, X_EDX);
     b8(&C, 0xE8);
     push_fix(&C.fn_fix, &C.nfn_fix, &C.cfn_fix, (X86Fix){ C.code.len, m->entry_func });
     b32(&C, 0);

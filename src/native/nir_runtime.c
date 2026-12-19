@@ -1670,14 +1670,46 @@ static void build_fs(NirModule *m) {
         nir_label(f, L_no);
         nir_imm(f, V0, 0); nir_ret(f, V0);
     }
-    /* MKDIR(path) -> 1|0 */
+    /* MKDIR(path) -> 1|0 (creates parent directories recursively like mkdir -p) */
     {
         NirFunc *f = &m->funcs[m->rt_id[NRT_MKDIR]];
-        nir_imm(f, V0, -100); nir_ld_loc(f, V1, 0); nir_imm(f, V2, 0755);
+        int s_len = nir_new_local(f), s_buf = nir_new_local(f), s_i = nir_new_local(f);
+        int L_loop = nir_new_label(f), L_skip = nir_new_label(f), L_last = nir_new_label(f);
+        nir_ld_loc(f, V0, 0); rt_call1(f, m, NRT_STRLEN, V1, V0); nir_st_loc(f, s_len, V1);
+        nir_imm(f, V2, 1); nir_bin(f, NIR_ADD, V2, V1, V2);
+        rt_call1(f, m, NRT_ALLOC, V0, V2); nir_st_loc(f, s_buf, V0);
+        nir_ld_loc(f, V1, 0); nir_ld_loc(f, V2, s_len);
+        nir_imm(f, V3, 1); nir_bin(f, NIR_ADD, V2, V2, V3);
+        rt_call3(f, m, NRT_MEMCPY, V0, V0, V1, V2);
+
+        nir_imm(f, V0, 1); nir_st_loc(f, s_i, V0);
+        nir_label(f, L_loop);
+        nir_ld_loc(f, V0, s_i); nir_ld_loc(f, V1, s_len);
+        nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_last);
+        nir_ld_loc(f, V3, s_buf); nir_bin(f, NIR_ADD, V3, V3, V0);
+        nir_ld8u(f, V4, V3, 0); nir_imm(f, V5, '/');
+        nir_bin(f, NIR_NE, V6, V4, V5); nir_jnz(f, V6, L_skip);
+        nir_imm(f, V5, 0); nir_st8(f, V3, 0, V5);
+        nir_imm(f, V0, -100); nir_ld_loc(f, V1, s_buf); nir_imm(f, V2, 0755);
         nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2);
         nir_sys(f, V0, NIR_SYS_MKDIRAT, 3);
-        nir_imm(f, V1, 0); nir_bin(f, NIR_EQ, V0, V0, V1);
-        nir_ret(f, V0);
+        nir_ld_loc(f, V3, s_buf); nir_ld_loc(f, V0, s_i); nir_bin(f, NIR_ADD, V3, V3, V0);
+        nir_imm(f, V5, '/'); nir_st8(f, V3, 0, V5);
+        nir_label(f, L_skip);
+        nir_ld_loc(f, V0, s_i); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1);
+        nir_st_loc(f, s_i, V0);
+        nir_jmp(f, L_loop);
+
+        nir_label(f, L_last);
+        nir_imm(f, V0, -100); nir_ld_loc(f, V1, s_buf); nir_imm(f, V2, 0755);
+        nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2);
+        nir_sys(f, V0, NIR_SYS_MKDIRAT, 3);
+        /* succeed on 0 or -EEXIST (-17) */
+        int L_ok = nir_new_label(f);
+        nir_jz(f, V0, L_ok);
+        nir_imm(f, V1, -17); nir_bin(f, NIR_EQ, V0, V0, V1); nir_ret(f, V0);
+        nir_label(f, L_ok);
+        nir_imm(f, V0, 1); nir_ret(f, V0);
     }
     /* REMOVE(path) -> 1|0 */
     {
@@ -1711,6 +1743,281 @@ static void build_fs(NirModule *m) {
         nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2); nir_arg(f, 3, V3);
         nir_sys(f, V0, NIR_SYS_FCHMODAT, 4);
         nir_imm(f, V1, 0); nir_bin(f, NIR_EQ, V0, V0, V1);
+        nir_ret(f, V0);
+    }
+    /* APPEND_FILE(path, content) -> 1|0 */
+    {
+        NirFunc *f = &m->funcs[m->rt_id[NRT_APPEND_FILE]];
+        int s_fd = nir_new_local(f);
+        int L_ok = nir_new_label(f);
+        /* O_WRONLY|O_CREAT|O_APPEND = 1|64|1024 = 1089 */
+        nir_imm(f, V0, -100); nir_ld_loc(f, V1, 0); nir_imm(f, V2, 1089); nir_imm(f, V3, 0644);
+        nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2); nir_arg(f, 3, V3);
+        nir_sys(f, V0, NIR_SYS_OPENAT, 4);
+        nir_st_loc(f, s_fd, V0);
+        nir_imm(f, V1, 0); nir_bin(f, NIR_GE, V2, V0, V1); nir_jnz(f, V2, L_ok);
+        nir_imm(f, V0, 0); nir_ret(f, V0);
+        nir_label(f, L_ok);
+        nir_ld_loc(f, V1, 1); rt_call1(f, m, NRT_STRLEN, V2, V1);
+        nir_ld_loc(f, V0, s_fd); nir_ld_loc(f, V1, 1);
+        rt_call3(f, m, NRT_WRITE_FD, V0, V0, V1, V2);
+        nir_ld_loc(f, V0, s_fd); nir_arg(f, 0, V0); nir_sys(f, V0, NIR_SYS_CLOSE, 1);
+        nir_imm(f, V0, 1); nir_ret(f, V0);
+    }
+    /* IS_DIR(path) -> 1|0 (open + getdents64 probe works across all 5 ABIs) */
+    {
+        NirFunc *f = &m->funcs[m->rt_id[NRT_IS_DIR]];
+        int s_fd = nir_new_local(f), s_res = nir_new_local(f);
+        int L_ok = nir_new_label(f);
+        nir_imm(f, V0, -100); nir_ld_loc(f, V1, 0); nir_imm(f, V2, 0); nir_imm(f, V3, 0);
+        nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2); nir_arg(f, 3, V3);
+        nir_sys(f, V0, NIR_SYS_OPENAT, 4);
+        nir_st_loc(f, s_fd, V0);
+        nir_imm(f, V1, 0); nir_bin(f, NIR_GE, V2, V0, V1); nir_jnz(f, V2, L_ok);
+        nir_imm(f, V0, 0); nir_ret(f, V0);
+        nir_label(f, L_ok);
+        nir_ld_loc(f, V0, s_fd);
+        nir_imm(f, V1, (int64_t)(NIR_BSS_BASE + NIR_BSS_SCRATCH));
+        nir_imm(f, V2, 512);
+        nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2);
+        nir_sys(f, V0, NIR_SYS_GETDENTS64, 3);
+        nir_imm(f, V1, 0); nir_bin(f, NIR_GE, V0, V0, V1);
+        nir_st_loc(f, s_res, V0);
+        nir_ld_loc(f, V0, s_fd); nir_arg(f, 0, V0); nir_sys(f, V0, NIR_SYS_CLOSE, 1);
+        nir_ld_loc(f, V0, s_res); nir_ret(f, V0);
+    }
+    /* LIST_DIR(path) -> string[] (skips "." and "..") */
+    {
+        NirFunc *f = &m->funcs[m->rt_id[NRT_LIST_DIR]];
+        int s_arr = nir_new_local(f), s_fd = nir_new_local(f), s_buf = nir_new_local(f);
+        int s_n = nir_new_local(f), s_pos = nir_new_local(f), s_reclen = nir_new_local(f);
+        int s_name = nir_new_local(f), s_len = nir_new_local(f), s_copy = nir_new_local(f);
+        int L_ok = nir_new_label(f), L_outer = nir_new_label(f), L_done = nir_new_label(f);
+        int L_inner = nir_new_label(f), L_next = nir_new_label(f), L_add = nir_new_label(f);
+        int L_chk_dotdot = nir_new_label(f);
+
+        nir_imm(f, V0, 8); rt_call1(f, m, NRT_ARR_NEW, V0, V0); nir_st_loc(f, s_arr, V0);
+        nir_imm(f, V0, -100); nir_ld_loc(f, V1, 0); nir_imm(f, V2, 0); nir_imm(f, V3, 0);
+        nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2); nir_arg(f, 3, V3);
+        nir_sys(f, V0, NIR_SYS_OPENAT, 4);
+        nir_st_loc(f, s_fd, V0);
+        nir_imm(f, V1, 0); nir_bin(f, NIR_GE, V2, V0, V1); nir_jnz(f, V2, L_ok);
+        nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
+
+        nir_label(f, L_ok);
+        nir_imm(f, V0, 4096); rt_call1(f, m, NRT_ALLOC, V0, V0); nir_st_loc(f, s_buf, V0);
+
+        nir_label(f, L_outer);
+        nir_ld_loc(f, V0, s_fd); nir_ld_loc(f, V1, s_buf); nir_imm(f, V2, 4096);
+        nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2);
+        nir_sys(f, V0, NIR_SYS_GETDENTS64, 3);
+        nir_st_loc(f, s_n, V0);
+        nir_imm(f, V1, 0); nir_bin(f, NIR_LE, V2, V0, V1); nir_jnz(f, V2, L_done);
+        nir_imm(f, V0, 0); nir_st_loc(f, s_pos, V0);
+
+        nir_label(f, L_inner);
+        nir_ld_loc(f, V0, s_pos); nir_ld_loc(f, V1, s_n);
+        nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_outer);
+        nir_ld_loc(f, V3, s_buf); nir_bin(f, NIR_ADD, V3, V3, V0); /* dirent* */
+        /* d_reclen is uint16 LE at offset 16 */
+        nir_ld8u(f, V4, V3, 16);
+        nir_ld8u(f, V5, V3, 17);
+        nir_imm(f, V6, 8); nir_bin(f, NIR_SHL, V5, V5, V6);
+        nir_bin(f, NIR_OR, V4, V4, V5);
+        nir_st_loc(f, s_reclen, V4);
+        /* d_name at offset 19 */
+        nir_imm(f, V5, 19); nir_bin(f, NIR_ADD, V5, V3, V5);
+        nir_st_loc(f, s_name, V5);
+
+        /* skip "." and ".." */
+        nir_ld8u(f, V6, V5, 0); nir_imm(f, V7, '.');
+        nir_bin(f, NIR_NE, V0, V6, V7); nir_jnz(f, V0, L_add);
+        nir_ld8u(f, V6, V5, 1);
+        nir_jz(f, V6, L_next);
+        nir_label(f, L_chk_dotdot);
+        nir_bin(f, NIR_NE, V0, V6, V7); nir_jnz(f, V0, L_add);
+        nir_ld8u(f, V6, V5, 2);
+        nir_jz(f, V6, L_next);
+
+        nir_label(f, L_add);
+        nir_ld_loc(f, V0, s_name); rt_call1(f, m, NRT_STRLEN, V1, V0);
+        nir_st_loc(f, s_len, V1);
+        nir_imm(f, V2, 1); nir_bin(f, NIR_ADD, V2, V1, V2);
+        rt_call1(f, m, NRT_ALLOC, V0, V2); nir_st_loc(f, s_copy, V0);
+        nir_ld_loc(f, V1, s_name); nir_ld_loc(f, V2, s_len);
+        nir_imm(f, V3, 1); nir_bin(f, NIR_ADD, V2, V2, V3);
+        rt_call3(f, m, NRT_MEMCPY, V0, V0, V1, V2);
+        nir_ld_loc(f, V0, s_arr); nir_ld_loc(f, V1, s_copy);
+        rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
+
+        nir_label(f, L_next);
+        nir_ld_loc(f, V0, s_pos); nir_ld_loc(f, V1, s_reclen);
+        nir_bin(f, NIR_ADD, V0, V0, V1); nir_st_loc(f, s_pos, V0);
+        nir_jmp(f, L_inner);
+
+        nir_label(f, L_done);
+        nir_ld_loc(f, V0, s_fd); nir_arg(f, 0, V0); nir_sys(f, V0, NIR_SYS_CLOSE, 1);
+        nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
+    }
+    /* READ_BYTES(path) -> int[] */
+    {
+        NirFunc *f = &m->funcs[m->rt_id[NRT_READ_BYTES]];
+        int s_arr = nir_new_local(f), s_fd = nir_new_local(f), s_buf = nir_new_local(f);
+        int s_n = nir_new_local(f), s_i = nir_new_local(f);
+        int L_ok = nir_new_label(f), L_outer = nir_new_label(f), L_inner = nir_new_label(f);
+        int L_done = nir_new_label(f);
+        nir_imm(f, V0, 8); rt_call1(f, m, NRT_ARR_NEW, V0, V0); nir_st_loc(f, s_arr, V0);
+        nir_imm(f, V0, -100); nir_ld_loc(f, V1, 0); nir_imm(f, V2, 0); nir_imm(f, V3, 0);
+        nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2); nir_arg(f, 3, V3);
+        nir_sys(f, V0, NIR_SYS_OPENAT, 4);
+        nir_st_loc(f, s_fd, V0);
+        nir_imm(f, V1, 0); nir_bin(f, NIR_GE, V2, V0, V1); nir_jnz(f, V2, L_ok);
+        nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
+
+        nir_label(f, L_ok);
+        nir_imm(f, V0, 4096); rt_call1(f, m, NRT_ALLOC, V0, V0); nir_st_loc(f, s_buf, V0);
+        nir_label(f, L_outer);
+        nir_ld_loc(f, V0, s_fd); nir_ld_loc(f, V1, s_buf); nir_imm(f, V2, 4096);
+        nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2);
+        nir_sys(f, V0, NIR_SYS_READ, 3);
+        nir_st_loc(f, s_n, V0);
+        nir_imm(f, V1, 0); nir_bin(f, NIR_LE, V2, V0, V1); nir_jnz(f, V2, L_done);
+        nir_imm(f, V0, 0); nir_st_loc(f, s_i, V0);
+        nir_label(f, L_inner);
+        nir_ld_loc(f, V0, s_i); nir_ld_loc(f, V1, s_n);
+        nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_outer);
+        nir_ld_loc(f, V3, s_buf); nir_bin(f, NIR_ADD, V3, V3, V0);
+        nir_ld8u(f, V4, V3, 0);
+        nir_ld_loc(f, V5, s_arr);
+        rt_call2(f, m, NRT_ARR_PUSH, V5, V5, V4);
+        nir_ld_loc(f, V0, s_i); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1);
+        nir_st_loc(f, s_i, V0);
+        nir_jmp(f, L_inner);
+
+        nir_label(f, L_done);
+        nir_ld_loc(f, V0, s_fd); nir_arg(f, 0, V0); nir_sys(f, V0, NIR_SYS_CLOSE, 1);
+        nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
+    }
+    /* WRITE_BYTES(path, arr) -> bytes_written */
+    {
+        NirFunc *f = &m->funcs[m->rt_id[NRT_WRITE_BYTES]];
+        int s_fd = nir_new_local(f), s_cnt = nir_new_local(f), s_buf = nir_new_local(f);
+        int s_i = nir_new_local(f);
+        int L_ok = nir_new_label(f), L_loop = nir_new_label(f), L_wr = nir_new_label(f);
+        nir_imm(f, V0, -100); nir_ld_loc(f, V1, 0); nir_imm(f, V2, 577); nir_imm(f, V3, 0644);
+        nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2); nir_arg(f, 3, V3);
+        nir_sys(f, V0, NIR_SYS_OPENAT, 4);
+        nir_st_loc(f, s_fd, V0);
+        nir_imm(f, V1, 0); nir_bin(f, NIR_GE, V2, V0, V1); nir_jnz(f, V2, L_ok);
+        nir_imm(f, V0, 0); nir_ret(f, V0);
+
+        nir_label(f, L_ok);
+        nir_ld_loc(f, V0, 1); nir_ld64(f, V1, V0, NIR_ARR_COUNT); nir_st_loc(f, s_cnt, V1);
+        nir_imm(f, V2, 1); nir_bin(f, NIR_ADD, V2, V1, V2);
+        rt_call1(f, m, NRT_ALLOC, V0, V2); nir_st_loc(f, s_buf, V0);
+        nir_imm(f, V0, 0); nir_st_loc(f, s_i, V0);
+        nir_label(f, L_loop);
+        nir_ld_loc(f, V0, s_i); nir_ld_loc(f, V1, s_cnt);
+        nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_wr);
+        nir_ld_loc(f, V3, 1); rt_call2(f, m, NRT_ARR_GET, V4, V3, V0);
+        nir_ld_loc(f, V0, s_i);
+        nir_ld_loc(f, V5, s_buf); nir_bin(f, NIR_ADD, V5, V5, V0);
+        nir_st8(f, V5, 0, V4);
+        nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1); nir_st_loc(f, s_i, V0);
+        nir_jmp(f, L_loop);
+
+        nir_label(f, L_wr);
+        nir_ld_loc(f, V0, s_fd); nir_ld_loc(f, V1, s_buf); nir_ld_loc(f, V2, s_cnt);
+        rt_call3(f, m, NRT_WRITE_FD, V0, V0, V1, V2);
+        nir_ld_loc(f, V0, s_fd); nir_arg(f, 0, V0); nir_sys(f, V0, NIR_SYS_CLOSE, 1);
+        nir_ld_loc(f, V0, s_cnt); nir_ret(f, V0);
+    }
+    /* ARGS() -> string[] (skips argv[0]; uses NIR_BSS_PTRSZ so argc=0,1 work cleanly) */
+    {
+        NirFunc *f = &m->funcs[m->rt_id[NRT_ARGS]];
+        int s_arr = nir_new_local(f), s_argc = nir_new_local(f), s_argv = nir_new_local(f);
+        int s_ps = nir_new_local(f), s_i = nir_new_local(f);
+        int L_loop = nir_new_label(f), L_p4 = nir_new_label(f), L_got = nir_new_label(f);
+        int L_done = nir_new_label(f);
+        nir_imm(f, V0, 8); rt_call1(f, m, NRT_ARR_NEW, V0, V0); nir_st_loc(f, s_arr, V0);
+        nir_imm(f, V0, (int64_t)NIR_BSS_BASE);
+        nir_ld64(f, V1, V0, NIR_BSS_ARGC);  nir_st_loc(f, s_argc, V1);
+        nir_ld64(f, V2, V0, NIR_BSS_ARGV);  nir_st_loc(f, s_argv, V2);
+        nir_ld64(f, V3, V0, NIR_BSS_PTRSZ); nir_st_loc(f, s_ps, V3);
+        nir_imm(f, V4, 1); nir_st_loc(f, s_i, V4);
+
+        nir_label(f, L_loop);
+        nir_ld_loc(f, V0, s_i); nir_ld_loc(f, V1, s_argc);
+        nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_done);
+        nir_ld_loc(f, V3, s_ps);
+        nir_bin(f, NIR_MUL, V4, V0, V3);
+        nir_ld_loc(f, V5, s_argv); nir_bin(f, NIR_ADD, V5, V5, V4);
+        nir_imm(f, V6, 4); nir_bin(f, NIR_EQ, V7, V3, V6); nir_jnz(f, V7, L_p4);
+        nir_ld64(f, V4, V5, 0); nir_jmp(f, L_got);
+        nir_label(f, L_p4);
+        nir_ld32u(f, V4, V5, 0);
+        nir_label(f, L_got);
+        nir_jz(f, V4, L_done);
+        nir_ld_loc(f, V0, s_arr);
+        rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V4);
+        nir_ld_loc(f, V0, s_i); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1);
+        nir_st_loc(f, s_i, V0);
+        nir_jmp(f, L_loop);
+
+        nir_label(f, L_done);
+        nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
+    }
+    /* ENV(name) -> string (walks NIR_BSS_ENVP using NIR_BSS_PTRSZ) */
+    {
+        NirFunc *f = &m->funcs[m->rt_id[NRT_ENV]];
+        int s_envp = nir_new_local(f), s_ps = nir_new_local(f), s_nlen = nir_new_local(f);
+        int s_ent = nir_new_local(f), s_j = nir_new_local(f);
+        int L_outer = nir_new_label(f), L_p4 = nir_new_label(f), L_got = nir_new_label(f);
+        int L_cmp = nir_new_label(f), L_chk_eq = nir_new_label(f), L_next = nir_new_label(f);
+        int L_miss = nir_new_label(f);
+
+        nir_ld_loc(f, V0, 0); rt_call1(f, m, NRT_STRLEN, V1, V0); nir_st_loc(f, s_nlen, V1);
+        nir_imm(f, V0, (int64_t)NIR_BSS_BASE);
+        nir_ld64(f, V1, V0, NIR_BSS_ENVP);  nir_st_loc(f, s_envp, V1);
+        nir_ld64(f, V2, V0, NIR_BSS_PTRSZ); nir_st_loc(f, s_ps, V2);
+        nir_jz(f, V1, L_miss);
+
+        nir_label(f, L_outer);
+        nir_ld_loc(f, V1, s_envp); nir_ld_loc(f, V2, s_ps);
+        nir_imm(f, V3, 4); nir_bin(f, NIR_EQ, V4, V2, V3); nir_jnz(f, V4, L_p4);
+        nir_ld64(f, V5, V1, 0); nir_jmp(f, L_got);
+        nir_label(f, L_p4);
+        nir_ld32u(f, V5, V1, 0);
+        nir_label(f, L_got);
+        nir_jz(f, V5, L_miss);
+        nir_st_loc(f, s_ent, V5);
+
+        nir_imm(f, V0, 0); nir_st_loc(f, s_j, V0);
+        nir_label(f, L_cmp);
+        nir_ld_loc(f, V0, s_j); nir_ld_loc(f, V1, s_nlen);
+        nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_chk_eq);
+        nir_ld_loc(f, V3, 0); nir_bin(f, NIR_ADD, V3, V3, V0); nir_ld8u(f, V4, V3, 0);
+        nir_ld_loc(f, V5, s_ent); nir_bin(f, NIR_ADD, V5, V5, V0); nir_ld8u(f, V6, V5, 0);
+        nir_bin(f, NIR_NE, V7, V4, V6); nir_jnz(f, V7, L_next);
+        nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1); nir_st_loc(f, s_j, V0);
+        nir_jmp(f, L_cmp);
+
+        nir_label(f, L_chk_eq);
+        nir_ld_loc(f, V5, s_ent); nir_ld_loc(f, V0, s_nlen);
+        nir_bin(f, NIR_ADD, V5, V5, V0);
+        nir_ld8u(f, V6, V5, 0);
+        nir_imm(f, V7, '=');
+        nir_bin(f, NIR_NE, V4, V6, V7); nir_jnz(f, V4, L_next);
+        nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V5, V1);
+        nir_ret(f, V0);
+
+        nir_label(f, L_next);
+        nir_ld_loc(f, V1, s_envp); nir_ld_loc(f, V2, s_ps);
+        nir_bin(f, NIR_ADD, V1, V1, V2); nir_st_loc(f, s_envp, V1);
+        nir_jmp(f, L_outer);
+
+        nir_label(f, L_miss);
+        nir_rodata(f, V0, nir_intern_str(m, ""));
         nir_ret(f, V0);
     }
 }
@@ -2010,6 +2317,13 @@ void nir_emit_runtime(NirModule *m) {
         { NRT_REMOVE,      "__rt_remove",      1 },
         { NRT_RENAME,      "__rt_rename",      2 },
         { NRT_CHMOD,       "__rt_chmod",       2 },
+        { NRT_ARGS,        "__rt_args",        0 },
+        { NRT_ENV,         "__rt_env",         1 },
+        { NRT_APPEND_FILE, "__rt_append_file", 2 },
+        { NRT_IS_DIR,      "__rt_is_dir",      1 },
+        { NRT_LIST_DIR,    "__rt_list_dir",    1 },
+        { NRT_READ_BYTES,  "__rt_read_bytes",  1 },
+        { NRT_WRITE_BYTES, "__rt_write_bytes", 2 },
         { NRT_SHA256,      "__rt_sha256",      1 },
         { NRT_VAL_STR,     "__rt_val_str",     2 },
         { NRT_ARR_STR,     "__rt_arr_str",     2 },

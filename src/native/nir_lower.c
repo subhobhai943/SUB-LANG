@@ -927,6 +927,36 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
     if (!strcmp(name, "remove_file") && n->child_count >= 1) {
         gen_as(L, n->children[0], TYPE_STRING); call_rt1(L, NRT_REMOVE, V0, V0); *out_t = TYPE_BOOL; return 1;
     }
+    if (!strcmp(name, "remove") && n->child_count == 1) {
+        gen_as(L, n->children[0], TYPE_STRING); call_rt1(L, NRT_REMOVE, V0, V0); *out_t = TYPE_BOOL; return 1;
+    }
+    if (!strcmp(name, "args")) {
+        nir_call(L->F, V0, L->M->rt_id[NRT_ARGS], 0); *out_t = TYPE_ARRAY; return 1;
+    }
+    if (!strcmp(name, "env") && n->child_count >= 1) {
+        gen_as(L, n->children[0], TYPE_STRING); call_rt1(L, NRT_ENV, V0, V0); *out_t = TYPE_STRING; return 1;
+    }
+    if (!strcmp(name, "append_file") && n->child_count >= 2) {
+        int s_a = nir_new_local(L->F);
+        gen_as(L, n->children[0], TYPE_STRING); nir_st_loc(L->F, s_a, V0);
+        gen_as(L, n->children[1], TYPE_STRING);
+        nir_ld_loc(L->F, V1, s_a); call_rt2(L, NRT_APPEND_FILE, V0, V1, V0); *out_t = TYPE_BOOL; return 1;
+    }
+    if (!strcmp(name, "is_dir") && n->child_count >= 1) {
+        gen_as(L, n->children[0], TYPE_STRING); call_rt1(L, NRT_IS_DIR, V0, V0); *out_t = TYPE_BOOL; return 1;
+    }
+    if (!strcmp(name, "list_dir") && n->child_count >= 1) {
+        gen_as(L, n->children[0], TYPE_STRING); call_rt1(L, NRT_LIST_DIR, V0, V0); *out_t = TYPE_ARRAY; return 1;
+    }
+    if (!strcmp(name, "read_bytes") && n->child_count >= 1) {
+        gen_as(L, n->children[0], TYPE_STRING); call_rt1(L, NRT_READ_BYTES, V0, V0); *out_t = TYPE_ARRAY; return 1;
+    }
+    if (!strcmp(name, "write_bytes") && n->child_count >= 2) {
+        int s_a = nir_new_local(L->F);
+        gen_as(L, n->children[0], TYPE_STRING); nir_st_loc(L->F, s_a, V0);
+        gen_as(L, n->children[1], TYPE_ARRAY);
+        nir_ld_loc(L->F, V1, s_a); call_rt2(L, NRT_WRITE_BYTES, V0, V1, V0); *out_t = TYPE_INT; return 1;
+    }
     if (!strcmp(name, "rename") && n->child_count >= 2) {
         int s_a = nir_new_local(L->F);
         gen_as(L, n->children[0], TYPE_STRING); nir_st_loc(L->F, s_a, V0);

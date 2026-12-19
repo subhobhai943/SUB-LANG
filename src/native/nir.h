@@ -22,6 +22,7 @@
 #define NIR_BSS_ARGC      8u      /* uint64_t argc from kernel stack */
 #define NIR_BSS_ARGV      16u     /* uint64_t argv pointer from kernel stack */
 #define NIR_BSS_ENVP      24u     /* uint64_t envp pointer from kernel stack */
+#define NIR_BSS_PTRSZ     32u     /* uint64_t target pointer width (4 or 8)  */
 #define NIR_BSS_SCRATCH   64u     /* 4032-byte scratch buffer (num fmt, stat, etc.) */
 #define NIR_BSS_GLOBALS   4096u   /* up to 7680 8-byte global slots */
 #define NIR_BSS_HEAP_OFF  65536u  /* start of 63+ MB bump heap */
@@ -231,6 +232,13 @@ typedef enum {
     NRT_REMOVE,
     NRT_RENAME,
     NRT_CHMOD,
+    NRT_ARGS,
+    NRT_ENV,
+    NRT_APPEND_FILE,
+    NRT_IS_DIR,
+    NRT_LIST_DIR,
+    NRT_READ_BYTES,
+    NRT_WRITE_BYTES,
     NRT_SHA256,
     NRT_VAL_STR,
     NRT_ARR_STR,

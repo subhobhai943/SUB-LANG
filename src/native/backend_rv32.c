@@ -693,11 +693,17 @@ int nir_emit_riscv32(const NirModule *m, const char *out_path, char *err, size_t
 
     size_t entry_off = C.code.len;
     rv3_li32(&C, R3_BSS, NIR_BSS_BASE);
-    rv3_lw(&C, R3_A0, R3_SP, 0);
-    rv3_addi(&C, R3_A1, R3_ZERO, 0);
+    rv3_lw(&C, R3_A0, R3_SP, 0);                    /* a0 = argc */
+    rv3_addi(&C, R3_A1, R3_ZERO, 0);                /* a1 = 0 */
     rv3_st64(&C, R3_A0, R3_A1, R3_BSS, NIR_BSS_ARGC);
-    rv3_addi(&C, R3_A0, R3_SP, 4);
-    rv3_st64(&C, R3_A0, R3_A1, R3_BSS, NIR_BSS_ARGV);
+    rv3_addi(&C, R3_A2, R3_SP, 4);                  /* a2 = argv */
+    rv3_st64(&C, R3_A2, R3_A1, R3_BSS, NIR_BSS_ARGV);
+    rv3_addi(&C, R3_A0, R3_A0, 1);                  /* a0 = argc + 1 */
+    emit32(&C, r3_i(2, R3_A0, 1, R3_A0, 0x13));     /* slli a0, a0, 2 */
+    emit32(&C, r3_r(0, R3_A0, R3_A2, 0, R3_A2, 0x33)); /* add a2, a2, a0 (envp) */
+    rv3_st64(&C, R3_A2, R3_A1, R3_BSS, NIR_BSS_ENVP);
+    rv3_addi(&C, R3_A0, R3_ZERO, 4);
+    rv3_st64(&C, R3_A0, R3_A1, R3_BSS, NIR_BSS_PTRSZ);
     push_fix(&C.fn_fix, &C.nfn_fix, &C.cfn_fix, (Rv32Fix){ C.code.len, m->entry_func });
     emit32(&C, r3_j(0, R3_RA));
     rv3_addi(&C, R3_A0, R3_ZERO, 0);

@@ -51,7 +51,15 @@
    live somewhere fixed and writable; this is the room between the scratch
    buffer and the start of the heap. */
 #define X64_G_GLOBALS   (X64_BSS_BASE + 0x400)
-#define X64_G_GLOBAL_N  4096                     /* 32 KB, ends well below 0x10000 */
+#define X64_G_GLOBAL_N  4096                     /* 32 KB, ends at 0x8400 */
+/* Exception handler stack shared across Linux/Android/Windows .bss layout
+   (offset 0x8400..0x9420, safely below X64_HEAP_START = 0x10000). */
+#define X64_BSS_EX_TOP   0x8400u                 /* handler depth (0..64) */
+#define X64_BSS_EX_VAL   0x8408u                 /* last thrown value     */
+#define X64_BSS_EX_KIND  0x8410u                 /* last thrown VK_*      */
+#define X64_BSS_EX_STACK 0x8420u                 /* 64 * 64B frames       */
+#define X64_EX_FRAME_SZ  64
+#define X64_EX_MAX_DEPTH 64
 #define X64_HEAP_START  (X64_BSS_BASE + 0x10000)
 /* The bump heap never reclaims dead strings, so a program that churns string
    concatenations can touch far more than 64 MB cumulatively even though its

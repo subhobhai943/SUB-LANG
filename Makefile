@@ -221,7 +221,7 @@ else
     CFLAGS += -DLINUX
 endif
 
-.PHONY: all clean compiler native_compiler interpreter rust-test install install-tools \
+.PHONY: all clean test compiler native_compiler interpreter rust-test install install-tools \
         install-doc install-desktop uninstall help
 
 # Default target - build all three
@@ -236,6 +236,12 @@ $(SUB_RUST_LIB): $(SUB_RUST_SRC)
 
 rust-test:
 	cargo test
+
+# Run the regression and native subpkg readiness test suites
+test: all
+	@python3 tests/run_tests.py
+	@python3 tests/test_subpkg_ready.py
+	@python3 tests/test_native_subpkg_readiness.py
 
 # Main compiler/transpiler
 compiler: $(COMPILER_TARGET)
@@ -381,6 +387,7 @@ help:
 	@echo "  compiler         - Build the main compiler/transpiler (sub)"
 	@echo "  native_compiler  - Build the native compiler (subc)"
 	@echo "  interpreter      - Build the interpreter (subi)"
+	@echo "  test             - Build and run the test suites"
 	@echo "  install          - Install to existing Linux prefix, else /usr/local"
 	@echo "  install-tools    - Install only the three programs and the stdlib"
 	@echo "  install-doc      - Install only the manual pages and the licence"

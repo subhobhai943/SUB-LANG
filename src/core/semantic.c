@@ -725,6 +725,10 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                                 strcmp(fn_name, "rename") == 0 ||
                                 strcmp(fn_name, "chmod") == 0 ||
                                 strcmp(fn_name, "has_key") == 0 ||
+                                strcmp(fn_name, "delete_key") == 0 ||
+                                strcmp(fn_name, "bool") == 0 ||
+                                strcmp(fn_name, "starts_with") == 0 ||
+                                strcmp(fn_name, "ends_with") == 0 ||
                                 strcmp(fn_name, "is_frozen") == 0 ||
                                 strcmp(fn_name, "undo") == 0 ||
                                 strcmp(fn_name, "redo") == 0 ||
@@ -882,6 +886,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                                 strcmp(fn_name, "join") == 0 || strcmp(fn_name, "to_string") == 0 ||
                                 strcmp(fn_name, "upper") == 0 || strcmp(fn_name, "lower") == 0 ||
                                 strcmp(fn_name, "replace") == 0 || strcmp(fn_name, "substring") == 0 ||
+                                strcmp(fn_name, "substr") == 0 ||
                                 /* Networking builtins return the response body. */
                                 strcmp(fn_name, "net_fetch") == 0 ||
                                 strcmp(fn_name, "net_post") == 0 ||
@@ -905,15 +910,22 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     node->data_type = TYPE_BOOL;
                     return TYPE_BOOL;
                 }
-                /* split() hands back the pieces, not a string. */
-                if (fn_name && strcmp(fn_name, "split") == 0) {
+                /* split() / slice() hand back arrays. */
+                if (fn_name && (strcmp(fn_name, "split") == 0 || strcmp(fn_name, "slice") == 0)) {
                     for (int i = 0; i < node->child_count; i++)
                         check_expression_type(node->children[i], table);
                     node->data_type = TYPE_ARRAY;
                     return TYPE_ARRAY;
                 }
+                if (fn_name && strcmp(fn_name, "find") == 0) {
+                    for (int i = 0; i < node->child_count; i++)
+                        check_expression_type(node->children[i], table);
+                    node->data_type = TYPE_INT;
+                    return TYPE_INT;
+                }
                 /* Array mutation built-ins */
-                if (fn_name && (strcmp(fn_name, "push") == 0 || strcmp(fn_name, "append") == 0)) {
+                if (fn_name && (strcmp(fn_name, "push") == 0 || strcmp(fn_name, "append") == 0 ||
+                                strcmp(fn_name, "clear") == 0)) {
                     for (int i = 0; i < node->child_count; i++)
                         check_expression_type(node->children[i], table);
                     node->data_type = TYPE_VOID;

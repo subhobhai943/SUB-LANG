@@ -622,13 +622,28 @@ static void emit_trim(NCtx *c) {
 /* rdi=haystack, rsi=needle, rdx=start -> rax = index, or -1.
    An empty needle matches at `start`, which is what makes contains(s, "")
    true the way strstr does. */
+/* rdi=hay, rsi=needle, rdx=from -> rax=index or -1.
+   Clamps negative `from` to 0, rejects `from > len(hay)` (including empty needle). */
 static void emit_find(NCtx *c) {
-    e_push(T, R12); e_push(T, R13); e_push(T, R14);
+    e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
     e_mov_r_r(T, R12, RDI);
     e_mov_r_r(T, R13, RSI);
     e_mov_r_r(T, R14, RDX);              /* i */
 
+    e_test_r_r(T, R14, R14);
+    size_t nonneg = e_jcc(T, CC_GE);
+    e_xor_r_r(T, R14, R14);
+    here(c, nonneg);
+
+    e_mov_r_r(T, RDI, R12);
+    nc_call_rt(c, RT_STRLEN);
+    e_mov_r_r(T, R15, RAX);              /* hay_len */
+    e_cmp_r_r(T, R14, R15);
+    size_t oob = e_jcc(T, CC_G);
+
     size_t loop = T->len;
+    e_cmp_r_r(T, R14, R15);
+    size_t past_end = e_jcc(T, CC_G);
     e_mov_r_r(T, RCX, R12);
     e_add_r_r(T, RCX, R14);              /* p = hay + i */
     e_mov_r_r(T, RDX, R13);              /* q = needle */
@@ -654,11 +669,13 @@ static void emit_find(NCtx *c) {
     e_mov_r_r(T, RAX, R14);
     size_t out = e_jmp(T);
 
+    here(c, oob);
+    here(c, past_end);
     here(c, missing);
     e_mov_r_imm64(T, RAX, (uint64_t)-1);
 
     here(c, out);
-    e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
     e_ret(T);
 }
 
@@ -934,6 +951,19 @@ static void emit_join(NCtx *c) {
 static void emit_die(NCtx *c) {
     e_mov_r_r(T, R12, RDI);              /* the message */
 
+    /* If inside a try/catch handler, throw "RuntimeError: <msg>" so catch can intercept it. */
+    nc_load_bss(c, R11, X64_BSS_EX_TOP);
+    e_mov_r_mem(T, RAX, R11, 0);
+    e_test_r_r(T, RAX, RAX);
+    size_t uncaught = e_jcc(T, CC_LE);
+    nc_load_cstr(c, RDI, "RuntimeError: ");
+    e_mov_r_r(T, RSI, R12);
+    nc_call_rt(c, RT_CONCAT);
+    e_mov_r_r(T, RDI, RAX);
+    e_mov_r_imm64(T, RSI, VK_STRING);
+    nc_call_rt(c, RT_THROW);
+
+    here(c, uncaught);
     nc_load_cstr(c, RSI, "RuntimeError: ");
     e_mov_r_imm64(T, RDX, 14);
     e_mov_r_imm64(T, RDI, 2);
@@ -1533,9 +1563,25 @@ static void emit_f2s(NCtx *c) {
    after a push - which is what `push(a, x); println(a)` requires.
    ---------------------------------------------------------------- */
 
+/* Helper: unwrap (RDI=val, RSI=kind) if RSI==VK_DYNAMIC */
+static void emit_unwrap_rdi_rsi(NCtx *c) {
+    e_cmp_r_imm(T, RSI, VK_DYNAMIC);
+    size_t not_dyn = e_jcc(T, CC_NE);
+    e_test_r_r(T, RDI, RDI);
+    size_t is_null = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RSI, RDI, DYN_KIND);
+    e_mov_r_mem(T, RDI, RDI, DYN_VAL);
+    size_t done = e_jmp(T);
+    here(c, is_null);
+    e_mov_r_imm64(T, RSI, VK_NULL);
+    here(c, not_dyn);
+    here(c, done);
+}
+
 /* rdi=val, rsi=VK_* -> rax=NUL-terminated string. Handles null pointers as "null". */
 static void emit_val_str(NCtx *c) {
     e_push(T, R12);
+    emit_unwrap_rdi_rsi(c);
     e_mov_r_r(T, R12, RDI);
 
     e_cmp_r_imm(T, RSI, VK_NULL);
@@ -3724,8 +3770,8 @@ static void emit_sha256_compress_inline(NCtx *c) {
     }
 }
 
-/* rdi=str -> rax=64-char lowercase hex SHA-256 digest */
-static void emit_sha256(NCtx *c) {
+/* rdi=buf, rsi=len, rdx=out32 (writes 32-byte raw big-endian SHA-256 digest) */
+static void emit_sha256_raw(NCtx *c) {
     static const uint32_t K[64] = {
         0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
         0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
@@ -3744,31 +3790,14 @@ static void emit_sha256(NCtx *c) {
     size_t h0_off = nc_intern(c, H0, sizeof(H0));
 
     e_push(T, RBP);
-    e_mov_r_r(T, RBP, RSP);
     e_push(T, RBX); e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
-    /* Reserve 400 bytes below RBP:
-       [RBP-32..-4]   H[8]
-       [RBP-288..-36] W[64]
-       [RBP-320..-292] V[8]
-       [RBP-384..-321] pad[64]
-       (note callee-saved pushes are at RBP-8..-40? WAIT: push callee-saved BEFORE moving RBP!) */
-    /* Fix frame cleanly: undo and redo properly by adjusting sub before RBP:
-       Actually RBP was set before pushes, so callee-saved regs occupy [RBP-40..-8]!
-       Instead, simply allocate stack AFTER setting RBP and save callee-saved regs at the bottom! */
-    /* Let's restore clean layout: rewind those 5 pushes? No, we haven't emitted them yet!
-       Wait — we DID emit them above! So just put our locals below RBP-40:
-       Even simpler: re-set RBP = RSP right here! */
     e_mov_r_r(T, RBP, RSP);
     e_sub_r_imm(T, RSP, 400);
+    /* [RBP-392] saved out32 ptr */
+    e_mov_mem_r(T, RBP, -392, RDX);
 
     e_mov_r_r(T, R12, RDI);              /* msg_ptr */
-    e_test_r_r(T, R12, R12);
-    size_t nn = e_jcc(T, CC_NE);
-    nc_load_cstr(c, R12, "");
-    here(c, nn);
-    e_mov_r_r(T, RDI, R12);
-    nc_call_rt(c, RT_STRLEN);
-    e_mov_r_r(T, R13, RAX);              /* msg_len */
+    e_mov_r_r(T, R13, RSI);              /* msg_len */
     nc_load_data(c, R15, k_off);         /* K table */
 
     /* Init H[0..7] from H0 */
@@ -3839,37 +3868,71 @@ static void emit_sha256(NCtx *c) {
     e_mov_r_r(T, RDI, RBP); e_sub_r_imm(T, RDI, 384);
     emit_sha256_compress_inline(c);
 
-    /* Format 8 words of H into 65-byte lowercase hex string */
-    e_mov_r_imm64(T, RDI, 65);
-    nc_call_rt(c, RT_ALLOC);
-    e_mov_r_r(T, R12, RAX);              /* out */
-    nc_load_cstr(c, R14, "0123456789abcdef");
-
-    e_xor_r_r(T, RCX, RCX);              /* word index 0..7 */
-    size_t hw_loop = T->len;
-    e_cmp_r_imm(T, RCX, 8);
-    size_t hw_done = e_jcc(T, CC_GE);
-    e_mov_r_r(T, RAX, RCX); e_shl_r_imm8(T, RAX, 2); e_add_r_r(T, RAX, RBP);
-    e_mov_r32_mem(T, R8, RAX, -32);      /* H[w] */
-    e_mov_r_r(T, R9, RCX); e_shl_r_imm8(T, R9, 3); e_add_r_r(T, R9, R12); /* out + w*8 */
-    for (int nib = 7; nib >= 0; nib--) {
-        e_mov_r_r(T, RDX, R8);
-        e_and_r_imm(T, RDX, 0xF);
-        e_add_r_r(T, RDX, R14);
-        e_movzx_r_mem8(T, RAX, RDX, 0);
-        e_mov_mem8_r(T, R9, nib, RAX);
-        if (nib > 0) e_shr_r_imm8(T, R8, 4);
+    /* Write H[0..7] big-endian to out32 */
+    e_mov_r_mem(T, R9, RBP, -392);
+    for (int w = 0; w < 8; w++) {
+        e_mov_r32_mem(T, R8, RBP, -32 + w * 4);
+        for (int b = 3; b >= 0; b--) {
+            e_mov_mem8_r(T, R9, w * 4 + b, R8);
+            if (b > 0) e_shr_r_imm8(T, R8, 8);
+        }
     }
-    e_add_r_imm(T, RCX, 1);
-    size_t hw_back = e_jmp(T); e_patch_rel32(T, hw_back, hw_loop);
-    here(c, hw_done);
-    e_xor_r_r(T, RDX, RDX);
-    e_mov_mem8_r(T, R12, 64, RDX);
 
-    e_mov_r_r(T, RAX, R12);
     e_mov_r_r(T, RSP, RBP);
     e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12); e_pop(T, RBX);
     e_pop(T, RBP);
+    e_ret(T);
+}
+
+/* rdi=raw32 -> rax=64-char lowercase hex string */
+static void emit_hex32_inline(NCtx *c) {
+    e_push(T, R12); e_push(T, R13); e_push(T, R14);
+    e_mov_r_r(T, R12, RDI);              /* raw32 */
+    e_mov_r_imm64(T, RDI, 65);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, R13, RAX);              /* out */
+    nc_load_cstr(c, R14, "0123456789abcdef");
+    e_xor_r_r(T, RCX, RCX);
+    size_t l = T->len;
+    e_cmp_r_imm(T, RCX, 32);
+    size_t done = e_jcc(T, CC_GE);
+    e_mov_r_r(T, RAX, R12); e_add_r_r(T, RAX, RCX);
+    e_movzx_r_mem8(T, R8, RAX, 0);
+    e_mov_r_r(T, RDX, R8); e_shr_r_imm8(T, RDX, 4); e_add_r_r(T, RDX, R14);
+    e_movzx_r_mem8(T, RAX, RDX, 0);
+    e_mov_r_r(T, R9, RCX); e_shl_r_imm8(T, R9, 1); e_add_r_r(T, R9, R13);
+    e_mov_mem8_r(T, R9, 0, RAX);
+    e_mov_r_r(T, RDX, R8); e_and_r_imm(T, RDX, 0xF); e_add_r_r(T, RDX, R14);
+    e_movzx_r_mem8(T, RAX, RDX, 0);
+    e_mov_mem8_r(T, R9, 1, RAX);
+    e_add_r_imm(T, RCX, 1);
+    size_t back = e_jmp(T); e_patch_rel32(T, back, l);
+    here(c, done);
+    e_xor_r_r(T, RDX, RDX);
+    e_mov_mem8_r(T, R13, 64, RDX);
+    e_mov_r_r(T, RAX, R13);
+    e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
+}
+
+/* rdi=str -> rax=64-char lowercase hex SHA-256 digest */
+static void emit_sha256(NCtx *c) {
+    e_push(T, R12);
+    e_sub_r_imm(T, RSP, 40);
+    e_mov_r_r(T, R12, RDI);
+    e_test_r_r(T, R12, R12);
+    size_t nn = e_jcc(T, CC_NE);
+    nc_load_cstr(c, R12, "");
+    here(c, nn);
+    e_mov_r_r(T, RDI, R12);
+    nc_call_rt(c, RT_STRLEN);
+    e_mov_r_r(T, RSI, RAX);
+    e_mov_r_r(T, RDI, R12);
+    e_mov_r_r(T, RDX, RSP);
+    nc_call_rt(c, RT_SHA256_RAW);
+    e_mov_r_r(T, RDI, RSP);
+    emit_hex32_inline(c);
+    e_add_r_imm(T, RSP, 40);
+    e_pop(T, R12);
     e_ret(T);
 }
 
@@ -5275,6 +5338,1393 @@ static void emit_http_read_req(NCtx *c) {
 }
 
 /* ----------------------------------------------------------------
+   Native subpkg readiness runtime routines
+   ---------------------------------------------------------------- */
+
+/* rdi=prompt_or_0 -> rax=line string (strips trailing \n and optional \r). */
+static void emit_input(NCtx *c) {
+    e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_test_r_r(T, RDI, RDI);
+    size_t no_prompt = e_jcc(T, CC_E);
+    nc_call_rt(c, RT_PUTSN);
+    here(c, no_prompt);
+
+    if (c->os == X64_OS_WINDOWS) {
+        nc_load_cstr(c, RAX, "");
+        e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
+        e_ret(T);
+        return;
+    }
+
+    e_mov_r_imm64(T, R13, 256);          /* cap */
+    e_mov_r_r(T, RDI, R13);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, R12, RAX);              /* buf */
+    e_xor_r_r(T, R14, R14);              /* len */
+
+    size_t loop = T->len;
+    /* Ensure room for 1 byte + NUL */
+    e_lea_r_mem(T, RAX, R14, 1);
+    e_cmp_r_r(T, RAX, R13);
+    size_t have_room = e_jcc(T, CC_B);
+    e_mov_r_r(T, R15, R13);              /* old_cap */
+    e_shl_r_imm8(T, R13, 1);             /* new_cap */
+    e_mov_r_r(T, RDI, R13);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, RDI, RAX);
+    e_mov_r_r(T, RSI, R12);
+    e_mov_r_r(T, RDX, R14);
+    e_mov_r_r(T, R12, RAX);
+    nc_call_rt(c, RT_MEMCPY);
+    here(c, have_room);
+
+    /* read(0, buf + len, 1) */
+    e_xor_r_r(T, RDI, RDI);              /* fd 0 */
+    e_lea_r_mem(T, RSI, R12, 0);
+    e_add_r_r(T, RSI, R14);
+    e_mov_r_imm64(T, RDX, 1);
+    e_xor_r_r(T, RAX, RAX);              /* sys_read = 0 */
+    e_syscall(T);
+    e_cmp_r_imm(T, RAX, 1);
+    size_t eof = e_jcc(T, CC_NE);
+
+    e_mov_r_r(T, RAX, R12);
+    e_add_r_r(T, RAX, R14);
+    e_movzx_r_mem8(T, RDX, RAX, 0);
+    e_cmp_r_imm(T, RDX, '\n');
+    size_t got_nl = e_jcc(T, CC_E);
+    e_add_r_imm(T, R14, 1);
+    size_t back = e_jmp(T);
+    e_patch_rel32(T, back, loop);
+
+    here(c, got_nl);
+    here(c, eof);
+    /* Strip trailing \r if present */
+    e_test_r_r(T, R14, R14);
+    size_t no_cr = e_jcc(T, CC_E);
+    e_mov_r_r(T, RAX, R12);
+    e_add_r_r(T, RAX, R14);
+    e_movzx_r_mem8(T, RDX, RAX, -1);
+    e_cmp_r_imm(T, RDX, '\r');
+    size_t no_cr2 = e_jcc(T, CC_NE);
+    e_sub_r_imm(T, R14, 1);
+    here(c, no_cr);
+    here(c, no_cr2);
+
+    e_mov_r_r(T, RAX, R12);
+    e_add_r_r(T, RAX, R14);
+    e_xor_r_r(T, RDX, RDX);
+    e_mov_mem8_r(T, RAX, 0, RDX);
+    e_mov_r_r(T, RAX, R12);
+
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=val, rsi=VK_* -> unwinds to innermost try handler, or prints & exits 1. */
+static void emit_throw(NCtx *c) {
+    nc_load_bss(c, R11, X64_BSS_EX_TOP);
+    e_mov_r_mem(T, RAX, R11, 0);
+    e_test_r_r(T, RAX, RAX);
+    size_t uncaught = e_jcc(T, CC_LE);
+
+    e_sub_r_imm(T, RAX, 1);
+    e_mov_mem_r(T, R11, 0, RAX);         /* depth-- */
+    nc_load_bss(c, R10, X64_BSS_EX_VAL);
+    e_mov_mem_r(T, R10, 0, RDI);
+    nc_load_bss(c, R10, X64_BSS_EX_KIND);
+    e_mov_mem_r(T, R10, 0, RSI);
+
+    e_shl_r_imm8(T, RAX, 6);             /* depth * 64 */
+    nc_load_bss(c, R11, X64_BSS_EX_STACK);
+    e_add_r_r(T, R11, RAX);
+    /* Frame layout: [0]=rsp, [8]=rbp, [16]=rip, [24]=rbx, [32]=r12, [40]=r13, [48]=r14, [56]=r15 */
+    e_mov_r_mem(T, RSP, R11, 0);
+    e_mov_r_mem(T, RBP, R11, 8);
+    e_mov_r_mem(T, RCX, R11, 16);
+    e_mov_r_mem(T, RBX, R11, 24);
+    e_mov_r_mem(T, R12, R11, 32);
+    e_mov_r_mem(T, R13, R11, 40);
+    e_mov_r_mem(T, R14, R11, 48);
+    e_mov_r_mem(T, R15, R11, 56);
+    e_mov_r_imm64(T, RAX, 1);
+    buf_u8(T, 0xFF); buf_u8(T, 0xE1);    /* jmp rcx */
+
+    here(c, uncaught);
+    e_mov_r_r(T, R12, RDI);
+    e_mov_r_r(T, R13, RSI);
+    nc_load_cstr(c, RDI, "Unhandled exception: ");
+    nc_call_rt(c, RT_EPUTSN);
+    e_mov_r_r(T, RDI, R12);
+    e_mov_r_r(T, RSI, R13);
+    nc_call_rt(c, RT_VAL_STR);
+    e_mov_r_r(T, RDI, RAX);
+    nc_call_rt(c, RT_EPUTS);
+    if (c->os == X64_OS_WINDOWS) {
+        e_mov_r_imm64(T, RCX, 1);
+        nc_call_win(c, 0);               /* WIN_EXIT_PROCESS */
+    } else {
+        e_mov_r_imm64(T, RAX, 231);      /* sys_exit_group */
+        e_mov_r_imm64(T, RDI, 1);
+        e_syscall(T);
+    }
+    e_ret(T);
+}
+
+/* rdi=VK_* -> rax=type name string */
+static void emit_type_of(NCtx *c) {
+    e_cmp_r_imm(T, RDI, VK_STRING); size_t is_s = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RDI, VK_FLOAT);  size_t is_f = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RDI, VK_BOOL);   size_t is_b = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RDI, VK_NULL);   size_t is_n = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RDI, VK_ARRAY);  size_t is_a = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RDI, VK_OBJECT); size_t is_o = e_jcc(T, CC_E);
+    nc_load_cstr(c, RAX, "int");    e_ret(T);
+    here(c, is_s); nc_load_cstr(c, RAX, "string"); e_ret(T);
+    here(c, is_f); nc_load_cstr(c, RAX, "float");  e_ret(T);
+    here(c, is_b); nc_load_cstr(c, RAX, "bool");   e_ret(T);
+    here(c, is_n); nc_load_cstr(c, RAX, "null");   e_ret(T);
+    here(c, is_a); nc_load_cstr(c, RAX, "array");  e_ret(T);
+    here(c, is_o); nc_load_cstr(c, RAX, "object"); e_ret(T);
+}
+
+/* rdi=val, rsi=VK_* -> rax=0/1 */
+static void emit_bool_val(NCtx *c) {
+    emit_unwrap_rdi_rsi(c);
+    e_cmp_r_imm(T, RSI, VK_NULL);   size_t is_null = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_STRING); size_t is_str  = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_ARRAY);  size_t is_arr  = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_OBJECT); size_t is_obj  = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_FLOAT);  size_t is_flt  = e_jcc(T, CC_E);
+
+    /* INT / BOOL */
+    e_test_r_r(T, RDI, RDI);
+    e_setcc(T, CC_NE, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    e_ret(T);
+
+    here(c, is_flt);
+    e_movq_x_r(T, XMM0, RDI);
+    e_xorpd(T, XMM1, XMM1);
+    e_ucomisd(T, XMM0, XMM1);
+    size_t is_nan = e_jcc(T, CC_P);
+    e_setcc(T, CC_NE, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    e_ret(T);
+
+    here(c, is_str);
+    e_test_r_r(T, RDI, RDI);
+    size_t s_null = e_jcc(T, CC_E);
+    e_movzx_r_mem8(T, RAX, RDI, 0);
+    e_test_r_r(T, RAX, RAX);
+    e_setcc(T, CC_NE, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    e_ret(T);
+
+    here(c, is_arr);
+    e_test_r_r(T, RDI, RDI);
+    size_t a_null = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RAX, RDI, ARR_COUNT);
+    e_test_r_r(T, RAX, RAX);
+    e_setcc(T, CC_NE, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    e_ret(T);
+
+    here(c, is_obj);
+    e_test_r_r(T, RDI, RDI);
+    size_t o_null = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RAX, RDI, OBJ_COUNT);
+    e_test_r_r(T, RAX, RAX);
+    e_setcc(T, CC_NE, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    e_ret(T);
+
+    here(c, is_null); here(c, is_nan); here(c, s_null); here(c, a_null); here(c, o_null);
+    e_xor_r_r(T, RAX, RAX);
+    e_ret(T);
+}
+
+/* rdi=arr, rsi=idx -> rax=VK_* */
+static void emit_arr_get_kind(NCtx *c) {
+    emit_arr_bounds(c);
+    e_mov_r_mem(T, RAX, RDI, ARR_KIND);
+    e_cmp_r_imm(T, RAX, AK_DYNAMIC);
+    size_t not_dyn = e_jcc(T, CC_NE);
+    e_mov_r_mem(T, RCX, RDI, ARR_KINDS);
+    e_test_r_r(T, RCX, RCX);
+    size_t no_k = e_jcc(T, CC_E);
+    e_add_r_r(T, RCX, RSI);
+    e_movzx_r_mem8(T, RAX, RCX, 0);
+    e_ret(T);
+    here(c, no_k);
+    e_mov_r_imm64(T, RAX, VK_INT);
+    here(c, not_dyn);
+    e_ret(T);
+}
+
+/* rdi=arr, rsi=idx -> rax=removed val, rdx=VK_* */
+static void emit_arr_remove(NCtx *c) {
+    e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    emit_arr_bounds(c);
+    e_mov_r_r(T, R12, RDI);              /* arr */
+    e_mov_r_r(T, R13, RSI);              /* idx */
+    e_mov_r_mem(T, RCX, R12, ARR_DATA);
+    e_mov_r_r(T, RAX, R13);
+    e_shl_r_imm8(T, RAX, 3);
+    e_add_r_r(T, RAX, RCX);
+    e_mov_r_mem(T, R14, RAX, 0);         /* removed val */
+
+    e_mov_r_mem(T, R15, R12, ARR_KIND);  /* default kind */
+    e_cmp_r_imm(T, R15, AK_DYNAMIC);
+    size_t not_dyn = e_jcc(T, CC_NE);
+    e_mov_r_mem(T, R8, R12, ARR_KINDS);
+    e_test_r_r(T, R8, R8);
+    size_t no_k = e_jcc(T, CC_E);
+    e_mov_r_r(T, RAX, R8); e_add_r_r(T, RAX, R13);
+    e_movzx_r_mem8(T, R15, RAX, 0);      /* removed kind */
+    here(c, no_k);
+    here(c, not_dyn);
+
+    e_mov_r_mem(T, R9, R12, ARR_COUNT);
+    e_sub_r_imm(T, R9, 1);               /* new_count */
+    e_mov_r_r(T, R10, R13);              /* i = idx */
+    size_t sh_loop = T->len;
+    e_cmp_r_r(T, R10, R9);
+    size_t sh_done = e_jcc(T, CC_GE);
+
+    e_mov_r_mem(T, RCX, R12, ARR_DATA);
+    e_mov_r_r(T, RAX, R10); e_shl_r_imm8(T, RAX, 3); e_add_r_r(T, RAX, RCX);
+    e_mov_r_mem(T, RDX, RAX, 8);
+    e_mov_mem_r(T, RAX, 0, RDX);
+
+    e_mov_r_mem(T, RAX, R12, ARR_KIND);
+    e_cmp_r_imm(T, RAX, AK_DYNAMIC);
+    size_t nd2 = e_jcc(T, CC_NE);
+    e_mov_r_mem(T, R8, R12, ARR_KINDS);
+    e_test_r_r(T, R8, R8);
+    size_t nk2 = e_jcc(T, CC_E);
+    e_mov_r_r(T, RAX, R8); e_add_r_r(T, RAX, R10);
+    e_movzx_r_mem8(T, RDX, RAX, 1);
+    e_mov_mem8_r(T, RAX, 0, RDX);
+    here(c, nk2); here(c, nd2);
+
+    e_add_r_imm(T, R10, 1);
+    size_t sh_back = e_jmp(T); e_patch_rel32(T, sh_back, sh_loop);
+    here(c, sh_done);
+
+    e_mov_mem_r(T, R12, ARR_COUNT, R9);
+    e_mov_r_r(T, RAX, R14);
+    e_mov_r_r(T, RDX, R15);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=arr, rsi=start, rdx=end -> rax=new arr */
+static void emit_arr_slice(NCtx *c) {
+    e_push(T, RBX); e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_mov_r_r(T, R12, RDI);              /* src arr */
+    e_mov_r_r(T, R13, RSI);              /* start */
+    e_mov_r_r(T, R14, RDX);              /* end */
+
+    e_mov_r_mem(T, RBX, R12, ARR_COUNT);
+    /* Clamp negative start/end relative to count, then [0, count] */
+    e_test_r_r(T, R13, R13); size_t s_nn = e_jcc(T, CC_GE);
+    e_add_r_r(T, R13, RBX); e_test_r_r(T, R13, R13); size_t s_nn2 = e_jcc(T, CC_GE);
+    e_xor_r_r(T, R13, R13); here(c, s_nn); here(c, s_nn2);
+    e_cmp_r_r(T, R13, RBX); size_t s_ok = e_jcc(T, CC_LE);
+    e_mov_r_r(T, R13, RBX); here(c, s_ok);
+
+    e_test_r_r(T, R14, R14); size_t e_nn = e_jcc(T, CC_GE);
+    e_add_r_r(T, R14, RBX); e_test_r_r(T, R14, R14); size_t e_nn2 = e_jcc(T, CC_GE);
+    e_xor_r_r(T, R14, R14); here(c, e_nn); here(c, e_nn2);
+    e_cmp_r_r(T, R14, RBX); size_t e_ok = e_jcc(T, CC_LE);
+    e_mov_r_r(T, R14, RBX); here(c, e_ok);
+
+    e_cmp_r_r(T, R14, R13);
+    size_t len_pos = e_jcc(T, CC_G);
+    e_mov_r_r(T, R14, R13);
+    here(c, len_pos);
+
+    e_mov_r_r(T, RDI, R14);
+    e_sub_r_r(T, RDI, R13);              /* slice_len */
+    e_cmp_r_imm(T, RDI, 4);
+    size_t cap_ok = e_jcc(T, CC_GE);
+    e_mov_r_imm64(T, RDI, 4);
+    here(c, cap_ok);
+    e_mov_r_mem(T, RSI, R12, ARR_KIND);
+    nc_call_rt(c, RT_ARR_NEW);
+    e_mov_r_r(T, R15, RAX);              /* dst arr */
+
+    e_mov_r_r(T, RBX, R13);              /* i = start */
+    size_t cp_loop = T->len;
+    e_cmp_r_r(T, RBX, R14);
+    size_t cp_done = e_jcc(T, CC_GE);
+    e_mov_r_mem(T, RCX, R12, ARR_DATA);
+    e_mov_r_r(T, RAX, RBX); e_shl_r_imm8(T, RAX, 3); e_add_r_r(T, RAX, RCX);
+    e_mov_r_mem(T, RSI, RAX, 0);         /* val */
+    e_mov_r_mem(T, RDX, R12, ARR_KIND);
+    e_cmp_r_imm(T, RDX, AK_DYNAMIC);
+    size_t not_dyn = e_jcc(T, CC_NE);
+    e_mov_r_mem(T, R8, R12, ARR_KINDS);
+    e_test_r_r(T, R8, R8);
+    size_t no_k = e_jcc(T, CC_E);
+    e_add_r_r(T, R8, RBX);
+    e_movzx_r_mem8(T, RDX, R8, 0);
+    here(c, no_k); here(c, not_dyn);
+    e_mov_r_r(T, RDI, R15);
+    nc_call_rt(c, RT_ARR_PUSH);
+    e_add_r_imm(T, RBX, 1);
+    size_t cp_back = e_jmp(T); e_patch_rel32(T, cp_back, cp_loop);
+    here(c, cp_done);
+
+    e_mov_r_r(T, RAX, R15);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12); e_pop(T, RBX);
+    e_ret(T);
+}
+
+/* rdi=arr -> rax=0 */
+static void emit_arr_clear(NCtx *c) {
+    e_test_r_r(T, RDI, RDI);
+    size_t nn = e_jcc(T, CC_E);
+    e_xor_r_r(T, RAX, RAX);
+    e_mov_mem_r(T, RDI, ARR_COUNT, RAX);
+    here(c, nn);
+    e_xor_r_r(T, RAX, RAX);
+    e_ret(T);
+}
+
+/* rdi=obj, rsi=key -> rax=1 if deleted else 0 */
+static void emit_obj_delete(NCtx *c) {
+    e_push(T, R12); e_push(T, R13);
+    e_mov_r_r(T, R12, RDI);
+    e_mov_r_r(T, R13, RSI);
+    e_test_r_r(T, R12, R12);
+    size_t miss0 = e_jcc(T, CC_E);
+    nc_call_rt(c, RT_OBJ_FIND);
+    e_test_r_r(T, RAX, RAX);
+    size_t miss1 = e_jcc(T, CC_E);
+
+    /* Swap deleted slot with last slot and decrement count. */
+    e_mov_r_mem(T, RCX, R12, OBJ_COUNT);
+    e_sub_r_imm(T, RCX, 1);
+    e_mov_mem_r(T, R12, OBJ_COUNT, RCX);
+    e_imul_r_r_imm(T, RCX, RCX, SLOT_SIZE);
+    e_mov_r_mem(T, RDX, R12, OBJ_SLOTS);
+    e_add_r_r(T, RDX, RCX);              /* last slot */
+    e_cmp_r_r(T, RAX, RDX);
+    size_t same = e_jcc(T, CC_E);
+    e_mov_r_mem(T, R8, RDX, SLOT_KEY);  e_mov_mem_r(T, RAX, SLOT_KEY, R8);
+    e_mov_r_mem(T, R8, RDX, SLOT_VAL);  e_mov_mem_r(T, RAX, SLOT_VAL, R8);
+    e_mov_r_mem(T, R8, RDX, SLOT_KIND); e_mov_mem_r(T, RAX, SLOT_KIND, R8);
+    here(c, same);
+    e_mov_r_imm64(T, RAX, 1);
+    size_t done = e_jmp(T);
+
+    here(c, miss0); here(c, miss1);
+    e_xor_r_r(T, RAX, RAX);
+    here(c, done);
+    e_pop(T, R13); e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=obj -> rax=0 */
+static void emit_obj_clear(NCtx *c) {
+    e_test_r_r(T, RDI, RDI);
+    size_t nn = e_jcc(T, CC_E);
+    e_xor_r_r(T, RAX, RAX);
+    e_mov_mem_r(T, RDI, OBJ_COUNT, RAX);
+    here(c, nn);
+    e_xor_r_r(T, RAX, RAX);
+    e_ret(T);
+}
+
+/* rdi=key, rsi=msg -> rax=64-char lowercase hex HMAC-SHA256 */
+static void emit_hmac_sha256(NCtx *c) {
+    e_push(T, RBP);
+    e_push(T, RBX); e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_mov_r_r(T, RBP, RSP);
+    e_sub_r_imm(T, RSP, 256);
+    /* [RBP-64..-1]=k_pad[64], [RBP-160..-65]=outer[96], [RBP-192..-161]=ihash[32] */
+
+    e_mov_r_r(T, R12, RDI);              /* key */
+    e_mov_r_r(T, R13, RSI);              /* msg */
+    e_test_r_r(T, R12, R12); size_t k_nn = e_jcc(T, CC_NE); nc_load_cstr(c, R12, ""); here(c, k_nn);
+    e_test_r_r(T, R13, R13); size_t m_nn = e_jcc(T, CC_NE); nc_load_cstr(c, R13, ""); here(c, m_nn);
+
+    /* Zero k_pad[64] */
+    e_xor_r_r(T, RAX, RAX);
+    for (int i = 0; i < 8; i++) e_mov_mem_r(T, RBP, -64 + i * 8, RAX);
+
+    e_mov_r_r(T, RDI, R12);
+    nc_call_rt(c, RT_STRLEN);
+    e_mov_r_r(T, R14, RAX);              /* klen */
+    e_cmp_r_imm(T, R14, 64);
+    size_t k_short = e_jcc(T, CC_LE);
+    e_mov_r_r(T, RDI, R12);
+    e_mov_r_r(T, RSI, R14);
+    e_lea_r_mem(T, RDX, RBP, -64);
+    nc_call_rt(c, RT_SHA256_RAW);
+    size_t k_ready = e_jmp(T);
+    here(c, k_short);
+    e_lea_r_mem(T, RDI, RBP, -64);
+    e_mov_r_r(T, RSI, R12);
+    e_mov_r_r(T, RDX, R14);
+    nc_call_rt(c, RT_MEMCPY);
+    here(c, k_ready);
+
+    /* mlen = strlen(msg) */
+    e_mov_r_r(T, RDI, R13);
+    nc_call_rt(c, RT_STRLEN);
+    e_mov_r_r(T, R15, RAX);              /* mlen */
+
+    /* inner = alloc(64 + mlen) */
+    e_lea_r_mem(T, RDI, R15, 64);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, RBX, RAX);              /* inner */
+    for (int i = 0; i < 64; i++) {
+        e_movzx_r_mem8(T, RAX, RBP, -64 + i);
+        e_xor_r_imm(T, RAX, 0x36);
+        e_mov_mem8_r(T, RBX, i, RAX);
+    }
+    e_lea_r_mem(T, RDI, RBX, 64);
+    e_mov_r_r(T, RSI, R13);
+    e_mov_r_r(T, RDX, R15);
+    nc_call_rt(c, RT_MEMCPY);
+
+    /* ihash = sha256_raw(inner, 64 + mlen) */
+    e_mov_r_r(T, RDI, RBX);
+    e_lea_r_mem(T, RSI, R15, 64);
+    e_lea_r_mem(T, RDX, RBP, -192);
+    nc_call_rt(c, RT_SHA256_RAW);
+
+    /* outer = (k_pad ^ 0x5c) || ihash (96 bytes) */
+    for (int i = 0; i < 64; i++) {
+        e_movzx_r_mem8(T, RAX, RBP, -64 + i);
+        e_xor_r_imm(T, RAX, 0x5c);
+        e_mov_mem8_r(T, RBP, -160 + i, RAX);
+    }
+    for (int i = 0; i < 4; i++) {
+        e_mov_r_mem(T, RAX, RBP, -192 + i * 8);
+        e_mov_mem_r(T, RBP, -96 + i * 8, RAX);
+    }
+
+    /* ohash = sha256_raw(outer, 96) -> reuse ihash[32] at RBP-192 */
+    e_lea_r_mem(T, RDI, RBP, -160);
+    e_mov_r_imm64(T, RSI, 96);
+    e_lea_r_mem(T, RDX, RBP, -192);
+    nc_call_rt(c, RT_SHA256_RAW);
+
+    e_lea_r_mem(T, RDI, RBP, -192);
+    emit_hex32_inline(c);
+
+    e_mov_r_r(T, RSP, RBP);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12); e_pop(T, RBX);
+    e_pop(T, RBP);
+    e_ret(T);
+}
+
+/* rdi=a, rsi=b -> rax=0/1 constant-time string equality */
+static void emit_ct_equal(NCtx *c) {
+    e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_mov_r_r(T, R12, RDI);
+    e_mov_r_r(T, R13, RSI);
+    e_test_r_r(T, R12, R12); size_t a_nn = e_jcc(T, CC_NE); nc_load_cstr(c, R12, ""); here(c, a_nn);
+    e_test_r_r(T, R13, R13); size_t b_nn = e_jcc(T, CC_NE); nc_load_cstr(c, R13, ""); here(c, b_nn);
+    e_mov_r_r(T, RDI, R12); nc_call_rt(c, RT_STRLEN); e_mov_r_r(T, R14, RAX);
+    e_mov_r_r(T, RDI, R13); nc_call_rt(c, RT_STRLEN); e_mov_r_r(T, R15, RAX);
+    e_mov_r_r(T, R8, R14); e_xor_r_r(T, R8, R15); /* diff = la ^ lb */
+    e_cmp_r_r(T, R14, R15);
+    e_cmovcc_r_r(T, CC_A, R14, R15);     /* min(la, lb) */
+    e_xor_r_r(T, RCX, RCX);
+    size_t loop = T->len;
+    e_cmp_r_r(T, RCX, R14);
+    size_t done = e_jcc(T, CC_GE);
+    e_mov_r_r(T, RAX, R12); e_add_r_r(T, RAX, RCX); e_movzx_r_mem8(T, R9, RAX, 0);
+    e_mov_r_r(T, RAX, R13); e_add_r_r(T, RAX, RCX); e_movzx_r_mem8(T, R10, RAX, 0);
+    e_xor_r_r(T, R9, R10);
+    e_or_r_r(T, R8, R9);
+    e_add_r_imm(T, RCX, 1);
+    size_t back = e_jmp(T); e_patch_rel32(T, back, loop);
+    here(c, done);
+    e_test_r_r(T, R8, R8);
+    e_setcc(T, CC_E, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=val, rsi=VK_* -> rax=DynBox* (returns 0 for VK_NULL) */
+static void emit_dyn_box(NCtx *c) {
+    emit_unwrap_rdi_rsi(c);
+    e_cmp_r_imm(T, RSI, VK_NULL);
+    size_t is_null = e_jcc(T, CC_E);
+    e_push(T, R12); e_push(T, R13);
+    e_mov_r_r(T, R12, RDI);
+    e_mov_r_r(T, R13, RSI);
+    e_mov_r_imm64(T, RDI, DYN_SIZE);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_mem_r(T, RAX, DYN_VAL, R12);
+    e_mov_mem_r(T, RAX, DYN_KIND, R13);
+    e_pop(T, R13); e_pop(T, R12);
+    e_ret(T);
+    here(c, is_null);
+    e_xor_r_r(T, RAX, RAX);
+    e_ret(T);
+}
+
+/* rdi=DynBox* -> rax=i64 */
+static void emit_dyn_unbox_int(NCtx *c) {
+    e_test_r_r(T, RDI, RDI);
+    size_t is_null = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RSI, RDI, DYN_KIND);
+    e_mov_r_mem(T, RAX, RDI, DYN_VAL);
+    e_cmp_r_imm(T, RSI, VK_FLOAT);
+    size_t is_f = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_STRING);
+    size_t is_s = e_jcc(T, CC_E);
+    e_ret(T);
+    here(c, is_f);
+    e_movq_x_r(T, XMM0, RAX);
+    e_cvttsd2si(T, RAX, XMM0);
+    e_ret(T);
+    here(c, is_s);
+    e_mov_r_r(T, RDI, RAX);
+    nc_call_rt(c, RT_STRTOL);
+    e_ret(T);
+    here(c, is_null);
+    e_xor_r_r(T, RAX, RAX);
+    e_ret(T);
+}
+
+/* rdi=DynBox* -> rax=f64 bits */
+static void emit_dyn_unbox_flt(NCtx *c) {
+    e_test_r_r(T, RDI, RDI);
+    size_t is_null = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RSI, RDI, DYN_KIND);
+    e_mov_r_mem(T, RAX, RDI, DYN_VAL);
+    e_cmp_r_imm(T, RSI, VK_FLOAT);
+    size_t is_f = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_STRING);
+    size_t is_s = e_jcc(T, CC_E);
+    e_cvtsi2sd(T, XMM0, RAX);
+    e_movq_r_x(T, RAX, XMM0);
+    here(c, is_f);
+    e_ret(T);
+    here(c, is_s);
+    e_mov_r_r(T, RDI, RAX);
+    nc_call_rt(c, RT_STRTOD);
+    e_ret(T);
+    here(c, is_null);
+    e_mov_r_imm64(T, RAX, 0x7FF8000000000000ULL);
+    e_ret(T);
+}
+
+/* rdi=DynBox* -> rax=string */
+static void emit_dyn_unbox_str(NCtx *c) {
+    e_test_r_r(T, RDI, RDI);
+    size_t is_null = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RSI, RDI, DYN_KIND);
+    e_mov_r_mem(T, RDI, RDI, DYN_VAL);
+    nc_call_rt(c, RT_VAL_STR);
+    e_ret(T);
+    here(c, is_null);
+    nc_load_cstr(c, RAX, "null");
+    e_ret(T);
+}
+
+/* rdi=a_val, rsi=a_vk, rdx=b_val, rcx=b_vk -> rax=0/1 */
+static void emit_dyn_eq(NCtx *c) {
+    e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_mov_r_r(T, R12, RDI); e_mov_r_r(T, R13, RSI);
+    e_mov_r_r(T, R14, RDX); e_mov_r_r(T, R15, RCX);
+
+    e_cmp_r_imm(T, R13, VK_DYNAMIC);
+    size_t a_nd = e_jcc(T, CC_NE);
+    e_test_r_r(T, R12, R12);
+    size_t a_n = e_jcc(T, CC_E);
+    e_mov_r_mem(T, R13, R12, DYN_KIND);
+    e_mov_r_mem(T, R12, R12, DYN_VAL);
+    size_t a_ok = e_jmp(T);
+    here(c, a_n); e_mov_r_imm64(T, R13, VK_NULL);
+    here(c, a_nd); here(c, a_ok);
+
+    e_cmp_r_imm(T, R15, VK_DYNAMIC);
+    size_t b_nd = e_jcc(T, CC_NE);
+    e_test_r_r(T, R14, R14);
+    size_t b_n = e_jcc(T, CC_E);
+    e_mov_r_mem(T, R15, R14, DYN_KIND);
+    e_mov_r_mem(T, R14, R14, DYN_VAL);
+    size_t b_ok = e_jmp(T);
+    here(c, b_n); e_mov_r_imm64(T, R15, VK_NULL);
+    here(c, b_nd); here(c, b_ok);
+
+    /* Null check */
+    e_cmp_r_imm(T, R13, VK_NULL);
+    size_t a_is_null = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R15, VK_NULL);
+    size_t ret_false0 = e_jcc(T, CC_E);
+
+    /* Strings */
+    e_cmp_r_imm(T, R13, VK_STRING);
+    size_t a_not_str = e_jcc(T, CC_NE);
+    e_cmp_r_imm(T, R15, VK_STRING);
+    size_t ret_false1 = e_jcc(T, CC_NE);
+    e_cmp_r_r(T, R12, R14);
+    size_t ret_true0 = e_jcc(T, CC_E);
+    e_test_r_r(T, R12, R12); size_t ret_false2 = e_jcc(T, CC_E);
+    e_test_r_r(T, R14, R14); size_t ret_false3 = e_jcc(T, CC_E);
+    e_mov_r_r(T, RDI, R12); e_mov_r_r(T, RSI, R14);
+    nc_call_rt(c, RT_STRCMP);
+    e_test_r_r(T, RAX, RAX);
+    e_setcc(T, CC_E, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    size_t done_s = e_jmp(T);
+
+    here(c, a_not_str);
+    e_cmp_r_imm(T, R15, VK_STRING);
+    size_t ret_false4 = e_jcc(T, CC_E);
+
+    /* Floats */
+    e_cmp_r_imm(T, R13, VK_FLOAT);
+    size_t af = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R15, VK_FLOAT);
+    size_t bf = e_jcc(T, CC_E);
+
+    /* Int / Bool / Array / Object: require matching kinds (bool != int in subi). */
+    e_cmp_r_r(T, R13, R15);
+    size_t ret_false5 = e_jcc(T, CC_NE);
+    e_cmp_r_r(T, R12, R14);
+    e_setcc(T, CC_E, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    size_t done_i = e_jmp(T);
+
+    here(c, af); here(c, bf);
+    e_cmp_r_imm(T, R13, VK_FLOAT); size_t af2 = e_jcc(T, CC_E);
+    e_cvtsi2sd(T, XMM0, R12); size_t af3 = e_jmp(T);
+    here(c, af2); e_movq_x_r(T, XMM0, R12);
+    here(c, af3);
+    e_cmp_r_imm(T, R15, VK_FLOAT); size_t bf2 = e_jcc(T, CC_E);
+    e_cvtsi2sd(T, XMM1, R14); size_t bf3 = e_jmp(T);
+    here(c, bf2); e_movq_x_r(T, XMM1, R14);
+    here(c, bf3);
+    e_ucomisd(T, XMM0, XMM1);
+    size_t is_nan = e_jcc(T, CC_P);
+    e_setcc(T, CC_E, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    size_t done_f = e_jmp(T);
+
+    here(c, a_is_null);
+    e_cmp_r_imm(T, R15, VK_NULL);
+    e_setcc(T, CC_E, RAX);
+    e_movzx_r_r8(T, RAX, RAX);
+    size_t done_n = e_jmp(T);
+
+    here(c, ret_true0);
+    e_mov_r_imm64(T, RAX, 1);
+    size_t done_t = e_jmp(T);
+
+    here(c, ret_false0); here(c, ret_false1); here(c, ret_false2);
+    here(c, ret_false3); here(c, ret_false4); here(c, ret_false5);
+    here(c, is_nan);
+    e_xor_r_r(T, RAX, RAX);
+
+    here(c, done_s); here(c, done_i); here(c, done_f);
+    here(c, done_n); here(c, done_t);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=arr, rsi=val, rdx=VK_* -> rax=0/1 */
+static void emit_arr_contains_vk(NCtx *c) {
+    e_push(T, RBX); e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_mov_r_r(T, R12, RDI);              /* arr */
+    e_mov_r_r(T, R13, RSI);              /* needle val */
+    e_mov_r_r(T, R14, RDX);              /* needle kind */
+    e_test_r_r(T, R12, R12);
+    size_t miss0 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, R15, R12, ARR_COUNT);
+    e_xor_r_r(T, RBX, RBX);
+
+    size_t loop = T->len;
+    e_cmp_r_r(T, RBX, R15);
+    size_t miss1 = e_jcc(T, CC_GE);
+    e_mov_r_mem(T, RCX, R12, ARR_DATA);
+    e_mov_r_r(T, RAX, RBX); e_shl_r_imm8(T, RAX, 3); e_add_r_r(T, RAX, RCX);
+    e_mov_r_mem(T, RDI, RAX, 0);
+    e_mov_r_mem(T, RSI, R12, ARR_KIND);
+    e_cmp_r_imm(T, RSI, AK_DYNAMIC);
+    size_t nd = e_jcc(T, CC_NE);
+    e_mov_r_mem(T, R8, R12, ARR_KINDS);
+    e_test_r_r(T, R8, R8);
+    size_t nk = e_jcc(T, CC_E);
+    e_add_r_r(T, R8, RBX);
+    e_movzx_r_mem8(T, RSI, R8, 0);
+    here(c, nk); here(c, nd);
+    e_mov_r_r(T, RDX, R13);
+    e_mov_r_r(T, RCX, R14);
+    nc_call_rt(c, RT_DYN_EQ);
+    e_test_r_r(T, RAX, RAX);
+    size_t hit = e_jcc(T, CC_NE);
+    e_add_r_imm(T, RBX, 1);
+    size_t back = e_jmp(T); e_patch_rel32(T, back, loop);
+
+    here(c, hit);
+    e_mov_r_imm64(T, RAX, 1);
+    size_t done = e_jmp(T);
+    here(c, miss0); here(c, miss1);
+    e_xor_r_r(T, RAX, RAX);
+    here(c, done);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12); e_pop(T, RBX);
+    e_ret(T);
+}
+
+/* rdi=a, rsi=a_vk, rdx=b, rcx=b_vk -> rax=DynBox* */
+static void emit_dyn_add(NCtx *c) {
+    e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_mov_r_r(T, R12, RDI); e_mov_r_r(T, R13, RSI);
+    e_mov_r_r(T, R14, RDX); e_mov_r_r(T, R15, RCX);
+
+    e_cmp_r_imm(T, R13, VK_DYNAMIC); size_t a_nd = e_jcc(T, CC_NE);
+    e_test_r_r(T, R12, R12); size_t a_n = e_jcc(T, CC_E);
+    e_mov_r_mem(T, R13, R12, DYN_KIND); e_mov_r_mem(T, R12, R12, DYN_VAL);
+    size_t a_ok = e_jmp(T); here(c, a_n); e_mov_r_imm64(T, R13, VK_NULL);
+    here(c, a_nd); here(c, a_ok);
+
+    e_cmp_r_imm(T, R15, VK_DYNAMIC); size_t b_nd = e_jcc(T, CC_NE);
+    e_test_r_r(T, R14, R14); size_t b_n = e_jcc(T, CC_E);
+    e_mov_r_mem(T, R15, R14, DYN_KIND); e_mov_r_mem(T, R14, R14, DYN_VAL);
+    size_t b_ok = e_jmp(T); here(c, b_n); e_mov_r_imm64(T, R15, VK_NULL);
+    here(c, b_nd); here(c, b_ok);
+
+    e_cmp_r_imm(T, R13, VK_STRING); size_t as = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R15, VK_STRING); size_t bs = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R13, VK_FLOAT);  size_t af = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R15, VK_FLOAT);  size_t bf = e_jcc(T, CC_E);
+
+    /* Int + Int */
+    e_mov_r_r(T, RDI, R12); e_add_r_r(T, RDI, R14);
+    e_mov_r_imm64(T, RSI, VK_INT);
+    nc_call_rt(c, RT_DYN_BOX);
+    size_t done_i = e_jmp(T);
+
+    here(c, af); here(c, bf);
+    e_cmp_r_imm(T, R13, VK_FLOAT); size_t af2 = e_jcc(T, CC_E);
+    e_cvtsi2sd(T, XMM0, R12); size_t af3 = e_jmp(T);
+    here(c, af2); e_movq_x_r(T, XMM0, R12); here(c, af3);
+    e_cmp_r_imm(T, R15, VK_FLOAT); size_t bf2 = e_jcc(T, CC_E);
+    e_cvtsi2sd(T, XMM1, R14); size_t bf3 = e_jmp(T);
+    here(c, bf2); e_movq_x_r(T, XMM1, R14); here(c, bf3);
+    e_addsd(T, XMM0, XMM1);
+    e_movq_r_x(T, RDI, XMM0);
+    e_mov_r_imm64(T, RSI, VK_FLOAT);
+    nc_call_rt(c, RT_DYN_BOX);
+    size_t done_f = e_jmp(T);
+
+    here(c, as); here(c, bs);
+    e_mov_r_r(T, RDI, R12); e_mov_r_r(T, RSI, R13);
+    nc_call_rt(c, RT_VAL_STR);
+    e_push(T, RAX);
+    e_mov_r_r(T, RDI, R14); e_mov_r_r(T, RSI, R15);
+    nc_call_rt(c, RT_VAL_STR);
+    e_mov_r_r(T, RSI, RAX);
+    e_pop(T, RDI);
+    nc_call_rt(c, RT_CONCAT);
+    e_mov_r_r(T, RDI, RAX);
+    e_mov_r_imm64(T, RSI, VK_STRING);
+    nc_call_rt(c, RT_DYN_BOX);
+
+    here(c, done_i); here(c, done_f);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=a, rsi=a_vk, rdx=b, rcx=b_vk, r8=op (0:-, 1:*, 2:/, 3:%) -> rax=DynBox* */
+static void emit_dyn_arith(NCtx *c) {
+    e_push(T, RBX); e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_mov_r_r(T, R12, RDI); e_mov_r_r(T, R13, RSI);
+    e_mov_r_r(T, R14, RDX); e_mov_r_r(T, R15, RCX);
+    e_mov_r_r(T, RBX, R8);
+
+    e_cmp_r_imm(T, R13, VK_DYNAMIC); size_t a_nd = e_jcc(T, CC_NE);
+    e_test_r_r(T, R12, R12); size_t a_n = e_jcc(T, CC_E);
+    e_mov_r_mem(T, R13, R12, DYN_KIND); e_mov_r_mem(T, R12, R12, DYN_VAL);
+    size_t a_ok = e_jmp(T); here(c, a_n); e_mov_r_imm64(T, R13, VK_NULL);
+    here(c, a_nd); here(c, a_ok);
+
+    e_cmp_r_imm(T, R15, VK_DYNAMIC); size_t b_nd = e_jcc(T, CC_NE);
+    e_test_r_r(T, R14, R14); size_t b_n = e_jcc(T, CC_E);
+    e_mov_r_mem(T, R15, R14, DYN_KIND); e_mov_r_mem(T, R14, R14, DYN_VAL);
+    size_t b_ok = e_jmp(T); here(c, b_n); e_mov_r_imm64(T, R15, VK_NULL);
+    here(c, b_nd); here(c, b_ok);
+
+    e_cmp_r_imm(T, R13, VK_FLOAT); size_t af = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R15, VK_FLOAT); size_t bf = e_jcc(T, CC_E);
+
+    /* Int op */
+    e_cmp_r_imm(T, RBX, 1); size_t i_mul = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RBX, 2); size_t i_div = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RBX, 3); size_t i_mod = e_jcc(T, CC_E);
+    e_mov_r_r(T, RDI, R12); e_sub_r_r(T, RDI, R14); size_t i_box = e_jmp(T);
+    here(c, i_mul); e_mov_r_r(T, RDI, R12); e_imul_r_r(T, RDI, R14); size_t i_box2 = e_jmp(T);
+    here(c, i_div); e_mov_r_r(T, RDI, R12); e_mov_r_r(T, RSI, R14); nc_call_rt(c, RT_IDIV); e_mov_r_r(T, RDI, RAX); size_t i_box3 = e_jmp(T);
+    here(c, i_mod); e_mov_r_r(T, RDI, R12); e_mov_r_r(T, RSI, R14); nc_call_rt(c, RT_IMOD); e_mov_r_r(T, RDI, RAX);
+    here(c, i_box); here(c, i_box2); here(c, i_box3);
+    e_mov_r_imm64(T, RSI, VK_INT);
+    nc_call_rt(c, RT_DYN_BOX);
+    size_t done = e_jmp(T);
+
+    /* Float op */
+    here(c, af); here(c, bf);
+    e_cmp_r_imm(T, R13, VK_FLOAT); size_t af2 = e_jcc(T, CC_E);
+    e_cvtsi2sd(T, XMM0, R12); size_t af3 = e_jmp(T);
+    here(c, af2); e_movq_x_r(T, XMM0, R12); here(c, af3);
+    e_cmp_r_imm(T, R15, VK_FLOAT); size_t bf2 = e_jcc(T, CC_E);
+    e_cvtsi2sd(T, XMM1, R14); size_t bf3 = e_jmp(T);
+    here(c, bf2); e_movq_x_r(T, XMM1, R14); here(c, bf3);
+    e_cmp_r_imm(T, RBX, 1); size_t f_mul = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RBX, 2); size_t f_div = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RBX, 3); size_t f_mod = e_jcc(T, CC_E);
+    e_subsd(T, XMM0, XMM1); e_movq_r_x(T, RDI, XMM0); size_t f_box = e_jmp(T);
+    here(c, f_mul); e_mulsd(T, XMM0, XMM1); e_movq_r_x(T, RDI, XMM0); size_t f_box2 = e_jmp(T);
+    here(c, f_div); e_movq_r_x(T, RDI, XMM0); e_movq_r_x(T, RSI, XMM1); nc_call_rt(c, RT_FDIV); e_mov_r_r(T, RDI, RAX); size_t f_box3 = e_jmp(T);
+    here(c, f_mod); e_movq_r_x(T, RDI, XMM0); e_movq_r_x(T, RSI, XMM1); nc_call_rt(c, RT_FMOD); e_mov_r_r(T, RDI, RAX);
+    here(c, f_box); here(c, f_box2); here(c, f_box3);
+    e_mov_r_imm64(T, RSI, VK_FLOAT);
+    nc_call_rt(c, RT_DYN_BOX);
+
+    here(c, done);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12); e_pop(T, RBX);
+    e_ret(T);
+}
+
+/* rdi=val, rsi=VK_* -> rax=DynBox* */
+static void emit_dyn_neg(NCtx *c) {
+    emit_unwrap_rdi_rsi(c);
+    e_cmp_r_imm(T, RSI, VK_FLOAT);
+    size_t is_f = e_jcc(T, CC_E);
+    e_neg_r(T, RDI);
+    e_mov_r_imm64(T, RSI, VK_INT);
+    nc_call_rt(c, RT_DYN_BOX);
+    e_ret(T);
+    here(c, is_f);
+    e_mov_r_imm64(T, RAX, 0x8000000000000000ULL);
+    e_xor_r_r(T, RDI, RAX);
+    e_mov_r_imm64(T, RSI, VK_FLOAT);
+    nc_call_rt(c, RT_DYN_BOX);
+    e_ret(T);
+}
+
+/* rdi=val, rsi=VK_* -> rax=length (string/array/object) */
+static void emit_len_dyn(NCtx *c) {
+    emit_unwrap_rdi_rsi(c);
+    e_cmp_r_imm(T, RSI, VK_STRING); size_t is_s = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_ARRAY);  size_t is_a = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RSI, VK_OBJECT); size_t is_o = e_jcc(T, CC_E);
+    nc_load_cstr(c, RDI, "len(): value has no length");
+    nc_call_rt(c, RT_DIE);
+    here(c, is_s);
+    nc_call_rt(c, RT_STRLEN);
+    e_ret(T);
+    here(c, is_a);
+    e_test_r_r(T, RDI, RDI); size_t an = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RAX, RDI, ARR_COUNT); e_ret(T);
+    here(c, is_o);
+    e_test_r_r(T, RDI, RDI); size_t on = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RAX, RDI, OBJ_COUNT); e_ret(T);
+    here(c, an); here(c, on);
+    e_xor_r_r(T, RAX, RAX);
+    e_ret(T);
+}
+
+/* ----------------------------------------------------------------
+   JSON parser & stringifier (compact, recursive-descent)
+   ---------------------------------------------------------------- */
+
+static void emit_json_ws_r13(NCtx *c) {
+    /* Advance R13 (char*) past JSON whitespace. Clobbers RAX. */
+    size_t l = T->len;
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, ' ');  size_t ws1 = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '\t'); size_t ws2 = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '\r'); size_t ws3 = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '\n'); size_t ws4 = e_jcc(T, CC_E);
+    size_t done = e_jmp(T);
+    here(c, ws1); here(c, ws2); here(c, ws3); here(c, ws4);
+    e_add_r_imm(T, R13, 1);
+    size_t back = e_jmp(T); e_patch_rel32(T, back, l);
+    here(c, done);
+}
+
+/* Parse JSON string starting at R13 (pointing at '"') -> RAX=new NUL-terminated str, R13 advanced past closing '"'. */
+static void emit_json_str_r13(NCtx *c) {
+    e_push(T, RBX); e_push(T, R14); e_push(T, R15);
+    e_add_r_imm(T, R13, 1);              /* skip opening '"' */
+    e_mov_r_imm64(T, R14, 64);           /* cap */
+    e_mov_r_r(T, RDI, R14);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, RBX, RAX);              /* buf */
+    e_xor_r_r(T, R15, R15);              /* len */
+
+    size_t loop = T->len;
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_test_r_r(T, RAX, RAX);
+    size_t eof_err = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '"');
+    size_t end_str = e_jcc(T, CC_E);
+
+    e_cmp_r_imm(T, RAX, '\\');
+    size_t not_esc = e_jcc(T, CC_NE);
+    e_add_r_imm(T, R13, 1);
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_test_r_r(T, RAX, RAX);
+    size_t eof_err2 = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, 'n'); size_t en = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, 'r'); size_t er = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, 't'); size_t et = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, 'b'); size_t eb = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, 'f'); size_t ef = e_jcc(T, CC_E);
+    size_t emit_ch = e_jmp(T);
+    here(c, en); e_mov_r_imm64(T, RAX, '\n'); size_t ec1 = e_jmp(T);
+    here(c, er); e_mov_r_imm64(T, RAX, '\r'); size_t ec2 = e_jmp(T);
+    here(c, et); e_mov_r_imm64(T, RAX, '\t'); size_t ec3 = e_jmp(T);
+    here(c, eb); e_mov_r_imm64(T, RAX, '\b'); size_t ec4 = e_jmp(T);
+    here(c, ef); e_mov_r_imm64(T, RAX, '\f');
+    here(c, not_esc); here(c, emit_ch);
+    here(c, ec1); here(c, ec2); here(c, ec3); here(c, ec4);
+
+    /* Ensure room for byte + NUL */
+    e_push(T, RAX);
+    e_lea_r_mem(T, RCX, R15, 2);
+    e_cmp_r_r(T, RCX, R14);
+    size_t room_ok = e_jcc(T, CC_BE);
+    e_shl_r_imm8(T, R14, 1);
+    e_mov_r_r(T, RDI, R14);
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, RDI, RAX);
+    e_mov_r_r(T, RSI, RBX);
+    e_mov_r_r(T, RDX, R15);
+    e_mov_r_r(T, RBX, RAX);
+    nc_call_rt(c, RT_MEMCPY);
+    here(c, room_ok);
+    e_pop(T, RAX);
+
+    e_mov_r_r(T, RCX, RBX);
+    e_add_r_r(T, RCX, R15);
+    e_mov_mem8_r(T, RCX, 0, RAX);
+    e_add_r_imm(T, R15, 1);
+    e_add_r_imm(T, R13, 1);
+    size_t back = e_jmp(T); e_patch_rel32(T, back, loop);
+
+    here(c, eof_err); here(c, eof_err2);
+    nc_load_cstr(c, RDI, "json syntax error: unterminated string");
+    nc_call_rt(c, RT_DIE);
+
+    here(c, end_str);
+    e_add_r_imm(T, R13, 1);              /* skip closing '"' */
+    e_mov_r_r(T, RCX, RBX);
+    e_add_r_r(T, RCX, R15);
+    e_xor_r_r(T, RDX, RDX);
+    e_mov_mem8_r(T, RCX, 0, RDX);
+    e_mov_r_r(T, RAX, RBX);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, RBX);
+}
+
+/* rdi=&ptr -> rax=val, rdx=VK_* */
+static void emit_json_parse_val(NCtx *c) {
+    e_push(T, RBX); e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    e_mov_r_r(T, R12, RDI);              /* char **pp */
+    e_mov_r_mem(T, R13, R12, 0);         /* char *p */
+    emit_json_ws_r13(c);
+
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, '"'); size_t is_str = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '{'); size_t is_obj = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '['); size_t is_arr = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, 't'); size_t is_true = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, 'f'); size_t is_false = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, 'n'); size_t is_null = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '-'); size_t is_num0 = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '0'); size_t bad0 = e_jcc(T, CC_B);
+    e_cmp_r_imm(T, RAX, '9'); size_t bad1 = e_jcc(T, CC_A);
+    /* fall through to number */
+    size_t is_num1 = e_jmp(T);
+
+    /* String */
+    here(c, is_str);
+    emit_json_str_r13(c);
+    e_mov_mem_r(T, R12, 0, R13);
+    e_mov_r_imm64(T, RDX, VK_STRING);
+    size_t done_s = e_jmp(T);
+
+    /* true */
+    here(c, is_true);
+    e_mov_r32_mem(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, 0x65757274);     /* "true" LE */
+    size_t bad_t = e_jcc(T, CC_NE);
+    e_add_r_imm(T, R13, 4);
+    e_mov_mem_r(T, R12, 0, R13);
+    e_mov_r_imm64(T, RAX, 1);
+    e_mov_r_imm64(T, RDX, VK_BOOL);
+    size_t done_t = e_jmp(T);
+
+    /* false */
+    here(c, is_false);
+    e_mov_r32_mem(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, 0x736C6166);     /* "fals" LE */
+    size_t bad_f = e_jcc(T, CC_NE);
+    e_movzx_r_mem8(T, RAX, R13, 4);
+    e_cmp_r_imm(T, RAX, 'e');
+    size_t bad_f2 = e_jcc(T, CC_NE);
+    e_add_r_imm(T, R13, 5);
+    e_mov_mem_r(T, R12, 0, R13);
+    e_xor_r_r(T, RAX, RAX);
+    e_mov_r_imm64(T, RDX, VK_BOOL);
+    size_t done_f = e_jmp(T);
+
+    /* null */
+    here(c, is_null);
+    e_mov_r32_mem(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, 0x6C6C756E);     /* "null" LE */
+    size_t bad_n = e_jcc(T, CC_NE);
+    e_add_r_imm(T, R13, 4);
+    e_mov_mem_r(T, R12, 0, R13);
+    e_xor_r_r(T, RAX, RAX);
+    e_mov_r_imm64(T, RDX, VK_NULL);
+    size_t done_n = e_jmp(T);
+
+    /* Number */
+    here(c, is_num0); here(c, is_num1);
+    e_mov_r_r(T, R14, R13);              /* start */
+    e_xor_r_r(T, R15, R15);              /* is_float = 0 */
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, '-');
+    size_t nm_nm = e_jcc(T, CC_NE);
+    e_add_r_imm(T, R13, 1);
+    here(c, nm_nm);
+    size_t nloop = T->len;
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, '0'); size_t nd0 = e_jcc(T, CC_B);
+    e_cmp_r_imm(T, RAX, '9'); size_t nd1 = e_jcc(T, CC_A);
+    e_add_r_imm(T, R13, 1);
+    size_t nback = e_jmp(T); e_patch_rel32(T, nback, nloop);
+    here(c, nd0); here(c, nd1);
+    e_cmp_r_imm(T, RAX, '.');
+    size_t no_dot = e_jcc(T, CC_NE);
+    e_mov_r_imm64(T, R15, 1);
+    e_add_r_imm(T, R13, 1);
+    size_t floop = T->len;
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, '0'); size_t fd0 = e_jcc(T, CC_B);
+    e_cmp_r_imm(T, RAX, '9'); size_t fd1 = e_jcc(T, CC_A);
+    e_add_r_imm(T, R13, 1);
+    size_t fback = e_jmp(T); e_patch_rel32(T, fback, floop);
+    here(c, fd0); here(c, fd1);
+    here(c, no_dot);
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, 'e'); size_t is_exp0 = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, 'E'); size_t no_exp  = e_jcc(T, CC_NE);
+    here(c, is_exp0);
+    e_mov_r_imm64(T, R15, 1);
+    e_add_r_imm(T, R13, 1);
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, '+'); size_t es1 = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '-'); size_t es2 = e_jcc(T, CC_NE);
+    here(c, es1); e_add_r_imm(T, R13, 1);
+    here(c, es2);
+    size_t eloop = T->len;
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, '0'); size_t ed0 = e_jcc(T, CC_B);
+    e_cmp_r_imm(T, RAX, '9'); size_t ed1 = e_jcc(T, CC_A);
+    e_add_r_imm(T, R13, 1);
+    size_t eback = e_jmp(T); e_patch_rel32(T, eback, eloop);
+    here(c, ed0); here(c, ed1);
+    here(c, no_exp);
+
+    /* Copy slice [R14..R13) to NUL-terminated buffer */
+    e_mov_r_r(T, RBX, R13);
+    e_sub_r_r(T, RBX, R14);              /* len */
+    e_lea_r_mem(T, RDI, RBX, 1);
+    nc_call_rt(c, RT_ALLOC);
+    e_push(T, RAX);
+    e_mov_r_r(T, RDI, RAX);
+    e_mov_r_r(T, RSI, R14);
+    e_mov_r_r(T, RDX, RBX);
+    nc_call_rt(c, RT_MEMCPY);
+    e_pop(T, RDI);
+    e_mov_r_r(T, RCX, RDI); e_add_r_r(T, RCX, RBX);
+    e_xor_r_r(T, RDX, RDX); e_mov_mem8_r(T, RCX, 0, RDX);
+    e_mov_mem_r(T, R12, 0, R13);
+    e_test_r_r(T, R15, R15);
+    size_t parse_flt = e_jcc(T, CC_NE);
+    nc_call_rt(c, RT_STRTOL);
+    e_mov_r_imm64(T, RDX, VK_INT);
+    size_t done_num0 = e_jmp(T);
+    here(c, parse_flt);
+    nc_call_rt(c, RT_STRTOD);
+    e_mov_r_imm64(T, RDX, VK_FLOAT);
+    size_t done_num1 = e_jmp(T);
+
+    /* Array */
+    here(c, is_arr);
+    e_add_r_imm(T, R13, 1);              /* skip '[' */
+    e_mov_r_imm64(T, RDI, 4);
+    e_mov_r_imm64(T, RSI, AK_DYNAMIC);
+    nc_call_rt(c, RT_ARR_NEW);
+    e_mov_r_r(T, R14, RAX);              /* arr */
+    emit_json_ws_r13(c);
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, ']');
+    size_t arr_empty = e_jcc(T, CC_E);
+
+    size_t arr_loop = T->len;
+    e_mov_mem_r(T, R12, 0, R13);
+    e_mov_r_r(T, RDI, R12);
+    nc_call_rt(c, RT_JSON_PARSE_VAL);
+    e_mov_r_mem(T, R13, R12, 0);
+    e_mov_r_r(T, RDI, R14);
+    e_mov_r_r(T, RSI, RAX);
+    /* RDX already holds VK_* */
+    nc_call_rt(c, RT_ARR_PUSH);
+    emit_json_ws_r13(c);
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, ',');
+    size_t arr_more = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, ']');
+    size_t arr_end = e_jcc(T, CC_E);
+    size_t bad_arr = e_jmp(T);
+    here(c, arr_more);
+    e_add_r_imm(T, R13, 1);
+    size_t arr_back = e_jmp(T); e_patch_rel32(T, arr_back, arr_loop);
+
+    here(c, arr_empty); here(c, arr_end);
+    e_add_r_imm(T, R13, 1);
+    e_mov_mem_r(T, R12, 0, R13);
+    e_mov_r_r(T, RAX, R14);
+    e_mov_r_imm64(T, RDX, VK_ARRAY);
+    size_t done_a = e_jmp(T);
+
+    /* Object */
+    here(c, is_obj);
+    e_add_r_imm(T, R13, 1);              /* skip '{' */
+    e_mov_r_imm64(T, RDI, 8);
+    nc_call_rt(c, RT_OBJ_NEW);
+    e_mov_r_r(T, R14, RAX);              /* obj */
+    emit_json_ws_r13(c);
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, '}');
+    size_t obj_empty = e_jcc(T, CC_E);
+
+    size_t obj_loop = T->len;
+    emit_json_ws_r13(c);
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, '"');
+    size_t bad_obj0 = e_jcc(T, CC_NE);
+    emit_json_str_r13(c);
+    e_mov_r_r(T, R15, RAX);              /* key */
+    emit_json_ws_r13(c);
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, ':');
+    size_t bad_obj1 = e_jcc(T, CC_NE);
+    e_add_r_imm(T, R13, 1);
+    e_mov_mem_r(T, R12, 0, R13);
+    e_mov_r_r(T, RDI, R12);
+    nc_call_rt(c, RT_JSON_PARSE_VAL);
+    e_mov_r_mem(T, R13, R12, 0);
+    e_mov_r_r(T, RDI, R14);
+    e_mov_r_r(T, RSI, R15);
+    e_mov_r_r(T, RCX, RDX);
+    e_mov_r_r(T, RDX, RAX);
+    nc_call_rt(c, RT_OBJ_SET);
+    emit_json_ws_r13(c);
+    e_movzx_r_mem8(T, RAX, R13, 0);
+    e_cmp_r_imm(T, RAX, ',');
+    size_t obj_more = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '}');
+    size_t obj_end = e_jcc(T, CC_E);
+    size_t bad_obj2 = e_jmp(T);
+    here(c, obj_more);
+    e_add_r_imm(T, R13, 1);
+    size_t obj_back = e_jmp(T); e_patch_rel32(T, obj_back, obj_loop);
+
+    here(c, obj_empty); here(c, obj_end);
+    e_add_r_imm(T, R13, 1);
+    e_mov_mem_r(T, R12, 0, R13);
+    e_mov_r_r(T, RAX, R14);
+    e_mov_r_imm64(T, RDX, VK_OBJECT);
+    size_t done_o = e_jmp(T);
+
+    here(c, bad0); here(c, bad1); here(c, bad_t); here(c, bad_f); here(c, bad_f2);
+    here(c, bad_n); here(c, bad_arr); here(c, bad_obj0); here(c, bad_obj1); here(c, bad_obj2);
+    nc_load_cstr(c, RDI, "json syntax error: invalid token");
+    nc_call_rt(c, RT_DIE);
+
+    here(c, done_s); here(c, done_t); here(c, done_f); here(c, done_n);
+    here(c, done_num0); here(c, done_num1); here(c, done_a); here(c, done_o);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12); e_pop(T, RBX);
+    e_ret(T);
+}
+
+/* rdi=str -> rax=val */
+static void emit_json_parse(NCtx *c) {
+    e_push(T, R12);
+    e_sub_r_imm(T, RSP, 16);
+    e_test_r_r(T, RDI, RDI);
+    size_t nn = e_jcc(T, CC_NE);
+    nc_load_cstr(c, RDI, "");
+    here(c, nn);
+    e_mov_mem_r(T, RSP, 0, RDI);
+    e_mov_r_r(T, RDI, RSP);
+    nc_call_rt(c, RT_JSON_PARSE_VAL);
+    e_mov_r_r(T, R12, RAX);              /* saved result */
+    e_mov_r_mem(T, R13, RSP, 0);         /* cursor */
+    emit_json_ws_r13(c);
+    e_movzx_r_mem8(T, RCX, R13, 0);
+    e_test_r_r(T, RCX, RCX);
+    size_t ok = e_jcc(T, CC_E);
+    nc_load_cstr(c, RDI, "json syntax error: trailing characters");
+    nc_call_rt(c, RT_DIE);
+    here(c, ok);
+    e_mov_r_r(T, RAX, R12);
+    e_add_r_imm(T, RSP, 16);
+    e_pop(T, R12);
+    e_ret(T);
+}
+
+/* rdi=val, rsi=VK_* -> rax=compact JSON string */
+static void emit_json_stringify(NCtx *c) {
+    e_push(T, RBX); e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    emit_unwrap_rdi_rsi(c);
+    e_mov_r_r(T, R12, RDI);
+    e_mov_r_r(T, R13, RSI);
+
+    e_cmp_r_imm(T, R13, VK_NULL);   size_t is_null = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R13, VK_BOOL);   size_t is_bool = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R13, VK_FLOAT);  size_t is_flt  = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R13, VK_STRING); size_t is_str  = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R13, VK_ARRAY);  size_t is_arr  = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, R13, VK_OBJECT); size_t is_obj  = e_jcc(T, CC_E);
+
+    /* INT */
+    nc_call_rt(c, RT_I2S); size_t done_i = e_jmp(T);
+    here(c, is_flt);  nc_call_rt(c, RT_F2S); size_t done_f = e_jmp(T);
+    here(c, is_bool); nc_call_rt(c, RT_B2S); size_t done_b = e_jmp(T);
+    here(c, is_null); nc_load_cstr(c, RAX, "null"); size_t done_n = e_jmp(T);
+
+    /* STRING -> JSON-quoted string */
+    here(c, is_str);
+    e_test_r_r(T, R12, R12);
+    size_t s_nn = e_jcc(T, CC_NE);
+    nc_load_cstr(c, RAX, "null"); size_t done_sn = e_jmp(T);
+    here(c, s_nn);
+    e_mov_r_r(T, RDI, R12);
+    nc_call_rt(c, RT_STRLEN);
+    e_lea_r_mem(T, RDI, RAX, 16);
+    e_shl_r_imm8(T, RDI, 1);             /* generous 2*(len+16) buffer */
+    nc_call_rt(c, RT_ALLOC);
+    e_mov_r_r(T, RBX, RAX);              /* out */
+    e_mov_r_imm64(T, RDX, '"'); e_mov_mem8_r(T, RBX, 0, RDX);
+    e_mov_r_imm64(T, R14, 1);            /* out_idx */
+    e_xor_r_r(T, R15, R15);              /* in_idx */
+    size_t sl = T->len;
+    e_mov_r_r(T, RCX, R12); e_add_r_r(T, RCX, R15);
+    e_movzx_r_mem8(T, RAX, RCX, 0);
+    e_test_r_r(T, RAX, RAX);
+    size_t s_end = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '"');  size_t eq = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '\\'); size_t eb = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '\n'); size_t en = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '\r'); size_t er = e_jcc(T, CC_E);
+    e_cmp_r_imm(T, RAX, '\t'); size_t et = e_jcc(T, CC_E);
+    e_mov_r_r(T, RCX, RBX); e_add_r_r(T, RCX, R14);
+    e_mov_mem8_r(T, RCX, 0, RAX);
+    e_add_r_imm(T, R14, 1);
+    size_t s_adv = e_jmp(T);
+    here(c, eq); e_mov_r_imm64(T, RAX, '"');  size_t se1 = e_jmp(T);
+    here(c, eb); e_mov_r_imm64(T, RAX, '\\'); size_t se2 = e_jmp(T);
+    here(c, en); e_mov_r_imm64(T, RAX, 'n');  size_t se3 = e_jmp(T);
+    here(c, er); e_mov_r_imm64(T, RAX, 'r');  size_t se4 = e_jmp(T);
+    here(c, et); e_mov_r_imm64(T, RAX, 't');
+    here(c, se1); here(c, se2); here(c, se3); here(c, se4);
+    e_mov_r_r(T, RCX, RBX); e_add_r_r(T, RCX, R14);
+    e_mov_r_imm64(T, RDX, '\\'); e_mov_mem8_r(T, RCX, 0, RDX);
+    e_mov_mem8_r(T, RCX, 1, RAX);
+    e_add_r_imm(T, R14, 2);
+    here(c, s_adv);
+    e_add_r_imm(T, R15, 1);
+    size_t s_back = e_jmp(T); e_patch_rel32(T, s_back, sl);
+    here(c, s_end);
+    e_mov_r_r(T, RCX, RBX); e_add_r_r(T, RCX, R14);
+    e_mov_r_imm64(T, RDX, '"'); e_mov_mem8_r(T, RCX, 0, RDX);
+    e_xor_r_r(T, RDX, RDX);     e_mov_mem8_r(T, RCX, 1, RDX);
+    e_mov_r_r(T, RAX, RBX);
+    size_t done_s = e_jmp(T);
+
+    /* ARRAY */
+    here(c, is_arr);
+    nc_load_cstr(c, R14, "[");
+    e_test_r_r(T, R12, R12); size_t a_done0 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RBX, R12, ARR_COUNT);
+    e_xor_r_r(T, R15, R15);
+    size_t al = T->len;
+    e_cmp_r_r(T, R15, RBX); size_t a_done1 = e_jcc(T, CC_GE);
+    e_test_r_r(T, R15, R15); size_t a_nocomma = e_jcc(T, CC_E);
+    e_mov_r_r(T, RDI, R14); nc_load_cstr(c, RSI, ","); nc_call_rt(c, RT_CONCAT); e_mov_r_r(T, R14, RAX);
+    here(c, a_nocomma);
+    e_mov_r_mem(T, RCX, R12, ARR_DATA);
+    e_mov_r_r(T, RAX, R15); e_shl_r_imm8(T, RAX, 3); e_add_r_r(T, RAX, RCX);
+    e_mov_r_mem(T, RDI, RAX, 0);
+    e_mov_r_mem(T, RSI, R12, ARR_KIND);
+    e_cmp_r_imm(T, RSI, AK_DYNAMIC); size_t a_nd = e_jcc(T, CC_NE);
+    e_mov_r_mem(T, R8, R12, ARR_KINDS);
+    e_test_r_r(T, R8, R8); size_t a_nk = e_jcc(T, CC_E);
+    e_add_r_r(T, R8, R15); e_movzx_r_mem8(T, RSI, R8, 0);
+    here(c, a_nk); here(c, a_nd);
+    nc_call_rt(c, RT_JSON_STRINGIFY);
+    e_mov_r_r(T, RDI, R14); e_mov_r_r(T, RSI, RAX); nc_call_rt(c, RT_CONCAT); e_mov_r_r(T, R14, RAX);
+    e_add_r_imm(T, R15, 1);
+    size_t a_back = e_jmp(T); e_patch_rel32(T, a_back, al);
+    here(c, a_done0); here(c, a_done1);
+    e_mov_r_r(T, RDI, R14); nc_load_cstr(c, RSI, "]"); nc_call_rt(c, RT_CONCAT);
+    size_t done_a = e_jmp(T);
+
+    /* OBJECT */
+    here(c, is_obj);
+    nc_load_cstr(c, R14, "{");
+    e_test_r_r(T, R12, R12); size_t o_done0 = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RBX, R12, OBJ_COUNT);
+    e_xor_r_r(T, R15, R15);
+    size_t ol = T->len;
+    e_cmp_r_r(T, R15, RBX); size_t o_done1 = e_jcc(T, CC_GE);
+    e_test_r_r(T, R15, R15); size_t o_nocomma = e_jcc(T, CC_E);
+    e_mov_r_r(T, RDI, R14); nc_load_cstr(c, RSI, ","); nc_call_rt(c, RT_CONCAT); e_mov_r_r(T, R14, RAX);
+    here(c, o_nocomma);
+    e_mov_r_mem(T, RCX, R12, OBJ_SLOTS);
+    e_mov_r_r(T, RAX, R15); e_imul_r_r_imm(T, RAX, RAX, SLOT_SIZE); e_add_r_r(T, RAX, RCX);
+    e_push(T, RAX);
+    e_mov_r_mem(T, RDI, RAX, SLOT_KEY);
+    e_mov_r_imm64(T, RSI, VK_STRING);
+    nc_call_rt(c, RT_JSON_STRINGIFY);
+    e_mov_r_r(T, RDI, R14); e_mov_r_r(T, RSI, RAX); nc_call_rt(c, RT_CONCAT);
+    e_mov_r_r(T, RDI, RAX); nc_load_cstr(c, RSI, ":"); nc_call_rt(c, RT_CONCAT);
+    e_mov_r_r(T, R14, RAX);
+    e_pop(T, RAX);
+    e_mov_r_mem(T, RDI, RAX, SLOT_VAL);
+    e_mov_r_mem(T, RSI, RAX, SLOT_KIND);
+    nc_call_rt(c, RT_JSON_STRINGIFY);
+    e_mov_r_r(T, RDI, R14); e_mov_r_r(T, RSI, RAX); nc_call_rt(c, RT_CONCAT);
+    e_mov_r_r(T, R14, RAX);
+    e_add_r_imm(T, R15, 1);
+    size_t o_back = e_jmp(T); e_patch_rel32(T, o_back, ol);
+    here(c, o_done0); here(c, o_done1);
+    e_mov_r_r(T, RDI, R14); nc_load_cstr(c, RSI, "}"); nc_call_rt(c, RT_CONCAT);
+
+    here(c, done_i); here(c, done_f); here(c, done_b); here(c, done_n);
+    here(c, done_sn); here(c, done_s); here(c, done_a);
+    e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12); e_pop(T, RBX);
+    e_ret(T);
+}
+
+/* ----------------------------------------------------------------
    Driver
    ---------------------------------------------------------------- */
 
@@ -5364,6 +6814,32 @@ void nc_emit_runtime(NCtx *c) {
         { RT_HTTP_RESPOND,   win ? emit_win_tcp_stub : emit_http_respond },
         { RT_TIME_MS,     win ? emit_win_time_ms    : emit_time_ms },
         { RT_SLEEP_MS,    win ? emit_win_sleep_ms   : emit_sleep_ms },
+        { RT_INPUT,           emit_input },
+        { RT_THROW,           emit_throw },
+        { RT_TYPE_OF,         emit_type_of },
+        { RT_BOOL_VAL,        emit_bool_val },
+        { RT_ARR_GET_KIND,    emit_arr_get_kind },
+        { RT_ARR_REMOVE,      emit_arr_remove },
+        { RT_ARR_SLICE,       emit_arr_slice },
+        { RT_ARR_CLEAR,       emit_arr_clear },
+        { RT_ARR_CONTAINS_VK, emit_arr_contains_vk },
+        { RT_OBJ_DELETE,      emit_obj_delete },
+        { RT_OBJ_CLEAR,       emit_obj_clear },
+        { RT_SHA256_RAW,      emit_sha256_raw },
+        { RT_HMAC_SHA256,     emit_hmac_sha256 },
+        { RT_CT_EQUAL,        emit_ct_equal },
+        { RT_DYN_BOX,         emit_dyn_box },
+        { RT_DYN_UNBOX_INT,   emit_dyn_unbox_int },
+        { RT_DYN_UNBOX_FLT,   emit_dyn_unbox_flt },
+        { RT_DYN_UNBOX_STR,   emit_dyn_unbox_str },
+        { RT_DYN_EQ,          emit_dyn_eq },
+        { RT_DYN_ADD,         emit_dyn_add },
+        { RT_DYN_ARITH,       emit_dyn_arith },
+        { RT_DYN_NEG,         emit_dyn_neg },
+        { RT_LEN_DYN,         emit_len_dyn },
+        { RT_JSON_PARSE_VAL,  emit_json_parse_val },
+        { RT_JSON_PARSE,      emit_json_parse },
+        { RT_JSON_STRINGIFY,  emit_json_stringify },
     };
     int n = (int)(sizeof(routines) / sizeof(routines[0]));
     for (int i = 0; i < n; i++) {

@@ -122,6 +122,35 @@ typedef enum {
     RT_HTTP_RESPOND,   /* rdi=fd, rsi=st, rdx=hdrs, rcx=body -> rax=n*/
     RT_TIME_MS,    /*                             -> rax=epoch_ms    */
     RT_SLEEP_MS,   /* rdi=ms                      -> rax=0           */
+
+    /* Native subpkg readiness: input, exceptions, dynamic values,
+       collection/object mutators, HMAC-SHA256, constant-time compare. */
+    RT_INPUT,          /* rdi=prompt_or_0           -> rax=line str  */
+    RT_THROW,          /* rdi=val, rsi=VK_*         -> (no return)   */
+    RT_TYPE_OF,        /* rdi=VK_*                  -> rax=type cstr */
+    RT_BOOL_VAL,       /* rdi=val, rsi=VK_*         -> rax=0/1       */
+    RT_ARR_GET_KIND,   /* rdi=arr, rsi=idx          -> rax=VK_*      */
+    RT_ARR_REMOVE,     /* rdi=arr, rsi=idx          -> rax=val, rdx=VK_* */
+    RT_ARR_SLICE,      /* rdi=arr, rsi=start, rdx=end -> rax=new arr */
+    RT_ARR_CLEAR,      /* rdi=arr                   -> rax=0         */
+    RT_ARR_CONTAINS_VK,/* rdi=arr, rsi=val, rdx=VK_* -> rax=0/1      */
+    RT_OBJ_DELETE,     /* rdi=obj, rsi=key          -> rax=0/1       */
+    RT_OBJ_CLEAR,      /* rdi=obj                   -> rax=0         */
+    RT_SHA256_RAW,     /* rdi=buf, rsi=len, rdx=out32 -> void        */
+    RT_HMAC_SHA256,    /* rdi=key, rsi=msg          -> rax=hex64 str */
+    RT_CT_EQUAL,       /* rdi=a, rsi=b              -> rax=0/1       */
+    RT_DYN_BOX,        /* rdi=val, rsi=VK_*         -> rax=DynBox*   */
+    RT_DYN_UNBOX_INT,  /* rdi=DynBox*               -> rax=i64       */
+    RT_DYN_UNBOX_FLT,  /* rdi=DynBox*               -> rax=f64 bits  */
+    RT_DYN_UNBOX_STR,  /* rdi=DynBox*               -> rax=str       */
+    RT_DYN_EQ,         /* rdi=a_val, rsi=a_vk, rdx=b_val, rcx=b_vk -> rax=0/1 */
+    RT_DYN_ADD,        /* rdi=a_val, rsi=a_vk, rdx=b_val, rcx=b_vk -> rax=DynBox* */
+    RT_DYN_ARITH,      /* rdi=a, rsi=a_vk, rdx=b, rcx=b_vk, r8=op(0:-,1:*,2:/,3:%) -> rax=DynBox* */
+    RT_DYN_NEG,        /* rdi=val, rsi=VK_*         -> rax=DynBox*   */
+    RT_LEN_DYN,        /* rdi=val, rsi=VK_*         -> rax=len       */
+    RT_JSON_PARSE_VAL, /* rdi=&ptr                  -> rax=val, rdx=VK_* */
+    RT_JSON_PARSE,     /* rdi=str                   -> rax=val       */
+    RT_JSON_STRINGIFY, /* rdi=val, rsi=VK_*         -> rax=json str  */
     RT_COUNT
 } RtId;
 
@@ -142,6 +171,11 @@ typedef enum {
 #define SLOT_VAL    8
 #define SLOT_KIND   16
 #define SLOT_SIZE   24
+
+/* Heap-boxed dynamic value (TYPE_GENERIC / VK_DYNAMIC). NULL represents null. */
+#define DYN_VAL     0
+#define DYN_KIND    8
+#define DYN_SIZE    16
 
 /* Unified runtime value / array-element kinds shared across arrays & objects. */
 enum {

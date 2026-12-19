@@ -462,8 +462,14 @@ int nir_emit_riscv64(const NirModule *m, const char *out_path, char *err, size_t
     rv_li64(&C, R_BSS, NIR_BSS_BASE);
     rv_ld64_off(&C, R_T0, R_SP, 0);
     rv_sd64_off(&C, R_T0, R_BSS, NIR_BSS_ARGC);
-    rv_addi(&C, R_T0, R_SP, 8);
-    rv_sd64_off(&C, R_T0, R_BSS, NIR_BSS_ARGV);
+    rv_addi(&C, R_T1, R_SP, 8);
+    rv_sd64_off(&C, R_T1, R_BSS, NIR_BSS_ARGV);
+    rv_addi(&C, R_T0, R_T0, 1);
+    emit32(&C, enc_i(3, R_T0, 1, R_T0, 0x13));      /* slli t0, t0, 3 */
+    emit32(&C, enc_r(0, R_T0, R_T1, 0, R_T1, 0x33));/* add t1, t1, t0 (envp) */
+    rv_sd64_off(&C, R_T1, R_BSS, NIR_BSS_ENVP);
+    rv_addi(&C, R_T0, R_ZERO, 8);
+    rv_sd64_off(&C, R_T0, R_BSS, NIR_BSS_PTRSZ);
     push_fix(&C.fn_fix, &C.nfn_fix, &C.cfn_fix, (Rv64Fix){ C.code.len, m->entry_func, 3, 0 });
     emit32(&C, enc_j(0, R_RA));
     rv_addi(&C, R_A0, R_ZERO, 0);
