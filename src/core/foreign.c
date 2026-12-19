@@ -114,8 +114,8 @@ int foreign_global_pkgs_dir(char *buf, size_t sz) {
 
 static void ensure_dir(const char *path) {
     if (!path || !*path) return;
-    char tmp[1024];
-    snprintf(tmp, sizeof(tmp), "%s", path);
+    char *tmp = strdup(path);
+    if (!tmp) return;
     for (char *p = tmp + 1; *p; p++) {
         if (*p == '/' || *p == '\\') {
 #ifdef _WIN32
@@ -128,6 +128,7 @@ static void ensure_dir(const char *path) {
         }
     }
     sub_mkdir(tmp);
+    free(tmp);
 }
 
 static int copy_file_simple(const char *src, const char *dst) {
