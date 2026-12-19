@@ -2324,15 +2324,17 @@ int foreign_install_pkg_ex(const char *lang_name, const char *pkg_spec, int is_g
                 /* Prefer declared package name from sub.json */
             } else if (!derive_pkg_name(source, pkg_name, sizeof(pkg_name))) {
                 /* Handle "." / "./" by resolving current working directory basename */
-                char resolved[1024] = "";
 #ifdef _WIN32
+                char resolved[1024] = "";
                 if (_fullpath(resolved, source, sizeof(resolved)) &&
                     derive_pkg_name(resolved, pkg_name, sizeof(pkg_name))) {
                     /* resolved */
                 } else
 #else
-                if (realpath(source, resolved) &&
-                    derive_pkg_name(resolved, pkg_name, sizeof(pkg_name))) {
+                char *resolved = realpath(source, NULL);
+                int resolved_ok = (resolved && derive_pkg_name(resolved, pkg_name, sizeof(pkg_name)));
+                free(resolved);
+                if (resolved_ok) {
                     /* resolved */
                 } else
 #endif

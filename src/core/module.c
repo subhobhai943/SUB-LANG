@@ -88,17 +88,17 @@ static char *join_path(const char *dir, const char *name) {
 
 static int readable(const char *path) {
     if (!path || !*path) return 0;
-    struct stat st;
-    if (stat(path, &st) != 0) return 0;
-#ifdef _WIN32
-    if ((st.st_mode & _S_IFREG) == 0) return 0;
-#else
-    if (!S_ISREG(st.st_mode)) return 0;
-#endif
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
+    struct stat st;
+    int ok = (fstat(fileno(f), &st) == 0);
     fclose(f);
-    return 1;
+    if (!ok) return 0;
+#ifdef _WIN32
+    return (st.st_mode & _S_IFREG) != 0;
+#else
+    return S_ISREG(st.st_mode) != 0;
+#endif
 }
 
 int module_global_pkgs_dir(char *buf, size_t sz) {

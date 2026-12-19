@@ -489,6 +489,7 @@ def test_https_redirects_and_mini_subpkg(workdir):
     cdn_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CdnHandler)
     cdn_port = cdn_srv.server_address[1]
     ssl_ctx_cdn = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ssl_ctx_cdn.minimum_version = ssl.TLSVersion.TLSv1_2
     ssl_ctx_cdn.load_cert_chain(certfile=srv_crt, keyfile=srv_key)
     cdn_srv.socket = ssl_ctx_cdn.wrap_socket(cdn_srv.socket, server_side=True)
 
@@ -537,6 +538,7 @@ def test_https_redirects_and_mini_subpkg(workdir):
     reg_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RegistryHandler)
     reg_port = reg_srv.server_address[1]
     ssl_ctx_reg = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ssl_ctx_reg.minimum_version = ssl.TLSVersion.TLSv1_2
     ssl_ctx_reg.load_cert_chain(certfile=srv_crt, keyfile=srv_key)
     reg_srv.socket = ssl_ctx_reg.wrap_socket(reg_srv.socket, server_side=True)
 

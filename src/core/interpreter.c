@@ -36,6 +36,17 @@
 #include <math.h>
 #include <ctype.h>
 #include <stdarg.h>
+
+static size_t append_snprintf(char *buf, size_t cap, size_t len, const char *fmt, ...) {
+    if (!buf || len >= cap) return len;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + len, cap - len, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return len;
+    size_t rem = cap - len - 1;
+    return len + ((size_t)n < rem ? (size_t)n : rem);
+}
 #include <errno.h>
 #include <limits.h>
 #include <time.h>
@@ -1142,7 +1153,7 @@ static SubVal val_to_str(SubVal v) {
             size_t needed = strlen(key) + strlen(vs) + 16;
             while (len + needed > cap) { cap *= 2; str = realloc(str, cap); }
             if (i > 0) { str[len++] = ','; str[len++] = ' '; }
-            len += (size_t)snprintf(str + len, cap - len, "%s: %s", key, vs);
+            len = append_snprintf(str, cap, len, "%s: %s", key, vs);
             val_free(s);
         }
         str[len++] = '}';
@@ -7068,7 +7079,7 @@ static long long sub_http_respond(int fd, int status, SubObject *headers, const 
                 if (!nb) { val_free(vs); free(hdr); return -1; }
                 hdr = nb;
             }
-            len += (size_t)snprintf(hdr + len, cap - len, "%s: %s\r\n", k, v);
+            len = append_snprintf(hdr, cap, len, "%s: %s\r\n", k, v);
             val_free(vs);
         }
     }
@@ -7079,10 +7090,10 @@ static long long sub_http_respond(int fd, int status, SubObject *headers, const 
         hdr = nb;
     }
     if (!has_cl) {
-        len += (size_t)snprintf(hdr + len, cap - len, "Content-Length: %zu\r\n", blen);
+        len = append_snprintf(hdr, cap, len, "Content-Length: %zu\r\n", blen);
     }
     if (!has_conn) {
-        len += (size_t)snprintf(hdr + len, cap - len, "Connection: close\r\n");
+        len = append_snprintf(hdr, cap, len, "Connection: close\r\n");
     }
     len += (size_t)snprintf(hdr + len, cap - len, "\r\n");
 
@@ -7388,7 +7399,7 @@ static long long sub_https_respond(int handle, int status, SubObject *headers, c
                 if (!nb) { free(sv); free(hdr); return -1; }
                 hdr = nb;
             }
-            len += (size_t)snprintf(hdr + len, cap - len, "%s: %s\r\n", sk, sv);
+            len = append_snprintf(hdr, cap, len, "%s: %s\r\n", sk, sv);
             free(sv);
         }
     }
@@ -7398,9 +7409,9 @@ static long long sub_https_respond(int handle, int status, SubObject *headers, c
         if (!nb) { free(hdr); return -1; }
         hdr = nb;
     }
-    if (!has_cl) len += (size_t)snprintf(hdr + len, cap - len, "Content-Length: %zu\r\n", blen);
-    if (!has_conn) len += (size_t)snprintf(hdr + len, cap - len, "Connection: close\r\n");
-    len += (size_t)snprintf(hdr + len, cap - len, "\r\n");
+    if (!has_cl) len = append_snprintf(hdr, cap, len, "Content-Length: %zu\r\n", blen);
+    if (!has_conn) len = append_snprintf(hdr, cap, len, "Connection: close\r\n");
+    len = append_snprintf(hdr, cap, len, "\r\n");
 
     long long w1 = sub_tls_write(handle, hdr, len);
     free(hdr);
@@ -7669,7 +7680,7 @@ static SubVal sub_https_request(const char *method, const char *url, SubObject *
                     if (!nb) { free(sv); free(req_buf); if (is_https) sub_tls_close(conn); else sub_tcp_close(conn); return NULL_VAL; }
                     req_buf = nb;
                 }
-                rlen += (size_t)snprintf(req_buf + rlen, rcap - rlen, "%s: %s\r\n", sk, sv);
+                rlen = append_snprintf(req_buf, rcap, rlen, "%s: %s\r\n", sk, sv);
                 free(sv);
             }
         }
@@ -7679,10 +7690,10 @@ static SubVal sub_https_request(const char *method, const char *url, SubObject *
             if (!nb) { free(req_buf); if (is_https) sub_tls_close(conn); else sub_tcp_close(conn); return NULL_VAL; }
             req_buf = nb;
         }
-        if (!has_ua) rlen += (size_t)snprintf(req_buf + rlen, rcap - rlen, "User-Agent: SUB-HTTPS/1.0\r\n");
-        if (!has_conn) rlen += (size_t)snprintf(req_buf + rlen, rcap - rlen, "Connection: close\r\n");
-        if (!has_cl && blen > 0) rlen += (size_t)snprintf(req_buf + rlen, rcap - rlen, "Content-Length: %zu\r\n", blen);
-        rlen += (size_t)snprintf(req_buf + rlen, rcap - rlen, "\r\n");
+        if (!has_ua) rlen = append_snprintf(req_buf, rcap, rlen, "User-Agent: SUB-HTTPS/1.0\r\n");
+        if (!has_conn) rlen = append_snprintf(req_buf, rcap, rlen, "Connection: close\r\n");
+        if (!has_cl && blen > 0) rlen = append_snprintf(req_buf, rcap, rlen, "Content-Length: %zu\r\n", blen);
+        rlen = append_snprintf(req_buf, rcap, rlen, "\r\n");
 
         long long w1 = is_https ? sub_tls_write(conn, req_buf, rlen) : sub_tcp_write(conn, req_buf, rlen);
         free(req_buf);
@@ -7900,7 +7911,7 @@ static SubVal sub_https_download(const char *url, const char *dest_path, SubObje
                     if (!nb) { free(sv); free(req_buf); if (is_https) sub_tls_close(conn); else sub_tcp_close(conn); return make_download_result(0, 0, 0, "", "out of memory"); }
                     req_buf = nb;
                 }
-                rlen += (size_t)snprintf(req_buf + rlen, rcap - rlen, "%s: %s\r\n", sk, sv);
+                rlen = append_snprintf(req_buf, rcap, rlen, "%s: %s\r\n", sk, sv);
                 free(sv);
             }
         }
@@ -7910,9 +7921,9 @@ static SubVal sub_https_download(const char *url, const char *dest_path, SubObje
             if (!nb) { free(req_buf); if (is_https) sub_tls_close(conn); else sub_tcp_close(conn); return make_download_result(0, 0, 0, "", "out of memory"); }
             req_buf = nb;
         }
-        if (!has_ua) rlen += (size_t)snprintf(req_buf + rlen, rcap - rlen, "User-Agent: SUB-HTTPS/1.0\r\n");
-        if (!has_conn) rlen += (size_t)snprintf(req_buf + rlen, rcap - rlen, "Connection: close\r\n");
-        rlen += (size_t)snprintf(req_buf + rlen, rcap - rlen, "\r\n");
+        if (!has_ua) rlen = append_snprintf(req_buf, rcap, rlen, "User-Agent: SUB-HTTPS/1.0\r\n");
+        if (!has_conn) rlen = append_snprintf(req_buf, rcap, rlen, "Connection: close\r\n");
+        rlen = append_snprintf(req_buf, rcap, rlen, "\r\n");
 
         long long w1 = is_https ? sub_tls_write(conn, req_buf, rlen) : sub_tcp_write(conn, req_buf, rlen);
         free(req_buf);

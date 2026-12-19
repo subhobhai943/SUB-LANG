@@ -108,13 +108,14 @@ static int elf64_write_impl(const char *path, const Buf *text, size_t entry_off,
     FILE *f = fopen(path, "wb");
     if (!f) { buf_free(&out); return -1; }
     size_t wrote = fwrite(out.data, 1, total, f);
+#ifndef _WIN32
+    int chmod_ok = (fchmod(fileno(f), 0755) == 0);
+#else
+    int chmod_ok = 1;
+#endif
     int closed_ok = (fclose(f) == 0);
     buf_free(&out);
-    if (wrote != total || !closed_ok) return -1;
-
-#ifndef _WIN32
-    if (chmod(path, 0755) != 0) return -1;
-#endif
+    if (wrote != total || !chmod_ok || !closed_ok) return -1;
     return 0;
 }
 

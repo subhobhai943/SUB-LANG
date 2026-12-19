@@ -68,11 +68,13 @@ static int flush_exec_file(const char *path, const Buf *out) {
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
     size_t wrote = fwrite(out->data, 1, out->len, f);
-    int closed_ok = (fclose(f) == 0);
-    if (wrote != out->len || !closed_ok) return -1;
 #ifndef _WIN32
-    if (chmod(path, 0755) != 0) return -1;
+    int chmod_ok = (fchmod(fileno(f), 0755) == 0);
+#else
+    int chmod_ok = 1;
 #endif
+    int closed_ok = (fclose(f) == 0);
+    if (wrote != out->len || !chmod_ok || !closed_ok) return -1;
     return 0;
 }
 
