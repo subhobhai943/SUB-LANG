@@ -150,6 +150,21 @@ void emit_win_ewrite(NCtx *c) { emit_win_write_handle(c, WIN_BSS_STDERR); }
    WIN RT_DIE - print "RuntimeError: <msg>\n" to stderr and ExitProcess(70)
    ---------------------------------------------------------------- */
 void emit_win_die(NCtx *c) {
+    /* If inside a try/catch or json_valid handler, throw "RuntimeError: <msg>" */
+    nc_load_bss(c, R11, X64_BSS_EX_TOP);
+    e_mov_r_mem(T, RAX, R11, 0);
+    e_test_r_r(T, RAX, RAX);
+    size_t uncaught = e_jcc(T, CC_LE);
+    e_push(T, RBP);
+    e_mov_r_r(T, RBP, RSP);
+    e_mov_r_r(T, RSI, RDI);
+    nc_load_cstr(c, RDI, "RuntimeError: ");
+    nc_call_rt(c, RT_CONCAT);
+    e_mov_r_r(T, RDI, RAX);
+    e_mov_r_imm64(T, RSI, VK_STRING);
+    nc_call_rt(c, RT_THROW);
+
+    here(c, uncaught);
     e_push(T, RBP);
     e_mov_r_r(T, RBP, RSP);
     e_push(T, R12);
