@@ -175,9 +175,9 @@ sudo gmake install</code></pre>
     </div>
 
     <h2>Building from Source</h2>
-    <p>All platforms share the same build process. The only requirement is a C compiler (GCC or Clang).</p>
-    <pre><code>git clone https://github.com/subhobhai943/sub-lang.git
-cd sub-lang
+    <p>All platforms share the same build process. The only requirement is a C compiler (GCC or Clang). Pass <code>--recursive</code> to include the bundled <code>subpkg</code> submodule.</p>
+    <pre><code>git clone --recursive https://github.com/subhobhai943/SUB-LANG.git
+cd SUB-LANG
 
 # Build all three tools
 make

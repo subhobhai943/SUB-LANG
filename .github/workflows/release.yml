@@ -109,6 +109,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: Setup build environment
         run: |
@@ -214,6 +216,8 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: Build the tools
         run: |
@@ -257,6 +261,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: Build and package inside FreeBSD 14
         # vmactions mounts the workspace into the VM and syncs writes back,

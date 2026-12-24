@@ -27,7 +27,7 @@ mkdir -p "$TOP/SOURCES" "$TOP/SPECS" "$TOP/BUILD" "$TOP/RPMS" "$TOP/SRPMS"
 # from the working tree rather than from HEAD means an uncommitted change
 # is packaged rather than silently skipped, which is what you want when
 # testing a packaging change before committing it.
-git -C "$ROOT" ls-files -z \
+git -C "$ROOT" ls-files --recurse-submodules -z \
     | tar -C "$ROOT" --null --files-from=- \
           --transform="s,^,${NAME}-${VERSION}/," \
           -czf "$TOP/SOURCES/${NAME}-${VERSION}.tar.gz"
