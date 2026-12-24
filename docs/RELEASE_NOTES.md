@@ -1,5 +1,23 @@
 # Release Notes
 
+## v1.0.12-beta
+
+Pre-release beta of SUB v1.0.12 bundling **`subpkg`**, the official SUB package manager, alongside `sub`, `subc`, and `subi` across every installer and platform package.
+
+### Bundled `subpkg` package manager
+
+- `subpkg` (`0.1.0`) now ships and installs automatically with `sub-lang` (`make install`, `.deb`, `.rpm`, macOS `.pkg`, FreeBSD `.pkg`, Windows `.msi`, `.tar.gz`, `install.sh`, and `install.ps1`).
+- Includes `init`, `new`, `add`, `remove`, `install` (`--frozen-lockfile`, `--prod`), `update` (atomic staging), `verify` (SHA-256 lockfile verification), `outdated`, `tree`, `search`, `list` (`--json`), `info`, `run` (raw flag forwarding), `build`, `test`, `check`, and `clean`.
+- Deterministic lockfiles (`sub.lock`) using sorted directory hashing and binary-safe `sha256_file()`, transitive dependency locking, and safe Git ref validation (`release/1.0`, etc.).
+
+### Compiler, runtime & tooling improvements
+
+- **Native x86-64**: Dynamic `TYPE_GENERIC` indexed writes (plain and compound for both objects and arrays), `cwd()`, `sha256_file()`, `json_valid()`, and `json_get_*` builtins; Windows native `try/catch` handling in `emit_win_die`.
+- **Cross-platform GPU compute**: Added `stdlib/gpu.sb` and runtime probing for Vulkan, OpenCL, and CUDA with deterministic CPU fallback; registered `gpu` in VS Code extension `STDLIB_MODULES`.
+- **C backend & lexer**: Eliminated `-Wdiscarded-qualifiers` warnings on string returns in `subc --via-c` and added `\b` / `\f` escape sequence support to the lexer.
+- **NIR & security**: Added `cwd()` / `sha256_file()` across all 5 NIR architectures and resolved CodeQL buffer overrun, TOCTOU, `snprintf`, and TLS warnings.
+- **Installer**: Added `--tag=<TAG>` support to `installer/install.sh` for installing pre-releases directly, added `installer/man/subpkg.1`, and included `stdlib/gpu.sb` in the Windows MSI.
+
 ## v1.0.12
 
 Major compiler, interpreter, and multi-architecture native codegen release: zero-GCC static ELF native compilation across six CPU architectures, a retargetable NIR optimizer, x86-64 register allocation and runtime optimizations, and a bytecode VM for `subi`.

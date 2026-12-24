@@ -69,12 +69,18 @@ test "$(%{buildroot}%{_bindir}/subi smoke.sb)" = "42"
 %{_bindir}/sub
 %{_bindir}/subc
 %{_bindir}/subi
+%{_bindir}/subpkg
 %dir %{_prefix}/lib/sub
 %dir %{_prefix}/lib/sub/stdlib
 %{_prefix}/lib/sub/stdlib/*.sb
+%dir %{_prefix}/lib/sub/subpkg
+%dir %{_prefix}/lib/sub/subpkg/src
+%{_prefix}/lib/sub/subpkg/subpkg.sb
+%{_prefix}/lib/sub/subpkg/src/*.sb
 %{_mandir}/man1/sub.1*
 %{_mandir}/man1/subc.1*
 %{_mandir}/man1/subi.1*
+%{_mandir}/man1/subpkg.1*
 %{_datadir}/applications/%{name}.desktop
 %{_datadir}/mime/packages/%{name}-mime.xml
 %{_datadir}/icons/hicolor/*/apps/%{name}.png

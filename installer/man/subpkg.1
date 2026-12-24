@@ -1,0 +1,78 @@
+.TH SUBPKG 1 "2026-12-24" "SUB Language" "SUB Language Manual"
+.SH NAME
+subpkg \- package manager for the SUB programming language
+.SH SYNOPSIS
+.B subpkg
+.I command
+.RI [ options ]
+.RI [ args... ]
+.SH DESCRIPTION
+.B subpkg
+manages SUB project manifests (\fIsub.json\fR), deterministic lockfiles
+(\fIsub.lock\fR) with SHA-256 integrity hashes, SemVer dependency
+resolution, and local/global \fI.sub_pkgs/sb/\fR package installation.
+.SH COMMANDS
+.TP
+.B init \fR[\fIname\fR]
+Initialize \fIsub.json\fR in the current directory.
+.TP
+.B new \fIname\fR
+Create a new SUB project directory.
+.TP
+.B add \fIspec\fR \fR[\fB--dev\fR] [\fB-g\fR]
+Add and install a package from a local path, Git repository, HTTPS URL, or registry.
+.TP
+.B remove \fIname\fR \fR[\fB-g\fR]
+Remove a package and update \fIsub.json\fR and \fIsub.lock\fR.
+.TP
+.B install \fR[\fB--frozen-lockfile\fR] [\fB--prod\fR]
+Install all declared dependencies from \fIsub.json\fR.
+.TP
+.B update \fR[\fIname\fR]
+Safely re-resolve and update installed packages.
+.TP
+.B verify
+Verify installed packages against SHA-256 integrity hashes in \fIsub.lock\fR.
+.TP
+.B outdated \fR[\fB--json\fR]
+Show registry dependencies with newer versions available.
+.TP
+.B tree \fR[\fB--prod\fR] [\fB--depth \fIn\fR]
+Display the resolved dependency tree.
+.TP
+.B search \fR[\fIquery\fR]
+Search packages in the configured registry.
+.TP
+.B list \fR[\fB--json\fR] [\fB-g\fR]
+List declared and installed packages.
+.TP
+.B info \fIname\fR \fR[\fB-g\fR]
+Show details for an installed package.
+.TP
+.B run \fR[\fIscript\fR|\fB-- \fIargs...\fR]
+Run the project entrypoint or a named script in \fIsub.json\fR.
+.TP
+.B build \fR[\fB--native\fR|\fB--via-c\fR|\fB--target \fIt\fR]
+Compile the project entrypoint with \fBsubc\fR.
+.TP
+.B test \fR[\fIpattern\fR]
+Run \fI.sb\fR test files in \fItests/\fR.
+.TP
+.B check
+Validate project sources with \fBsub --check\fR.
+.TP
+.B clean \fR[\fB--all\fR]
+Remove build artifacts and stale staging entries (and \fI.sub_pkgs/\fR with \fB--all\fR).
+.SH ENVIRONMENT
+.TP
+.B SUBPKG_REGISTRY
+Path or HTTPS URL to a \fIregistry.json\fR index.
+.TP
+.B SUB_HOME
+Override the global package directory (defaults to \fI~/.sub_pkgs\fR).
+.SH SEE ALSO
+.BR sub (1),
+.BR subc (1),
+.BR subi (1)
+.SH BUGS
+Report at https://github.com/subhobhai943/subpkg/issues

@@ -1,0 +1,109 @@
+# ============================================================
+# subpkg - Manifest (sub.json) management
+# ============================================================
+
+import "json"
+import "semver"
+import "utils"
+
+let MANIFEST_FILE = "sub.json"
+
+fn default_manifest(name: string) {
+    return {
+        "name": name,
+        "version": "0.1.0",
+        "description": "",
+        "main": "src/main.sb",
+        "license": "MIT",
+        "scripts": {
+            "start": "subi src/main.sb",
+            "build": "subc src/main.sb",
+            "test": "subpkg test"
+        },
+        "dependencies": {},
+        "devDependencies": {}
+    }
+}
+
+fn manifest_exists(): bool {
+    return file_exists(MANIFEST_FILE)
+}
+
+fn read_manifest_from(file_path: string) {
+    let raw = read_file(file_path)
+    if raw == null {
+        return null
+    }
+    let data = json_parse(raw)
+    if type(data) != "object" {
+        fail("Invalid manifest in " + file_path + ": root must be a JSON object")
+    }
+    if !has_key(data, "dependencies") || type(data["dependencies"]) != "object" {
+        data["dependencies"] = {}
+    }
+    if !has_key(data, "devDependencies") || type(data["devDependencies"]) != "object" {
+        data["devDependencies"] = {}
+    }
+    if !has_key(data, "scripts") || type(data["scripts"]) != "object" {
+        data["scripts"] = {}
+    }
+    if !has_key(data, "main") || type(data["main"]) != "string" {
+        data["main"] = "src/main.sb"
+    }
+    if !has_key(data, "version") || type(data["version"]) != "string" {
+        data["version"] = "0.1.0"
+    }
+    if !has_key(data, "name") || type(data["name"]) != "string" {
+        data["name"] = current_dir_name()
+    }
+    return data
+}
+
+fn read_manifest() {
+    if !manifest_exists() {
+        fail("No sub.json found in current directory. Run 'subpkg init' first.")
+    }
+    return read_manifest_from(MANIFEST_FILE)
+}
+
+fn write_manifest(data) {
+    write_file(MANIFEST_FILE, json_pretty(data))
+}
+
+fn manifest_set_dep(data, name: string, spec: string, is_dev: bool) {
+    let key = is_dev ? "devDependencies" : "dependencies"
+    if !has_key(data, key) || type(data[key]) != "object" {
+        data[key] = {}
+    }
+    let deps = data[key]
+    deps[name] = spec
+    data[key] = deps
+    return data
+}
+
+fn manifest_remove_dep(data, name: string): bool {
+    let removed = false
+    if has_key(data, "dependencies") && has_key(data["dependencies"], name) {
+        let old = data["dependencies"]
+        let next = {}
+        for k in keys(old) {
+            if k != name {
+                next[k] = old[k]
+            }
+        }
+        data["dependencies"] = next
+        removed = true
+    }
+    if has_key(data, "devDependencies") && has_key(data["devDependencies"], name) {
+        let old = data["devDependencies"]
+        let next = {}
+        for k in keys(old) {
+            if k != name {
+                next[k] = old[k]
+            }
+        }
+        data["devDependencies"] = next
+        removed = true
+    }
+    return removed
+}

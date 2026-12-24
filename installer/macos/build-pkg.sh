@@ -61,7 +61,8 @@ productbuild \
 echo "--- payload ---"
 pkgutil --payload-files "$PKG" | sed -n '1,40p'
 for want in ./usr/local/bin/subi ./usr/local/bin/subc ./usr/local/bin/sub \
-            ./usr/local/lib/sub/stdlib/math.sb; do
+            ./usr/local/bin/subpkg ./usr/local/lib/sub/stdlib/math.sb \
+            ./usr/local/lib/sub/subpkg/subpkg.sb; do
     pkgutil --payload-files "$PKG" | grep -qx "$want" \
         || { echo "missing from the package: $want" >&2; exit 1; }
 done

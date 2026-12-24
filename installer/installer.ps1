@@ -257,6 +257,17 @@ function Install-SubLang {
             Copy-Item -Path (Join-Path $srcStd "*") -Destination $stdlibDir -Recurse -Force
         }
 
+        $srcSubpkg = Join-Path $inner "subpkg"
+        if (Test-Path $srcSubpkg) {
+            $subpkgDir = Join-Path (Join-Path (Join-Path $Prefix "lib") "sub") "subpkg"
+            New-Item -ItemType Directory -Force -Path $subpkgDir | Out-Null
+            Copy-Item -Path (Join-Path $srcSubpkg "*") -Destination $subpkgDir -Recurse -Force
+            $subpkgCmd = Join-Path $inner "subpkg.cmd"
+            if (Test-Path $subpkgCmd) {
+                Copy-Item -Path $subpkgCmd -Destination (Join-Path $binDir "subpkg.cmd") -Force
+            }
+        }
+
         # Smoke test
         Write-Info "Running smoke test..."
         $subi = Join-Path $binDir "subi.exe"

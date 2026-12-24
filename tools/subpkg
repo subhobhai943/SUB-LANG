@@ -1,0 +1,15 @@
+#!/bin/sh
+# Portable launcher for subpkg (the SUB package manager)
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ -f "$DIR/../lib/sub/subpkg/subpkg.sb" ]; then
+    SUBPKG_ENTRY="$DIR/../lib/sub/subpkg/subpkg.sb"
+elif [ -f "$DIR/subpkg/subpkg.sb" ]; then
+    SUBPKG_ENTRY="$DIR/subpkg/subpkg.sb"
+else
+    echo "subpkg: could not locate subpkg.sb" >&2
+    exit 1
+fi
+if [ -x "$DIR/subi" ]; then
+    exec "$DIR/subi" "$SUBPKG_ENTRY" "$@"
+fi
+exec subi "$SUBPKG_ENTRY" "$@"

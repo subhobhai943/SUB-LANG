@@ -57,6 +57,9 @@
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLDIR" Name="SUB Language">
         <Directory Id="STDLIBDIR" Name="stdlib" />
+        <Directory Id="SUBPKGDIR" Name="subpkg">
+          <Directory Id="SUBPKGSRCDIR" Name="src" />
+        </Directory>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
@@ -94,6 +97,10 @@
         </ProgId>
       </Component>
 
+      <Component Id="SubpkgCmd" Guid="6F3E21B8-8C44-4A9E-9D17-5C8B3E2F41A2">
+        <File Id="subpkg.cmd" Source="subpkg.cmd" KeyPath="yes" />
+      </Component>
+
       <Component Id="Docs" Guid="8AB4BC1E-3F45-462D-86E5-19A7AD4AF343">
         <File Id="LICENSE" Source="LICENSE" KeyPath="yes" />
         <File Id="README" Source="README.md" />
@@ -124,6 +131,7 @@
         <File Id="stdlib.format" Source="stdlib\format.sb" />
         <File Id="stdlib.fs" Source="stdlib\fs.sb" />
         <File Id="stdlib.glob" Source="stdlib\glob.sb" />
+        <File Id="stdlib.gpu" Source="stdlib\gpu.sb" />
         <File Id="stdlib.hash" Source="stdlib\hash.sb" />
         <File Id="stdlib.http" Source="stdlib\http.sb" />
         <File Id="stdlib.https" Source="stdlib\https.sb" />
@@ -142,6 +150,20 @@
         <File Id="stdlib.url" Source="stdlib\url.sb" />
         <File Id="stdlib.vec" Source="stdlib\vec.sb" />
         <File Id="stdlib.readme" Source="stdlib\README.md" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Bundled subpkg package manager -->
+    <ComponentGroup Id="SubPkg">
+      <Component Id="SubPkgEntry" Directory="SUBPKGDIR" Guid="2D91A4C7-5F82-4E63-B714-90A2D3C5E8F1">
+        <File Id="subpkg.sb" Source="subpkg\subpkg.sb" KeyPath="yes" />
+      </Component>
+      <Component Id="SubPkgSrc" Directory="SUBPKGSRCDIR" Guid="7C5A8E12-4B39-4D01-9F6E-38C7B1D2E9A4">
+        <File Id="subpkg.commands" Source="subpkg\src\commands.sb" KeyPath="yes" />
+        <File Id="subpkg.installer" Source="subpkg\src\installer.sb" />
+        <File Id="subpkg.lockfile" Source="subpkg\src\lockfile.sb" />
+        <File Id="subpkg.manifest" Source="subpkg\src\manifest.sb" />
+        <File Id="subpkg.utils" Source="subpkg\src\utils.sb" />
       </Component>
     </ComponentGroup>
 
@@ -185,6 +207,7 @@
              AllowAbsent="no">
       <ComponentGroupRef Id="Tools" />
       <ComponentGroupRef Id="StdLib" />
+      <ComponentGroupRef Id="SubPkg" />
 
       <Feature Id="PathFeature"
                Title="Add to system PATH"

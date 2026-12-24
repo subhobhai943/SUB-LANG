@@ -26,12 +26,18 @@ ROOT="$STAGE$PREFIX"
 mkdir -p "$ROOT/bin" "$ROOT/share/man/man1" "$ROOT/lib/sub"
 
 cp sub subc subi "$ROOT/bin/"
+cp tools/subpkg "$ROOT/bin/subpkg"
+chmod 755 "$ROOT/bin/subpkg"
 # module.c looks for the stdlib at ../lib/sub/stdlib from the binary, so
 # /usr/local/bin/subi finds /usr/local/lib/sub/stdlib — same rule the .deb
 # and the macOS .pkg honour.
 cp -r stdlib "$ROOT/lib/sub/stdlib"
-if [ -d installer/man ] && [ -n "$(ls installer/man/man1 2>/dev/null)" ]; then
-    cp installer/man/man1/* "$ROOT/share/man/man1/"
+mkdir -p "$ROOT/lib/sub/subpkg/src"
+sed '1{/^#!/d;}' subpkg/subpkg.sb > "$ROOT/lib/sub/subpkg/subpkg.sb"
+chmod 644 "$ROOT/lib/sub/subpkg/subpkg.sb"
+cp subpkg/src/*.sb "$ROOT/lib/sub/subpkg/src/"
+if [ -d installer/man ] && [ -n "$(ls installer/man/*.1 2>/dev/null)" ]; then
+    cp installer/man/*.1 "$ROOT/share/man/man1/"
 fi
 
 sha_of() {

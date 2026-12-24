@@ -1,0 +1,112 @@
+# ============================================================
+# subpkg - Lockfile (sub.lock) management
+# ============================================================
+
+import "json"
+import "hash"
+import "utils"
+
+let LOCKFILE_NAME = "sub.lock"
+
+fn default_lockfile() {
+    return {
+        "lockfileVersion": 1,
+        "packages": {}
+    }
+}
+
+fn read_lockfile() {
+    if !file_exists(LOCKFILE_NAME) {
+        return default_lockfile()
+    }
+    let raw = read_file(LOCKFILE_NAME)
+    if raw == null || len(trim(raw)) == 0 {
+        return default_lockfile()
+    }
+    let data = json_parse(raw)
+    if type(data) != "object" {
+        return default_lockfile()
+    }
+    if !has_key(data, "packages") || type(data["packages"]) != "object" {
+        data["packages"] = {}
+    }
+    if !has_key(data, "lockfileVersion") {
+        data["lockfileVersion"] = 1
+    }
+    return data
+}
+
+fn write_lockfile(lock) {
+    write_file(LOCKFILE_NAME, json_pretty(lock))
+}
+
+fn compute_pkg_integrity(pkg_path: string): string {
+    if !file_exists(pkg_path) {
+        return ""
+    }
+    if !is_dir(pkg_path) {
+        let h = sha256_file(pkg_path)
+        if len(h) == 0 {
+            return ""
+        }
+        return "sha256-" + h
+    }
+    # Hash directory entries deterministically by sorting filenames and hashing contents
+    let entries = sort_strings(list_dir(pkg_path))
+    let acc = ""
+    for entry in entries {
+        if entry == ".git" || entry == ".sub_pkgs" {
+            continue
+        }
+        let child = path_join([pkg_path, entry])
+        if is_dir(child) {
+            acc = acc + entry + ":" + compute_pkg_integrity(child) + "\n"
+        } else {
+            let fh = sha256_file(child)
+            if len(fh) > 0 {
+                acc = acc + entry + ":" + fh + "\n"
+            }
+        }
+    }
+    return "sha256-" + sha256(acc)
+}
+
+fn lockfile_has_pkg(lock, name: string): bool {
+    if !has_key(lock, "packages") || type(lock["packages"]) != "object" {
+        return false
+    }
+    return has_key(lock["packages"], name)
+}
+
+fn verify_pkg_integrity(pkg_path: string, expected: string): bool {
+    if len(expected) == 0 || !file_exists(pkg_path) {
+        return false
+    }
+    return compute_pkg_integrity(pkg_path) == expected
+}
+
+fn lockfile_set_pkg(lock, name: string, source: string, version: string, integrity: string) {
+    let pkgs = lock["packages"]
+    pkgs[name] = {
+        "source": source,
+        "version": version,
+        "integrity": integrity
+    }
+    lock["packages"] = pkgs
+    return lock
+}
+
+fn lockfile_remove_pkg(lock, name: string) {
+    if !has_key(lock, "packages") {
+        return lock
+    }
+    let old = lock["packages"]
+    let next = {}
+    for k in keys(old) {
+        if k != name {
+            next[k] = old[k]
+        }
+    }
+    lock["packages"] = next
+    return lock
+}

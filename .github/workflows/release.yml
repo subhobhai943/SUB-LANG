@@ -153,9 +153,17 @@ jobs:
           ARCHIVE_NAME="sub-${{ matrix.platform }}-${{ matrix.arch }}"
           mkdir -p "${ARCHIVE_NAME}"
           cp sub subc subi "${ARCHIVE_NAME}/"
+          cp tools/subpkg "${ARCHIVE_NAME}/subpkg-launcher"
+          chmod 755 "${ARCHIVE_NAME}/subpkg-launcher"
           # The standard library, where `import "math"` looks for it: the
           # module resolver checks stdlib/ beside the executable.
           cp -r stdlib "${ARCHIVE_NAME}/"
+          mkdir -p "${ARCHIVE_NAME}/subpkg/src"
+          sed '1{/^#!/d;}' subpkg/subpkg.sb > "${ARCHIVE_NAME}/subpkg/subpkg.sb"
+          chmod 644 "${ARCHIVE_NAME}/subpkg/subpkg.sb"
+          cp subpkg/src/*.sb "${ARCHIVE_NAME}/subpkg/src/"
+          cp subpkg/README.md subpkg/LICENSE "${ARCHIVE_NAME}/subpkg/"
+          mv "${ARCHIVE_NAME}/subpkg-launcher" "${ARCHIVE_NAME}/subpkg/launcher"
           cp LICENSE README.md "${ARCHIVE_NAME}/"
           tar czf "${ARCHIVE_NAME}.tar.gz" "${ARCHIVE_NAME}/"
 
@@ -281,7 +289,7 @@ jobs:
         run: |
           set -eu
           mkdir -p /tmp/peek && tar xJf dist/*.pkg -C /tmp/peek
-          for f in usr/local/bin/sub usr/local/bin/subc usr/local/bin/subi usr/local/lib/sub/stdlib/math.sb; do
+          for f in usr/local/bin/sub usr/local/bin/subc usr/local/bin/subi usr/local/bin/subpkg usr/local/lib/sub/stdlib/math.sb usr/local/lib/sub/subpkg/subpkg.sb; do
             test -f "/tmp/peek/$f" || test -f "/tmp/peek/./$f" || { echo "::error::$f missing from package"; exit 1; }
           done
           file /tmp/peek/usr/local/bin/subi | grep -i freebsd
@@ -306,6 +314,13 @@ jobs:
           mkdir -p sub-freebsd-x86_64
           cp sub subc subi sub-freebsd-x86_64/
           cp -r stdlib sub-freebsd-x86_64/
+          mkdir -p sub-freebsd-x86_64/subpkg/src
+          sed '1{/^#!/d;}' subpkg/subpkg.sb > sub-freebsd-x86_64/subpkg/subpkg.sb
+          chmod 644 sub-freebsd-x86_64/subpkg/subpkg.sb
+          cp subpkg/src/*.sb sub-freebsd-x86_64/subpkg/src/
+          cp subpkg/README.md subpkg/LICENSE sub-freebsd-x86_64/subpkg/
+          cp tools/subpkg sub-freebsd-x86_64/subpkg/launcher
+          chmod 755 sub-freebsd-x86_64/subpkg/launcher
           cp LICENSE README.md sub-freebsd-x86_64/
           tar czf sub-freebsd-x86_64.tar.gz sub-freebsd-x86_64/
 
@@ -396,7 +411,7 @@ jobs:
             echo "";
             echo "### Downloads";
             echo "";
-            echo "Each archive / package contains the full SUB toolchain: \`sub\` (transpiler), \`subc\` (native compiler), and \`subi\` (interpreter).";
+            echo "Each archive / package contains the full SUB toolchain: \`sub\` (transpiler), \`subc\` (native compiler), \`subi\` (interpreter), and \`subpkg\` (package manager).";
             echo "";
             echo "| Platform | Format | Architecture | File |";
             echo "|----------|--------|-------------|------|";
@@ -428,8 +443,8 @@ jobs:
             echo "# FreeBSD - native pkg(8) package:";
             echo "sudo pkg install ./sub-lang-*-amd64.pkg";
             echo "";
-            echo "# Or install on any Linux/macOS with one command:";
-            echo "curl -fsSL https://raw.githubusercontent.com/subhobhai943/sub-lang/main/installer/install.sh | sh";
+            echo "# Or install this pre-release on Linux/macOS with one command:";
+            echo "curl -fsSL https://raw.githubusercontent.com/subhobhai943/sub-lang/main/installer/install.sh | sh -s -- --tag=$VERSION";
             echo "\`\`\`";
             echo "";
             echo "The Linux packages and the macOS \`.pkg\` put the three tools on your \`PATH\`, install the standard library where \`import\` finds it, and add \`man sub\`, \`man subc\` and \`man subi\`. On Windows the \`.msi\` does the same and associates \`.sb\` files with the interpreter.";

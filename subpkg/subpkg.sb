@@ -1,0 +1,86 @@
+#!/usr/bin/env subi
+# ============================================================
+# subpkg - Official Package Manager for the SUB Language
+# Written in SUB itself.
+# ============================================================
+
+import "cli"
+import "src/utils"
+import "src/commands"
+
+fn subpkg_main() {
+    let argv = args()
+
+    if len(argv) == 0 {
+        print_help()
+        exit(0)
+    }
+
+    let cmd = cli_command(argv)
+
+    # Do not intercept --help / -h / --version when forwarding args to `subpkg run`
+    if cmd != "run" {
+        if cli_has_flag(argv, "--help", "-h") {
+            print_help()
+            exit(0)
+        }
+        if cli_has_flag(argv, "--version", "") && len(cli_positionals(argv)) == 0 {
+            println("subpkg " + SUBPKG_VERSION)
+            exit(0)
+        }
+    }
+
+    if cmd != "run" && cli_has_flag(argv, "--verbose", "-v") {
+        set_verbose(true)
+    }
+
+    let is_global = cmd != "run" && cli_has_flag(argv, "--global", "-g")
+
+    switch cmd {
+        case "help":
+            print_help()
+        case "version":
+            println("subpkg " + SUBPKG_VERSION)
+        case "init":
+            cmd_init(argv)
+        case "new":
+            cmd_new(argv)
+        case "add":
+            cmd_add(argv, is_global)
+        case "remove", "rm", "uninstall":
+            cmd_remove(argv, is_global)
+        case "install", "i":
+            cmd_install(argv, is_global)
+        case "update", "upgrade":
+            cmd_update(argv, is_global)
+        case "verify":
+            cmd_verify(argv)
+        case "outdated":
+            cmd_outdated(argv)
+        case "tree":
+            cmd_tree(argv)
+        case "search":
+            cmd_search(argv)
+        case "list", "ls":
+            cmd_list(argv, is_global)
+        case "info":
+            cmd_info(argv, is_global)
+        case "run":
+            cmd_run(argv)
+        case "build":
+            cmd_build(argv)
+        case "test":
+            cmd_test(argv)
+        case "check":
+            cmd_check(argv)
+        case "clean":
+            cmd_clean(argv)
+        default:
+            log_err("Unknown command: '" + cmd + "'")
+            println("")
+            print_help()
+            exit(1)
+    }
+}
+
+subpkg_main()

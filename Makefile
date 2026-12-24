@@ -334,12 +334,17 @@ install: all $(INSTALL_PARTS)
 install-tools:
 	@install -d "$(DESTDIR)$(BINDIR)"
 	@install -m 755 sub subc subi "$(DESTDIR)$(BINDIR)/"
+	@install -m 755 tools/subpkg "$(DESTDIR)$(BINDIR)/subpkg"
 	@install -d "$(DESTDIR)$(LIBDIR)/stdlib"
 	@install -m 644 stdlib/*.sb "$(DESTDIR)$(LIBDIR)/stdlib/"
+	@install -d "$(DESTDIR)$(LIBDIR)/subpkg/src"
+	@sed '1{/^#!/d;}' subpkg/subpkg.sb > "$(DESTDIR)$(LIBDIR)/subpkg/subpkg.sb"
+	@chmod 644 "$(DESTDIR)$(LIBDIR)/subpkg/subpkg.sb"
+	@install -m 644 subpkg/src/*.sb "$(DESTDIR)$(LIBDIR)/subpkg/src/"
 
 install-doc:
 	@install -d "$(DESTDIR)$(MANDIR)"
-	@install -m 644 installer/man/sub.1 installer/man/subc.1 installer/man/subi.1 \
+	@install -m 644 installer/man/sub.1 installer/man/subc.1 installer/man/subi.1 installer/man/subpkg.1 \
 	         "$(DESTDIR)$(MANDIR)/"
 	@install -d "$(DESTDIR)$(DOCDIR)"
 	@install -m 644 README.md LICENSE "$(DESTDIR)$(DOCDIR)/"
@@ -365,11 +370,13 @@ install-desktop:
 uninstall:
 	@rm -f "$(DESTDIR)$(BINDIR)/sub" \
 	       "$(DESTDIR)$(BINDIR)/subc" \
-	       "$(DESTDIR)$(BINDIR)/subi"
+	       "$(DESTDIR)$(BINDIR)/subi" \
+	       "$(DESTDIR)$(BINDIR)/subpkg"
 	@rm -rf "$(DESTDIR)$(LIBDIR)"
 	@rm -f "$(DESTDIR)$(MANDIR)/sub.1" \
 	       "$(DESTDIR)$(MANDIR)/subc.1" \
-	       "$(DESTDIR)$(MANDIR)/subi.1"
+	       "$(DESTDIR)$(MANDIR)/subi.1" \
+	       "$(DESTDIR)$(MANDIR)/subpkg.1"
 	@rm -rf "$(DESTDIR)$(DOCDIR)"
 	@rm -f "$(DESTDIR)$(DATADIR)/applications/sub-lang.desktop"
 	@rm -f "$(DESTDIR)$(DATADIR)/mime/packages/sub-lang-mime.xml"

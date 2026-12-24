@@ -1,0 +1,363 @@
+# ============================================================
+# subpkg - Shared utilities (logging, JSON formatting, shell safety)
+# ============================================================
+
+import "strings"
+import "path"
+
+let SUBPKG_VERSION = "0.1.0"
+let _VERBOSE = false
+
+fn set_verbose(v: bool) {
+    _VERBOSE = v
+}
+
+fn is_verbose(): bool {
+    return _VERBOSE
+}
+
+fn log_info(msg: string) {
+    println("[subpkg] " + msg)
+}
+
+fn log_ok(msg: string) {
+    println("[subpkg] ok: " + msg)
+}
+
+fn log_warn(msg: string) {
+    eprintln("[subpkg] warning: " + msg)
+}
+
+fn log_err(msg: string) {
+    eprintln("[subpkg] error: " + msg)
+}
+
+fn log_debug(msg: string) {
+    if _VERBOSE {
+        println("[subpkg:debug] " + msg)
+    }
+}
+
+fn fail(msg: string) {
+    log_err(msg)
+    exit(1)
+}
+
+# Validate package name: alphanumeric, '-', '_', '.' (no slashes, no '..', no spaces)
+fn is_valid_pkg_name(name: string): bool {
+    if len(name) == 0 || name == "." || name == ".." {
+        return false
+    }
+    let i = 0
+    while i < len(name) {
+        let ch = char_at(name, i)
+        let c = ord(ch)
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || ch == "-" || ch == "_" || ch == "."
+        if !ok {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+# Validate a URL or git remote before passing to shell commands (prevents injection)
+fn is_safe_url(u: string): bool {
+    if len(u) == 0 {
+        return false
+    }
+    if !(starts_with(u, "https://") || starts_with(u, "http://")) {
+        return false
+    }
+    let forbidden = [" ", "\t", "\n", "\r", ";", "&", "|", "$", "`", "\"", "'", "<", ">", "(", ")", "{", "}", "\\"]
+    for bad in forbidden {
+        if contains(u, bad) {
+            return false
+        }
+    }
+    return true
+}
+
+# Compare two strings lexicographically by byte/codepoint order
+fn str_cmp(a: string, b: string): int {
+    let la = len(a)
+    let lb = len(b)
+    let min_len = la < lb ? la : lb
+    let i = 0
+    while i < min_len {
+        let ca = ord(char_at(a, i))
+        let cb = ord(char_at(b, i))
+        if ca < cb {
+            return -1
+        }
+        if ca > cb {
+            return 1
+        }
+        i = i + 1
+    }
+    if la < lb {
+        return -1
+    }
+    if la > lb {
+        return 1
+    }
+    return 0
+}
+
+# Return a sorted copy of a string array (insertion sort, deterministic across backends)
+fn sort_strings(arr) {
+    let out = []
+    let i = 0
+    while i < len(arr) {
+        push(out, str(arr[i]))
+        i = i + 1
+    }
+    let j = 1
+    while j < len(out) {
+        let cur = out[j]
+        let k = j - 1
+        while k >= 0 && str_cmp(out[k], cur) > 0 {
+            out[k + 1] = out[k]
+            k = k - 1
+        }
+        out[k + 1] = cur
+        j = j + 1
+    }
+    return out
+}
+
+# Validate a git tag, branch, or commit ref safely (allows '/', rejects flag injection and '..')
+fn is_valid_git_ref(ref_str: string): bool {
+    if len(ref_str) == 0 {
+        return false
+    }
+    if starts_with(ref_str, "-") || starts_with(ref_str, "/") || ends_with(ref_str, "/") {
+        return false
+    }
+    if contains(ref_str, "..") || contains(ref_str, "//") || contains(ref_str, "@{") {
+        return false
+    }
+    let i = 0
+    while i < len(ref_str) {
+        let ch = char_at(ref_str, i)
+        let c = ord(ch)
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || ch == "-" || ch == "_" || ch == "." || ch == "/"
+        if !ok {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+# Format a sha256-... integrity string compactly for display
+fn short_integrity(integrity: string): string {
+    if len(integrity) <= 19 {
+        return integrity
+    }
+    return substring(integrity, 0, 19) + "..."
+}
+
+# Escape a string for safe single-quoted POSIX shell argument
+fn shell_quote(s: string): string {
+    return "'" + replace(s, "'", "'\\''") + "'"
+}
+
+# Ensure a directory path exists recursively
+fn mkdir_p(dir_path: string): bool {
+    if len(dir_path) == 0 || dir_path == "." {
+        return true
+    }
+    if is_dir(dir_path) {
+        return true
+    }
+    let norm = replace(dir_path, "\\", "/")
+    let parts = split(norm, "/")
+    let cur = ""
+    if starts_with(norm, "/") {
+        cur = "/"
+    }
+    let i = 0
+    while i < len(parts) {
+        let seg = parts[i]
+        if len(seg) > 0 && seg != "." {
+            if len(cur) == 0 {
+                cur = seg
+            } elif cur == "/" {
+                cur = "/" + seg
+            } else {
+                cur = cur + "/" + seg
+            }
+            if !is_dir(cur) {
+                if !mkdir(cur) {
+                    return false
+                }
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+# Copy a directory tree recursively
+fn copy_dir_tree(src_dir: string, dst_dir: string): bool {
+    if !is_dir(src_dir) {
+        return false
+    }
+    if !mkdir_p(dst_dir) {
+        return false
+    }
+    let entries = list_dir(src_dir)
+    for entry in entries {
+        if entry == ".git" || entry == ".sub_pkgs" {
+            continue
+        }
+        let src_item = path_join([src_dir, entry])
+        let dst_item = path_join([dst_dir, entry])
+        if is_dir(src_item) {
+            if !copy_dir_tree(src_item, dst_item) {
+                return false
+            }
+        } else {
+            write_bytes(dst_item, read_bytes(src_item))
+        }
+    }
+    return true
+}
+
+# JSON string escaping (including ASCII control characters)
+fn _hex_digit(n: int): string {
+    let digits = "0123456789abcdef"
+    return char_at(digits, n % 16)
+}
+
+fn _pretty_json_quote(text: string): string {
+    let out = "\""
+    let i = 0
+    while i < len(text) {
+        let ch = char_at(text, i)
+        let c = ord(ch)
+        if ch == "\"" {
+            out = out + "\\\""
+        } elif ch == "\\" {
+            out = out + "\\\\"
+        } elif ch == "\n" {
+            out = out + "\\n"
+        } elif ch == "\r" {
+            out = out + "\\r"
+        } elif ch == "\t" {
+            out = out + "\\t"
+        } elif c == 8 {
+            out = out + "\\b"
+        } elif c == 12 {
+            out = out + "\\f"
+        } elif c >= 0 && c < 32 {
+            out = out + "\\u00" + _hex_digit(c / 16) + _hex_digit(c % 16)
+        } else {
+            out = out + ch
+        }
+        i = i + 1
+    }
+    return out + "\""
+}
+
+fn _pretty_json_val(val, depth: int): string {
+    let t = type(val)
+    if t == "null" {
+        return "null"
+    }
+    if t == "bool" {
+        if val == true {
+            return "true"
+        }
+        return "false"
+    }
+    if t == "int" || t == "float" {
+        return str(val)
+    }
+    if t == "string" {
+        return _pretty_json_quote(val)
+    }
+    let pad = repeat("  ", depth)
+    let inner_pad = repeat("  ", depth + 1)
+    if t == "array" {
+        if len(val) == 0 {
+            return "[]"
+        }
+        let items = []
+        let i = 0
+        while i < len(val) {
+            push(items, inner_pad + _pretty_json_val(val[i], depth + 1))
+            i = i + 1
+        }
+        return "[\n" + join(items, ",\n") + "\n" + pad + "]"
+    }
+    if t == "object" {
+        let ks = sort_strings(keys(val))
+        if len(ks) == 0 {
+            return "{}"
+        }
+        let pairs = []
+        let i = 0
+        while i < len(ks) {
+            let k = ks[i]
+            push(pairs, inner_pad + _pretty_json_quote(k) + ": " + _pretty_json_val(val[k], depth + 1))
+            i = i + 1
+        }
+        return "{\n" + join(pairs, ",\n") + "\n" + pad + "}"
+    }
+    return "null"
+}
+
+fn json_pretty(val): string {
+    return _pretty_json_val(val, 0) + "\n"
+}
+
+# Resolve global package root: $SUB_HOME or ~/.sub_pkgs
+fn global_pkg_root(): string {
+    let sub_home = env("SUB_HOME")
+    if len(sub_home) > 0 {
+        return sub_home
+    }
+    let home = env("HOME")
+    if len(home) == 0 {
+        home = env("USERPROFILE")
+    }
+    if len(home) == 0 {
+        return ".sub_pkgs"
+    }
+    return path_join([home, ".sub_pkgs"])
+}
+
+fn sb_pkg_dir(is_global: bool): string {
+    if is_global {
+        return path_join([global_pkg_root(), "sb"])
+    }
+    return path_join([".sub_pkgs", "sb"])
+}
+
+# Get current working directory basename as default project name
+fn current_dir_name(): string {
+    let cur = cwd()
+    if len(cur) > 0 {
+        let b = basename(cur)
+        if len(b) > 0 {
+            return b
+        }
+    }
+    let pwd = env("PWD")
+    if len(pwd) > 0 {
+        let b = basename(pwd)
+        if len(b) > 0 {
+            return b
+        }
+    }
+    let res = exec("pwd")
+    if res.code == 0 {
+        let b = basename(trim(res.out))
+        if len(b) > 0 {
+            return b
+        }
+    }
+    return "my-sub-app"
+}

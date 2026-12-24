@@ -77,8 +77,11 @@ jobs:
           # relative to the bindpath, which is installer\windows.
           Copy-Item stdlib -Destination installer\windows\stdlib `
                     -Recurse -Force
+          Copy-Item subpkg -Destination installer\windows\subpkg `
+                    -Recurse -Force
           Get-ChildItem installer\windows
           Get-ChildItem installer\windows\stdlib
+          Get-ChildItem installer\windows\subpkg -Recurse
 
       - name: The installer artwork is present and the right size
         shell: pwsh
@@ -171,8 +174,9 @@ jobs:
 
           $files = Get-MsiRows "SELECT FileName FROM File"
           Write-Host "Files:       $($files -join ', ')"
-          foreach ($want in @("sub.exe", "subc.exe", "subi.exe",
-                              "math.sb", "arrays.sb", "strings.sb", "io.sb")) {
+          foreach ($want in @("sub.exe", "subc.exe", "subi.exe", "subpkg.cmd",
+                              "math.sb", "arrays.sb", "strings.sb", "io.sb",
+                              "gpu.sb", "subpkg.sb", "commands.sb")) {
             if (-not ($files -match [regex]::Escape($want))) {
               throw "$want is missing from the MSI"
             }

@@ -1,0 +1,880 @@
+# ============================================================
+# subpkg - CLI command implementations
+# ============================================================
+
+import "cli"
+import "strings"
+import "path"
+import "fs"
+import "json"
+import "semver"
+import "utils"
+import "manifest"
+import "lockfile"
+import "installer"
+
+fn print_help() {
+    println("subpkg " + SUBPKG_VERSION + " - Package manager for the SUB programming language")
+    println("")
+    println("Usage: subpkg <command> [options] [args]")
+    println("")
+    println("Project Commands:")
+    println("  init [name]              Initialize sub.json in the current directory")
+    println("  new <name>               Create a new SUB project directory")
+    println("  run [script|args...]     Run main entrypoint or a named script in sub.json")
+    println("  build [--native|--via-c] Build the project with subc")
+    println("  test [pattern]           Run project tests in tests/ (optional substring filter)")
+    println("  check                    Type-check and validate .sb files with sub --check")
+    println("  clean [--all]            Remove build artifacts (and .sub_pkgs with --all)")
+    println("")
+    println("Dependency Commands:")
+    println("  add <spec> [--dev] [-g]  Add and install a package (path, git, https, or registry)")
+    println("  remove <name> [-g]       Remove a package (alias: rm, uninstall)")
+    println("  install [--frozen-lockfile|--prod] [-g]")
+    println("                           Install all dependencies from sub.json (alias: i)")
+    println("  update [name] [-g]       Update dependencies and refresh sub.lock (alias: upgrade)")
+    println("  verify                   Verify installed packages against sub.lock SHA-256 hashes")
+    println("  outdated [--json]        Show registry dependencies with newer versions available")
+    println("  tree [--prod] [--depth n] Display the dependency tree")
+    println("  search [query]           Search packages in the configured registry")
+    println("  list [--json] [-g]       List dependencies and installed packages (alias: ls)")
+    println("  info <name> [-g]         Show details for an installed or declared package")
+    println("")
+    println("Options:")
+    println("  -g, --global             Operate on global packages ($SUB_HOME or ~/.sub_pkgs)")
+    println("  --dev                    Save dependency to devDependencies (with add)")
+    println("  --prod                   Skip devDependencies (with install, tree)")
+    println("  --frozen-lockfile        Fail if sub.lock is missing or integrity mismatches")
+    println("  --json                   Emit machine-readable JSON output (with list, outdated)")
+    println("  -v, --verbose            Enable verbose logging")
+    println("  -h, --help               Show this help message")
+    println("  --version                Show version information")
+}
+
+fn _scaffold_project_files(root_dir: string, proj_name: string) {
+    let src_dir = path_join([root_dir, "src"])
+    let tests_dir = path_join([root_dir, "tests"])
+    mkdir_p(src_dir)
+    mkdir_p(tests_dir)
+
+    let main_sb = path_join([src_dir, "main.sb"])
+    if !file_exists(main_sb) {
+        let code = "# " + proj_name + " - Entrypoint\n\nfn main() {\n    println(\"Hello from " + proj_name + "!\")\n}\n\nmain()\n"
+        write_file(main_sb, code)
+    }
+
+    let test_sb = path_join([tests_dir, "main_test.sb"])
+    if !file_exists(test_sb) {
+        let tcode = "import \"testing\"\n\ntest(\"" + proj_name + " sanity\")\nassert_eq(1 + 1, 2, \"basic math\")\nsummary()\n"
+        write_file(test_sb, tcode)
+    }
+
+    let gitignore = path_join([root_dir, ".gitignore"])
+    if !file_exists(gitignore) {
+        write_file(gitignore, ".sub_pkgs/\nbuild/\n*.c\n*.o\n")
+    }
+}
+
+fn cmd_init(argv) {
+    let pos = cli_positionals(argv)
+    let proj_name = len(pos) >= 2 ? pos[1] : current_dir_name()
+    if manifest_exists() {
+        fail("sub.json already exists in this directory.")
+    }
+    let m = default_manifest(proj_name)
+    write_manifest(m)
+    _scaffold_project_files(".", proj_name)
+    log_ok("Initialized SUB project '" + proj_name + "' (sub.json)")
+}
+
+fn cmd_new(argv) {
+    let pos = cli_positionals(argv)
+    if len(pos) < 2 {
+        fail("Usage: subpkg new <project-name>")
+    }
+    let proj_name = pos[1]
+    if !is_valid_pkg_name(proj_name) {
+        fail("Invalid project name: '" + proj_name + "'")
+    }
+    if file_exists(proj_name) {
+        fail("Directory or file '" + proj_name + "' already exists.")
+    }
+    mkdir_p(proj_name)
+    let m = default_manifest(proj_name)
+    write_file(path_join([proj_name, MANIFEST_FILE]), json_pretty(m))
+    _scaffold_project_files(proj_name, proj_name)
+    let readme = "# " + proj_name + "\n\nA SUB project managed with `subpkg`.\n\n## Run\n\n```bash\nsubpkg run\nsubpkg test\nsubpkg build\n```\n"
+    write_file(path_join([proj_name, "README.md"]), readme)
+    log_ok("Created new SUB project in ./" + proj_name)
+}
+
+fn cmd_add(argv, is_global: bool) {
+    let is_dev = cli_has_flag(argv, "--dev", "-D")
+    let pos = cli_positionals(argv)
+    if len(pos) < 2 {
+        fail("Usage: subpkg add <package-spec> [--dev] [-g|--global]")
+    }
+    let pkg_root = sb_pkg_dir(is_global)
+    let visited = {}
+    let m = default_manifest(current_dir_name())
+    if !is_global && manifest_exists() {
+        m = read_manifest()
+    }
+    let lock = default_lockfile()
+    if !is_global {
+        lock = read_lockfile()
+    }
+
+    let i = 1
+    while i < len(pos) {
+        let raw = pos[i]
+        let parsed = parse_dep_spec(raw)
+        let name = parsed["name"]
+        let src = parsed["source"]
+        let lock_arg = is_global ? null : lock
+        let info = install_single_pkg(name, src, pkg_root, visited, lock_arg)
+        if info != null {
+            log_ok("Installed " + info["name"] + " (" + info["version"] + ") -> " + info["path"])
+            if !is_global {
+                manifest_set_dep(m, info["name"], src, is_dev)
+                lockfile_set_pkg(lock, info["name"], info["source"], info["version"], info["integrity"])
+            }
+        }
+        i = i + 1
+    }
+
+    if !is_global {
+        write_manifest(m)
+        write_lockfile(lock)
+        log_info("Updated sub.json and sub.lock")
+    }
+}
+
+fn cmd_remove(argv, is_global: bool) {
+    let pos = cli_positionals(argv)
+    if len(pos) < 2 {
+        fail("Usage: subpkg remove <package-name> [-g|--global]")
+    }
+    let pkg_root = sb_pkg_dir(is_global)
+    let has_m = !is_global && manifest_exists()
+    let m = default_manifest(current_dir_name())
+    if has_m {
+        m = read_manifest()
+    }
+    let has_lock = !is_global && file_exists(LOCKFILE_NAME)
+    let lock = default_lockfile()
+    if has_lock {
+        lock = read_lockfile()
+    }
+
+    let i = 1
+    while i < len(pos) {
+        let name = pos[i]
+        let removed_disk = uninstall_single_pkg(name, pkg_root)
+        let removed_manifest = false
+        if has_m {
+            removed_manifest = manifest_remove_dep(m, name)
+        }
+        if has_lock {
+            lockfile_remove_pkg(lock, name)
+        }
+        if removed_disk || removed_manifest {
+            log_ok("Removed " + name)
+        } else {
+            log_warn("Package '" + name + "' was not installed")
+        }
+        i = i + 1
+    }
+
+    if has_m {
+        write_manifest(m)
+    }
+    if has_lock {
+        write_lockfile(lock)
+    }
+}
+
+fn cmd_install(argv, is_global: bool) {
+    if is_global {
+        fail("Global install requires a package spec: subpkg add -g <spec>")
+    }
+    let frozen = cli_has_flag(argv, "--frozen-lockfile", "")
+    let prod_only = cli_has_flag(argv, "--prod", "")
+    if frozen && !file_exists(LOCKFILE_NAME) {
+        fail("--frozen-lockfile requires an existing sub.lock file.")
+    }
+    let m = read_manifest()
+    let lock = read_lockfile()
+    let pkg_root = sb_pkg_dir(false)
+    let visited = {}
+    let count = 0
+
+    let deps = m["dependencies"]
+    for name in sort_strings(keys(deps)) {
+        if frozen && !lockfile_has_pkg(lock, name) {
+            fail("sub.lock is out of sync: missing dependency '" + name + "'")
+        }
+        let expected_int = frozen ? str(lock["packages"][name]["integrity"]) : ""
+        let lock_arg = frozen ? null : lock
+        let info = install_single_pkg(name, deps[name], pkg_root, visited, lock_arg)
+        if info != null {
+            if frozen && info["integrity"] != expected_int {
+                fail("Integrity mismatch for '" + name + "': expected " + expected_int + ", got " + info["integrity"])
+            }
+            if !frozen {
+                lockfile_set_pkg(lock, info["name"], info["source"], info["version"], info["integrity"])
+            }
+            log_ok("Installed " + info["name"] + " (" + info["version"] + ")")
+            count = count + 1
+        }
+    }
+
+    if !prod_only {
+        let dev_deps = m["devDependencies"]
+        for name in sort_strings(keys(dev_deps)) {
+            if frozen && !lockfile_has_pkg(lock, name) {
+                fail("sub.lock is out of sync: missing devDependency '" + name + "'")
+            }
+            let expected_int = frozen ? str(lock["packages"][name]["integrity"]) : ""
+            let lock_arg = frozen ? null : lock
+            let info = install_single_pkg(name, dev_deps[name], pkg_root, visited, lock_arg)
+            if info != null {
+                if frozen && info["integrity"] != expected_int {
+                    fail("Integrity mismatch for '" + name + "': expected " + expected_int + ", got " + info["integrity"])
+                }
+                if !frozen {
+                    lockfile_set_pkg(lock, info["name"], info["source"], info["version"], info["integrity"])
+                }
+                log_ok("Installed devDependency " + info["name"] + " (" + info["version"] + ")")
+                count = count + 1
+            }
+        }
+    }
+
+    if !frozen {
+        write_lockfile(lock)
+    }
+    if count == 0 {
+        log_info("No dependencies to install.")
+    } else {
+        log_ok("Installed " + str(count) + " package(s) into " + pkg_root)
+    }
+}
+
+fn cmd_update(argv, is_global: bool) {
+    let pos = cli_positionals(argv)
+    let pkg_root = sb_pkg_dir(is_global)
+    if is_global {
+        fail("Use 'subpkg add -g <spec>' to update global packages.")
+    }
+    let m = read_manifest()
+    let lock = read_lockfile()
+    let visited = {}
+    let targets = []
+    if len(pos) >= 2 {
+        let i = 1
+        while i < len(pos) {
+            push(targets, pos[i])
+            i = i + 1
+        }
+    } else {
+        for k in sort_strings(keys(m["dependencies"])) { push(targets, k) }
+        for k in sort_strings(keys(m["devDependencies"])) { push(targets, k) }
+    }
+
+    let updated = 0
+    for name in targets {
+        let src = ""
+        if has_key(m["dependencies"], name) {
+            src = m["dependencies"][name]
+        } elif has_key(m["devDependencies"], name) {
+            src = m["devDependencies"][name]
+        } else {
+            log_warn("'" + name + "' is not in sub.json")
+            continue
+        }
+        # install_single_pkg stages before swapping so a failed update preserves the existing package
+        let info = install_single_pkg(name, src, pkg_root, visited, lock)
+        if info != null {
+            lockfile_set_pkg(lock, info["name"], info["source"], info["version"], info["integrity"])
+            log_ok("Updated " + info["name"] + " (" + info["version"] + ")")
+            updated = updated + 1
+        }
+    }
+    write_lockfile(lock)
+    log_info("Updated " + str(updated) + " package(s).")
+}
+
+fn cmd_verify(argv) {
+    if !file_exists(LOCKFILE_NAME) {
+        fail("No sub.lock found in current directory.")
+    }
+    let lock = read_lockfile()
+    let pkgs = lock["packages"]
+    let pkg_root = sb_pkg_dir(false)
+    let failures = 0
+    let ok_count = 0
+
+    if manifest_exists() {
+        let m = read_manifest()
+        for k in sort_strings(keys(m["dependencies"])) {
+            if !has_key(pkgs, k) {
+                log_err("sub.lock is missing dependency '" + k + "'")
+                failures = failures + 1
+            }
+        }
+        for k in sort_strings(keys(m["devDependencies"])) {
+            if !has_key(pkgs, k) {
+                log_err("sub.lock is missing devDependency '" + k + "'")
+                failures = failures + 1
+            }
+        }
+    }
+
+    let names = sort_strings(keys(pkgs))
+    for name in names {
+        let entry = pkgs[name]
+        let expected = has_key(entry, "integrity") ? str(entry["integrity"]) : ""
+        let dir_p = path_join([pkg_root, name])
+        let file_p = path_join([pkg_root, name + ".sb"])
+        let target = ""
+        if is_dir(dir_p) {
+            target = dir_p
+        } elif file_exists(file_p) {
+            target = file_p
+        }
+        if len(target) == 0 {
+            log_err("Missing package '" + name + "' (expected in " + pkg_root + ")")
+            failures = failures + 1
+            continue
+        }
+        let actual = compute_pkg_integrity(target)
+        if len(expected) == 0 {
+            log_warn("No integrity recorded for '" + name + "'")
+            failures = failures + 1
+        } elif actual != expected {
+            log_err("Integrity mismatch for '" + name + "': expected " + short_integrity(expected) + ", got " + short_integrity(actual))
+            failures = failures + 1
+        } else {
+            log_ok(name + " (" + short_integrity(actual) + ")")
+            ok_count = ok_count + 1
+        }
+    }
+
+    if failures > 0 {
+        fail("Verification failed: " + str(failures) + " issue(s), " + str(ok_count) + " ok")
+    }
+    log_ok("Verified " + str(ok_count) + " package(s) cleanly.")
+}
+
+fn _print_dep_node(name: string, spec: string, pkg_root: string, locked_pkgs, prefix: string, is_last: bool, is_dev: bool, depth: int, max_depth: int, path_seen) {
+    let branch = is_last ? "└── " : "├── "
+    let ver = spec
+    if has_key(locked_pkgs, name) && has_key(locked_pkgs[name], "version") {
+        ver = str(locked_pkgs[name]["version"])
+    }
+    let dir_p = path_join([pkg_root, name])
+    let sub_json = path_join([dir_p, "sub.json"])
+    let pkg_m = null
+    if is_dir(dir_p) && file_exists(sub_json) {
+        pkg_m = read_manifest_from(sub_json)
+        if pkg_m != null && ver == spec && has_key(pkg_m, "version") {
+            ver = str(pkg_m["version"])
+        }
+    }
+    let label = name + "@" + ver
+    if is_dev {
+        label = label + " (dev)"
+    }
+    if has_key(path_seen, name) && path_seen[name] == true {
+        println(prefix + branch + label + " (circular)")
+        return null
+    }
+    let installed_ok = is_dir(dir_p) || file_exists(path_join([pkg_root, name + ".sb"]))
+    if !installed_ok {
+        label = label + " (not installed)"
+    }
+    println(prefix + branch + label)
+    if max_depth >= 0 && depth >= max_depth {
+        return null
+    }
+    if pkg_m != null && has_key(pkg_m, "dependencies") && type(pkg_m["dependencies"]) == "object" {
+        let child_deps = pkg_m["dependencies"]
+        let child_names = sort_strings(keys(child_deps))
+        if len(child_names) > 0 {
+            let next_prefix = prefix + (is_last ? "    " : "│   ")
+            path_seen[name] = true
+            let i = 0
+            while i < len(child_names) {
+                let cname = child_names[i]
+                let clast = (i == len(child_names) - 1)
+                _print_dep_node(cname, str(child_deps[cname]), pkg_root, locked_pkgs, next_prefix, clast, false, depth + 1, max_depth, path_seen)
+                i = i + 1
+            }
+            path_seen[name] = false
+        }
+    }
+}
+
+fn cmd_tree(argv) {
+    let m = read_manifest()
+    let lock = file_exists(LOCKFILE_NAME) ? read_lockfile() : default_lockfile()
+    let locked_pkgs = lock["packages"]
+    let pkg_root = sb_pkg_dir(false)
+    let prod_only = cli_has_flag(argv, "--prod", "")
+    let max_depth_str = cli_get_option(argv, "--depth", "-1")
+    let max_depth = int(max_depth_str)
+
+    println(m["name"] + "@" + m["version"])
+    let entries = []
+    for k in sort_strings(keys(m["dependencies"])) {
+        push(entries, {"name": k, "spec": str(m["dependencies"][k]), "dev": false})
+    }
+    if !prod_only {
+        for k in sort_strings(keys(m["devDependencies"])) {
+            push(entries, {"name": k, "spec": str(m["devDependencies"][k]), "dev": true})
+        }
+    }
+    if len(entries) == 0 {
+        println("(no dependencies)")
+        return null
+    }
+    let path_seen = {}
+    let i = 0
+    while i < len(entries) {
+        let e = entries[i]
+        let is_last = (i == len(entries) - 1)
+        _print_dep_node(e["name"], e["spec"], pkg_root, locked_pkgs, "", is_last, e["dev"], 1, max_depth, path_seen)
+        i = i + 1
+    }
+}
+
+fn _latest_registry_version(reg, name: string): string {
+    if !has_key(reg, "packages") || type(reg["packages"]) != "object" {
+        return ""
+    }
+    let pkgs = reg["packages"]
+    if !has_key(pkgs, name) {
+        return ""
+    }
+    let entry = pkgs[name]
+    if type(entry) != "object" || !has_key(entry, "versions") || type(entry["versions"]) != "object" {
+        return ""
+    }
+    let best = ""
+    for v in keys(entry["versions"]) {
+        if semver_valid(v) {
+            if len(best) == 0 || semver_compare(v, best) > 0 {
+                best = v
+            }
+        }
+    }
+    return best
+}
+
+fn _is_registry_spec(spec: string): bool {
+    let s = trim(spec)
+    if starts_with(s, "file:") || starts_with(s, "./") || starts_with(s, "../") || starts_with(s, "/") {
+        return false
+    }
+    if starts_with(s, "https://") || starts_with(s, "http://") || starts_with(s, "git+") || starts_with(s, "github:") || starts_with(s, "sb:") {
+        return false
+    }
+    return true
+}
+
+fn _check_outdated_map(deps_map, scope: string, locked_pkgs, reg, out_list) {
+    for name in sort_strings(keys(deps_map)) {
+        let spec = str(deps_map[name])
+        if !_is_registry_spec(spec) {
+            continue
+        }
+        let latest = _latest_registry_version(reg, name)
+        if len(latest) == 0 {
+            continue
+        }
+        let wanted_res = resolve_from_registry(name, spec)
+        let wanted = wanted_res != null ? str(wanted_res["version"]) : latest
+        let current = "missing"
+        if has_key(locked_pkgs, name) && has_key(locked_pkgs[name], "version") {
+            current = str(locked_pkgs[name]["version"])
+        }
+        if current != wanted || current != latest {
+            push(out_list, {
+                "name": name,
+                "current": current,
+                "wanted": wanted,
+                "latest": latest,
+                "scope": scope
+            })
+        }
+    }
+}
+
+fn _pad_right(s: string, width: int): string {
+    let cur = s
+    while len(cur) < width {
+        cur = cur + " "
+    }
+    return cur
+}
+
+fn cmd_outdated(argv) {
+    let as_json = cli_has_flag(argv, "--json", "")
+    let m = read_manifest()
+    let lock = file_exists(LOCKFILE_NAME) ? read_lockfile() : default_lockfile()
+    let locked_pkgs = lock["packages"]
+    let reg = load_registry()
+    let outdated = []
+
+    _check_outdated_map(m["dependencies"], "dependencies", locked_pkgs, reg, outdated)
+    _check_outdated_map(m["devDependencies"], "devDependencies", locked_pkgs, reg, outdated)
+
+    if as_json {
+        print(json_pretty(outdated))
+        return null
+    }
+    if len(outdated) == 0 {
+        log_ok("All registry dependencies are up to date.")
+        return null
+    }
+    println(_pad_right("Package", 20) + _pad_right("Current", 12) + _pad_right("Wanted", 12) + _pad_right("Latest", 12) + "Scope")
+    for item in outdated {
+        println(_pad_right(item["name"], 20) + _pad_right(item["current"], 12) + _pad_right(item["wanted"], 12) + _pad_right(item["latest"], 12) + item["scope"])
+    }
+}
+
+fn cmd_search(argv) {
+    let pos = cli_positionals(argv)
+    let query = len(pos) >= 2 ? pos[1] : ""
+    let matches = search_registry(query)
+    if len(matches) == 0 {
+        if len(query) > 0 {
+            log_info("No packages matching '" + query + "' found in registry.")
+        } else {
+            log_info("No packages found in registry. Configure $SUBPKG_REGISTRY or ~/.sub_pkgs/registry.json.")
+        }
+        return null
+    }
+    for entry in matches {
+        let ver = len(entry["version"]) > 0 ? entry["version"] : "unknown"
+        println(entry["name"] + "@" + ver + "  " + entry["source"])
+    }
+}
+
+fn cmd_list(argv, is_global: bool) {
+    let as_json = cli_has_flag(argv, "--json", "")
+    let pkg_root = sb_pkg_dir(is_global)
+    let lock = default_lockfile()
+    if !is_global && file_exists(LOCKFILE_NAME) {
+        lock = read_lockfile()
+    }
+    let locked_pkgs = lock["packages"]
+    let installed = []
+    if is_dir(pkg_root) {
+        let raw_items = sort_strings(list_dir(pkg_root))
+        for item in raw_items {
+            if starts_with(item, ".tmp-") {
+                continue
+            }
+            push(installed, item)
+        }
+    }
+
+    if as_json {
+        let out = {
+            "scope": is_global ? "global" : "local",
+            "location": pkg_root,
+            "installed": installed
+        }
+        if !is_global && manifest_exists() {
+            let m = read_manifest()
+            out["name"] = m["name"]
+            out["version"] = m["version"]
+            out["dependencies"] = m["dependencies"]
+            out["devDependencies"] = m["devDependencies"]
+            out["locked"] = locked_pkgs
+        }
+        print(json_pretty(out))
+        return null
+    }
+
+    let scope = is_global ? "global (" + pkg_root + ")" : "local (" + pkg_root + ")"
+    println("Packages in " + scope + ":")
+    if !is_global && manifest_exists() {
+        let m = read_manifest()
+        println("  Project: " + m["name"] + "@" + m["version"])
+        let deps = m["dependencies"]
+        if len(keys(deps)) > 0 {
+            println("  Dependencies:")
+            for k in sort_strings(keys(deps)) {
+                println("    - " + k + ": " + deps[k])
+            }
+        }
+        let ddeps = m["devDependencies"]
+        if len(keys(ddeps)) > 0 {
+            println("  DevDependencies:")
+            for k in sort_strings(keys(ddeps)) {
+                println("    - " + k + ": " + ddeps[k])
+            }
+        }
+    }
+    if len(installed) == 0 {
+        println("  Installed: (none)")
+    } else {
+        println("  Installed:")
+        for item in installed {
+            let pkg_name = ends_with(item, ".sb") ? strip_suffix(item, ".sb") : item
+            if !is_global && has_key(locked_pkgs, pkg_name) {
+                let le = locked_pkgs[pkg_name]
+                let ver = has_key(le, "version") ? str(le["version"]) : "?"
+                let integ = has_key(le, "integrity") ? short_integrity(str(le["integrity"])) : ""
+                println("    * " + pkg_name + "@" + ver + (len(integ) > 0 ? (" (" + integ + ")") : ""))
+            } else {
+                println("    * " + item)
+            }
+        }
+    }
+}
+
+fn cmd_info(argv, is_global: bool) {
+    let pos = cli_positionals(argv)
+    if len(pos) < 2 {
+        fail("Usage: subpkg info <package-name> [-g|--global]")
+    }
+    let name = pos[1]
+    if !is_valid_pkg_name(name) {
+        fail("Invalid package name: '" + name + "'")
+    }
+    let pkg_root = sb_pkg_dir(is_global)
+    let dir_p = path_join([pkg_root, name])
+    let file_p = path_join([pkg_root, name + ".sb"])
+    if is_dir(dir_p) {
+        println("Package: " + name)
+        println("Location: " + dir_p)
+        let sj = path_join([dir_p, "sub.json"])
+        if file_exists(sj) {
+            let m = read_manifest_from(sj)
+            println("Version: " + m["version"])
+            if has_key(m, "description") && len(m["description"]) > 0 {
+                println("Description: " + m["description"])
+            }
+        }
+    } elif file_exists(file_p) {
+        println("Package: " + name + " (single-file module)")
+        println("Location: " + file_p)
+        println("Integrity: " + compute_pkg_integrity(file_p))
+    } else {
+        fail("Package '" + name + "' is not installed in " + pkg_root)
+    }
+}
+
+fn cmd_run(argv) {
+    let m = read_manifest()
+    # Collect raw arguments after the "run" command token (preserving flags & '--')
+    let raw_after = []
+    let seen_run = false
+    let i = 0
+    while i < len(argv) {
+        let tok = str(argv[i])
+        if !seen_run {
+            if tok == "run" {
+                seen_run = true
+            }
+        } else {
+            push(raw_after, tok)
+        }
+        i = i + 1
+    }
+
+    # Check if first arg is a named script in sub.json
+    if len(raw_after) >= 1 && has_key(m["scripts"], raw_after[0]) {
+        let script_name = raw_after[0]
+        let script_cmd = m["scripts"][script_name]
+        let rest = []
+        let j = 1
+        while j < len(raw_after) {
+            if j == 1 && raw_after[j] == "--" {
+                j = j + 1
+                continue
+            }
+            push(rest, shell_quote(raw_after[j]))
+            j = j + 1
+        }
+        let full_cmd = str(script_cmd)
+        if len(rest) > 0 {
+            full_cmd = full_cmd + " " + join(rest, " ")
+        }
+        log_info("Running script '" + script_name + "': " + full_cmd)
+        let res = exec(full_cmd)
+        if len(res.out) > 0 {
+            print(res.out)
+        }
+        exit(res.code)
+    }
+
+    let entry = m["main"]
+    if !file_exists(entry) {
+        fail("Entrypoint '" + entry + "' not found.")
+    }
+    let extra = []
+    let k = 0
+    while k < len(raw_after) {
+        if k == 0 && raw_after[k] == "--" {
+            k = k + 1
+            continue
+        }
+        push(extra, shell_quote(raw_after[k]))
+        k = k + 1
+    }
+    let cmd = "subi " + shell_quote(entry)
+    if len(extra) > 0 {
+        cmd = cmd + " " + join(extra, " ")
+    }
+    let res = exec(cmd)
+    if len(res.out) > 0 {
+        print(res.out)
+    }
+    exit(res.code)
+}
+
+fn cmd_build(argv) {
+    let m = read_manifest()
+    let entry = m["main"]
+    if !file_exists(entry) {
+        fail("Entrypoint '" + entry + "' not found.")
+    }
+    mkdir_p("build")
+    let out_name = cli_get_option(argv, "-o", path_join(["build", m["name"]]))
+    let cmd = "subc " + shell_quote(entry) + " -o " + shell_quote(out_name)
+    if cli_has_flag(argv, "--via-c", "") {
+        cmd = cmd + " --via-c"
+    } elif cli_has_flag(argv, "--native", "") {
+        cmd = cmd + " --native"
+    }
+    let target = cli_get_option(argv, "--target", "")
+    if len(target) > 0 {
+        if !is_valid_pkg_name(target) {
+            fail("Invalid target: " + target)
+        }
+        cmd = cmd + " --target " + shell_quote(target)
+    }
+    log_info("Building " + entry + " -> " + out_name + "...")
+    let res = exec(cmd + " 2>&1")
+    if len(res.out) > 0 {
+        print(res.out)
+    }
+    if res.code != 0 {
+        fail("Build failed with exit code " + str(res.code))
+    }
+    log_ok("Built " + out_name)
+}
+
+fn cmd_test(argv) {
+    if !is_dir("tests") {
+        fail("No tests/ directory found.")
+    }
+    let pos = cli_positionals(argv)
+    let filter = len(pos) >= 2 ? pos[1] : ""
+    let files = sort_strings(walk("tests"))
+    let test_files = []
+    for f in files {
+        if ends_with(f, ".sb") {
+            if len(filter) == 0 || contains(f, filter) {
+                push(test_files, f)
+            }
+        }
+    }
+    if len(test_files) == 0 {
+        if len(filter) > 0 {
+            log_warn("No .sb test files matching '" + filter + "' found in tests/")
+        } else {
+            log_warn("No .sb test files found in tests/")
+        }
+        return null
+    }
+    let passed = 0
+    let failed = 0
+    for tf in test_files {
+        log_info("Running " + tf + "...")
+        let res = exec("subi " + shell_quote(tf) + " 2>&1")
+        if len(res.out) > 0 {
+            print(res.out)
+        }
+        if res.code == 0 {
+            passed = passed + 1
+        } else {
+            failed = failed + 1
+            log_err("Test failed: " + tf)
+        }
+    }
+    println("")
+    log_info("Test suite summary: " + str(passed) + " passed, " + str(failed) + " failed")
+    if failed > 0 {
+        exit(1)
+    }
+}
+
+fn cmd_check(argv) {
+    let files = []
+    if is_dir("src") {
+        for f in walk("src") {
+            if ends_with(f, ".sb") { push(files, f) }
+        }
+    }
+    if manifest_exists() {
+        let m = read_manifest()
+        if file_exists(m["main"]) {
+            let found = false
+            for existing in files {
+                if existing == m["main"] { found = true }
+            }
+            if !found { push(files, m["main"]) }
+        }
+    }
+    if len(files) == 0 {
+        log_warn("No .sb files found to check.")
+        return null
+    }
+    let failures = 0
+    for f in files {
+        let res = exec("sub --check " + shell_quote(f) + " 2>&1")
+        if res.code != 0 {
+            log_err("Check failed for " + f + ":\n" + res.out)
+            failures = failures + 1
+        } else {
+            log_ok("Checked " + f)
+        }
+    }
+    if failures > 0 {
+        exit(1)
+    }
+}
+
+fn cmd_clean(argv) {
+    if is_dir("build") {
+        remove_tree("build")
+        log_ok("Removed build/")
+    }
+    if cli_has_flag(argv, "--all", "-a") {
+        if is_dir(".sub_pkgs") {
+            remove_tree(".sub_pkgs")
+            log_ok("Removed .sub_pkgs/")
+        }
+    } else {
+        let pkg_root = sb_pkg_dir(false)
+        if is_dir(pkg_root) {
+            for item in list_dir(pkg_root) {
+                if starts_with(item, ".tmp-") {
+                    let target = path_join([pkg_root, item])
+                    if is_dir(target) {
+                        remove_tree(target)
+                    } else {
+                        remove(target)
+                    }
+                    log_ok("Removed stale staging entry " + target)
+                }
+            }
+        }
+    }
+}
