@@ -286,6 +286,7 @@ const STDLIB_MODULES = [
   { name: 'format', doc: 'String templating, padding, number/table formatting.' },
   { name: 'fs', doc: 'Cross-platform filesystem helpers (`ensure_dir`, `read_lines`, `write_lines`, binary-safe `copy_file`, `walk`, guarded `remove_tree`).' },
   { name: 'glob', doc: 'Wildcard glob pattern matching (`*`, `?`, `**`).' },
+  { name: 'gpu', doc: 'Cross-platform GPU compute API (Vulkan, OpenCL, CUDA probing with deterministic CPU fallback).' },
   { name: 'hash', doc: 'SHA-256, FNV-1a, CRC32, and HMAC hashing utilities.' },
   { name: 'http', doc: 'HTTP/1.1 server routing, query parsing, JSON/HTML responses.' },
   { name: 'https', doc: 'TLS 1.2/1.3 HTTPS server/client helpers (`https_listen`, `https_get_ca`, `https_download_ca`, Express-style routing).' },
