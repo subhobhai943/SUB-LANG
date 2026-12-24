@@ -1043,7 +1043,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
             right_type = check_expression_type(node->right, table);
             
             if (left_type != TYPE_ARRAY && left_type != TYPE_STRING && left_type != TYPE_OBJECT &&
-                left_type != TYPE_UNKNOWN && left_type != TYPE_AUTO) {
+                left_type != TYPE_UNKNOWN && left_type != TYPE_AUTO && left_type != TYPE_GENERIC) {
                 char error_msg[512];
                 snprintf(error_msg, sizeof(error_msg),
                          "Type error: Cannot index into non-array type %s",
@@ -1445,7 +1445,7 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
                             current_function->return_type = return_type;
                         }
                     } else if (!data_types_are_compatible(current_function->return_type, return_type) &&
-                               return_type != TYPE_UNKNOWN) {
+                               return_type != TYPE_UNKNOWN && return_type != TYPE_NULL) {
                         char error_msg[512];
                         snprintf(error_msg, sizeof(error_msg),
                                  "Type error: Return type %s does not match function return type %s",

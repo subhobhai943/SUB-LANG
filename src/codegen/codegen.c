@@ -1323,6 +1323,27 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     sb_append(sb, ", ");
                     if (node->child_count > 1) generate_expression(sb, node->children[1]); else sb_append(sb, "\"\"");
                     sb_append(sb, ")");
+                } else if (method && strcmp(method, "has_key") == 0) {
+                    sb_append(sb, "sub_obj_has((SubObject*)(");
+                    generate_expression(sb, node->left->left);
+                    sb_append(sb, "), (const char*)(");
+                    if (node->child_count > 0) generate_expression(sb, node->children[0]); else sb_append(sb, "\"\"");
+                    sb_append(sb, "))");
+                } else if (method && strcmp(method, "delete_key") == 0) {
+                    sb_append(sb, "sub_obj_delete((SubObject*)(");
+                    generate_expression(sb, node->left->left);
+                    sb_append(sb, "), (const char*)(");
+                    if (node->child_count > 0) generate_expression(sb, node->children[0]); else sb_append(sb, "\"\"");
+                    sb_append(sb, "))");
+                } else if (method && strcmp(method, "clear") == 0) {
+                    DataType rt = infer_expr_type(node->left->left);
+                    sb_append(sb, rt == TYPE_OBJECT ? "({ sub_obj_clear((SubObject*)(" : "({ sub_array_clear((SubArray*)(");
+                    generate_expression(sb, node->left->left);
+                    sb_append(sb, ")); 0LL; })");
+                } else if (method && strcmp(method, "keys") == 0) {
+                    sb_append(sb, "sub_obj_keys((SubObject*)(");
+                    generate_expression(sb, node->left->left);
+                    sb_append(sb, "))");
                 } else if (method && strcmp(method, "char_at") == 0) {
                     sb_append(sb, "sub_str_char_at((const char*)(");
                     generate_expression(sb, node->left->left);
@@ -1628,6 +1649,17 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     sb_append(sb, "), (const char*)(");
                     if (node->child_count > 1) generate_expression(sb, node->children[1]); else sb_append(sb, "\"\"");
                     sb_append(sb, "))");
+                } else if (strcmp(fn, "delete_key") == 0) {
+                    sb_append(sb, "sub_obj_delete((SubObject*)(");
+                    if (node->child_count > 0) generate_expression(sb, node->children[0]); else sb_append(sb, "NULL");
+                    sb_append(sb, "), (const char*)(");
+                    if (node->child_count > 1) generate_expression(sb, node->children[1]); else sb_append(sb, "\"\"");
+                    sb_append(sb, "))");
+                } else if (strcmp(fn, "clear") == 0) {
+                    DataType rt = node->child_count > 0 ? infer_expr_type(node->children[0]) : TYPE_ARRAY;
+                    sb_append(sb, rt == TYPE_OBJECT ? "({ sub_obj_clear((SubObject*)(" : "({ sub_array_clear((SubArray*)(");
+                    if (node->child_count > 0) generate_expression(sb, node->children[0]); else sb_append(sb, "NULL");
+                    sb_append(sb, ")); 0LL; })");
                 } else if (strcmp(fn, "args") == 0) {
                     sb_append(sb, "sub_args()");
                 } else if (strcmp(fn, "env") == 0) {
@@ -3353,6 +3385,13 @@ static char* generate_c_code(ASTNode *ast) {
     sb_append(sb, "static inline long long sub_obj_len(SubObject *o) { return o ? o->count : 0; }\n");
     sb_append(sb, "static inline int sub_obj_has(SubObject *o, const char *key) {\n");
     sb_append(sb, "    return sub_obj_find(o, key) >= 0;\n}\n");
+    sb_append(sb, "static inline int sub_obj_delete(SubObject *o, const char *key) {\n");
+    sb_append(sb, "    long long i = sub_obj_find(o, key);\n");
+    sb_append(sb, "    if (i < 0) return 0;\n");
+    sb_append(sb, "    for (long long j = i; j < o->count - 1; j++) o->slots[j] = o->slots[j + 1];\n");
+    sb_append(sb, "    o->count--; return 1;\n}\n");
+    sb_append(sb, "static inline void sub_obj_clear(SubObject *o) { if (o) o->count = 0; }\n");
+    sb_append(sb, "static inline void sub_array_clear(SubArray *a) { if (a) a->count = 0; }\n");
     sb_append(sb, "static inline SubArray* sub_obj_keys(SubObject *o) {\n");
     sb_append(sb, "    SubArray *a = sub_array_create(); a->kind = GEN_VK_STRING;\n");
     sb_append(sb, "    if (!o) return a;\n");

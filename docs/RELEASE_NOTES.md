@@ -20,7 +20,21 @@ Pre-release beta of SUB v1.0.12 bundling **`subpkg`**, the official SUB package 
 
 ## v1.0.12
 
-Major compiler, interpreter, and multi-architecture native codegen release: zero-GCC static ELF native compilation across six CPU architectures, a retargetable NIR optimizer, x86-64 register allocation and runtime optimizations, and a bytecode VM for `subi`.
+Major compiler, interpreter, multi-architecture native codegen, and package manager release: zero-GCC static ELF native compilation across six CPU architectures, a retargetable NIR optimizer, x86-64 register allocation and runtime optimizations, a bytecode VM for `subi`, cross-platform GPU compute, and the official bundled **`subpkg` `0.2.0`** package manager.
+
+### Bundled `subpkg` `0.2.0` package manager (Git submodule)
+
+- Shipped automatically across every `sub-lang` installation (`make install`, `.deb`, `.rpm`, macOS `.pkg`, FreeBSD `.pkg`, Windows `.msi`, portable `.tar.gz`, `install.sh`, and `install.ps1`).
+- Tracked cleanly as a public Git submodule (`https://github.com/subhobhai943/subpkg.git`).
+- Full lifecycle commands: `init`, `new`, `add`, `remove`, `install` (reproducible SemVer lockfile pinning, `--frozen-lockfile`, `--prod`), `update` (atomic staging, version bump reporting, `--dry-run`), `verify` (SHA-256 lockfile check), `outdated` (`--json`), `tree` (`--prod`, `--depth`), `why`, `doctor`, `pack` (`--registry-entry`), `search`, `list` (`--json`), `info`, `run` (raw flag forwarding), `build`, `test`, `check`, and `clean`.
+
+### Language, compiler & runtime parity (new since `v1.0.12-beta`)
+
+- **Full cross-backend object & collection method parity**: Implemented `delete_key(obj, key)` and `clear(collection)` plus method call forms (`obj.has_key`, `obj.delete_key`, `obj.clear`, `obj.keys`, `arr.clear`) identically across `subi` (tree-walker + bytecode VM), `subc --via-c`, `subc --native` (x86-64), and all 5 NIR cross-architecture backends.
+- **C backend method return inference**: `codegen_infer.c` now infers return types for built-in string/array/object method calls (`o.has_key`, `o.delete_key`, `s.trim`, `a.join`, etc.), ensuring `bool` methods print `true`/`false` identically to `subi` and `--native`.
+- **Semantic analyzer fixes**: Allowed indexing into `TYPE_GENERIC` values and fixed multi-return merging when a function mixes `return null` with typed value returns (eliminating false `Cannot index into non-array type null` errors).
+- **Native x86-64 & C backend**: Dynamic `TYPE_GENERIC` indexed writes (plain and compound for objects and arrays), `cwd()`, `sha256_file()`, `json_valid()`, `json_get_*`, Windows native `try/catch` unwind, zero `-Wdiscarded-qualifiers` warnings in `subc --via-c`, and `\b`/`\f` lexer escape parity.
+- **Cross-platform GPU compute**: Added `stdlib/gpu.sb` with dynamic Vulkan, OpenCL, and CUDA probing and deterministic CPU fallback; registered `gpu` in the VS Code extension and Windows MSI.
 
 ### Zero-GCC native compiler for 6 CPU architectures
 

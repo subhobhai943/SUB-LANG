@@ -110,7 +110,21 @@
     <div class="changelog-entry">
       <span class="changelog-version">v1.0.12</span>
 
-      <p>Major compiler, interpreter, and multi-architecture native codegen release: zero-GCC static ELF compilation across six CPU architectures, a retargetable NIR optimizer, x86-64 register allocation and runtime optimizations, and a bytecode VM for <code>subi</code>.</p>
+      <p>Major stable release of SUB: zero-GCC static ELF compilation across six CPU architectures, a retargetable NIR optimizer, x86-64 register allocation and runtime optimizations, a bytecode VM for <code>subi</code>, cross-platform GPU compute, and the bundled <strong><code>subpkg 0.2.0</code></strong> package manager.</p>
+
+      <h3>Bundled <code>subpkg 0.2.0</code> package manager</h3>
+      <ul>
+        <li>Ships automatically across every platform installation (<code>make install</code>, <code>.deb</code>, <code>.rpm</code>, macOS <code>.pkg</code>, FreeBSD <code>.pkg</code>, Windows <code>.msi</code>, portable <code>.tar.gz</code>, <code>install.sh</code>, and <code>install.ps1</code>) and is tracked as a public Git submodule.</li>
+        <li>Full lifecycle: <code>init</code>, <code>new</code>, <code>add</code>, <code>remove</code>, <code>install</code> (reproducible SemVer pinning, <code>--frozen-lockfile</code>, <code>--prod</code>), <code>update</code> (atomic staging, <code>--dry-run</code>), <code>verify</code>, <code>outdated</code> (<code>--json</code>), <code>tree</code>, <code>why</code>, <code>doctor</code>, <code>pack</code> (<code>--registry-entry</code>), <code>search</code>, <code>list</code> (<code>--json</code>), <code>info</code>, <code>run</code>, <code>build</code>, <code>test</code>, <code>check</code>, and <code>clean</code>.</li>
+      </ul>
+
+      <h3>Language, compiler &amp; runtime parity</h3>
+      <ul>
+        <li>Full cross-backend parity for <code>delete_key(obj, key)</code>, <code>clear(collection)</code>, and object/array method forms (<code>obj.has_key</code>, <code>obj.delete_key</code>, <code>obj.clear</code>, <code>obj.keys</code>, <code>arr.clear</code>) across <code>subi</code> (tree-walker + bytecode VM), <code>subc --via-c</code>, <code>subc --native</code>, and all 5 NIR cross-architecture backends.</li>
+        <li>Fixed C backend method return-type inference so <code>bool</code> object/string methods print <code>true</code>/<code>false</code> identically across backends, allowed indexing into <code>TYPE_GENERIC</code> in semantic analysis, and fixed multi-return merging when mixing <code>return null</code> with typed returns.</li>
+        <li>Added <code>stdlib/gpu.sb</code> (Vulkan, OpenCL, CUDA probing with deterministic CPU fallback), dynamic <code>TYPE_GENERIC</code> indexed writes on x86-64 native, zero-warning <code>subc --via-c</code> string returns, and <code>\b</code>/<code>\f</code> lexer escapes.</li>
+      </ul>
+      <p><a href="https://github.com/subhobhai943/SUB-LANG/releases/tag/v1.0.12" target="_blank" rel="noopener">Download v1.0.12 on GitHub</a></p>
 
       <h3>Zero-GCC native compiler for 6 CPU architectures</h3>
       <ul>
@@ -134,9 +148,11 @@
       <ul>
         <li>New stdlib modules: <code>path</code>, <code>format</code>, <code>testing</code>, <code>encoding</code>, <code>collections</code>, <code>fs</code>, <code>hash</code>, <code>json</code>, and <code>semver</code>, plus new helpers in <code>math</code>, <code>strings</code>, and <code>io</code>.</li>
         <li>Parser now returns NULL on syntax errors so <code>sub</code>/<code>subc</code>/<code>subi</code> abort cleanly, and <code>append()</code> is recognized by semantic analysis.</li>
-        <li>Updated the Windows <code>.msi</code> installer to bundle all 13 standard library modules alongside updated Arch, Alpine, and RPM package metadata.</li>
+        <li>Updated the Windows <code>.msi</code> installer to bundle all standard library modules (including <code>gpu.sb</code>) and <code>subpkg 0.2.0</code> alongside updated Arch, Alpine, and RPM package metadata.</li>
       </ul>
     </div>
+
+    <!-- v1.0.12-beta -->
 
     <!-- v1.0.11 -->
     <div class="changelog-entry">

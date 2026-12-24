@@ -240,7 +240,8 @@ static int builtin_return_type(const char *name, DataType *out) {
         {"file_exists", TYPE_BOOL}, {"is_dir",    TYPE_BOOL},
         {"mkdir",     TYPE_BOOL},   {"remove",    TYPE_BOOL},
         {"rename",    TYPE_BOOL},   {"chmod",     TYPE_BOOL},
-        {"has_key",   TYPE_BOOL},   {"tcp_close", TYPE_BOOL},
+        {"has_key",   TYPE_BOOL},   {"delete_key", TYPE_BOOL},
+        {"tcp_close", TYPE_BOOL},
         {"tls_available", TYPE_BOOL}, {"tls_close", TYPE_BOOL},
         {"db_sqlite_available", TYPE_BOOL}, {"db_close", TYPE_BOOL},
         {"db_begin", TYPE_BOOL},    {"db_commit", TYPE_BOOL},
@@ -839,6 +840,22 @@ DataType infer_expr_type(ASTNode *expr) {
             if (expr->value && builtin_return_type(expr->value, &bt)) {
                 result = bt;
                 break;
+            }
+            if (!expr->value && expr->left && expr->left->type == AST_MEMBER_ACCESS &&
+                expr->left->value) {
+                const char *mn = expr->left->value;
+                if (strcmp(mn, "has_key") == 0 || strcmp(mn, "delete_key") == 0 ||
+                    strcmp(mn, "keys") == 0 || strcmp(mn, "contains") == 0 ||
+                    strcmp(mn, "starts_with") == 0 || strcmp(mn, "ends_with") == 0 ||
+                    strcmp(mn, "trim") == 0 || strcmp(mn, "upper") == 0 ||
+                    strcmp(mn, "lower") == 0 || strcmp(mn, "substring") == 0 ||
+                    strcmp(mn, "split") == 0 || strcmp(mn, "replace") == 0 ||
+                    strcmp(mn, "char_at") == 0 || strcmp(mn, "join") == 0) {
+                    if (builtin_return_type(mn, &bt)) {
+                        result = bt;
+                        break;
+                    }
+                }
             }
             ASTNode *callee = fn_lookup(expr->value);
             if (callee) result = callee->data_type;

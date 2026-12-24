@@ -867,10 +867,10 @@ static void object_rebuild_index(SubObject *obj) {
     }
 }
 
-static void object_delete_key(SubObject *obj, const char *key) {
-    if (!obj || !key) return;
+static int object_delete_key(SubObject *obj, const char *key) {
+    if (!obj || !key) return 0;
     int idx = object_find_index(obj, key);
-    if (idx < 0) return;
+    if (idx < 0) return 0;
     free(obj->keys[idx]);
     val_free(obj->values[idx]);
     for (int i = idx; i < obj->count - 1; i++) {
@@ -878,6 +878,19 @@ static void object_delete_key(SubObject *obj, const char *key) {
         obj->values[i] = obj->values[i + 1];
     }
     obj->count--;
+    if (obj->index) {
+        object_rebuild_index(obj);
+    }
+    return 1;
+}
+
+static void object_clear(SubObject *obj) {
+    if (!obj) return;
+    for (int i = 0; i < obj->count; i++) {
+        free(obj->keys[i]);
+        val_free(obj->values[i]);
+    }
+    obj->count = 0;
     if (obj->index) {
         object_rebuild_index(obj);
     }
@@ -2644,6 +2657,50 @@ static SubVal eval_string_method(const char *str, const char *method,
     return NULL_VAL;
 }
 
+static SubVal eval_object_method(SubObject *obj, const char *method,
+                                 ASTNode *call_node, Env *env) {
+    if (!obj || !method) {
+        runtime_error("cannot call method on null object");
+        return NULL_VAL;
+    }
+    if (strcmp(method, "has_key") == 0 && call_node && call_node->child_count >= 1) {
+        SubVal kv = eval(call_node->children[0], env);
+        SubVal ks = val_to_str(kv);
+        val_free(kv);
+        int found = object_has_key(obj, ks.sv);
+        val_free(ks);
+        return make_bool(found);
+    }
+    if (strcmp(method, "delete_key") == 0 && call_node && call_node->child_count >= 1) {
+        if (obj->frozen) {
+            runtime_error("cannot delete key from frozen object");
+            return NULL_VAL;
+        }
+        SubVal kv = eval(call_node->children[0], env);
+        SubVal ks = val_to_str(kv);
+        val_free(kv);
+        int removed = object_delete_key(obj, ks.sv);
+        val_free(ks);
+        return make_bool(removed);
+    }
+    if (strcmp(method, "clear") == 0) {
+        if (obj->frozen) {
+            runtime_error("cannot clear frozen object");
+            return NULL_VAL;
+        }
+        object_clear(obj);
+        return NULL_VAL;
+    }
+    if (strcmp(method, "keys") == 0) {
+        SubVal arr = make_array_val();
+        for (int i = 0; i < obj->count; i++)
+            array_push(arr.arr, make_str(obj->keys[i]));
+        return arr;
+    }
+    runtime_error("object has no method '%s'", method);
+    return NULL_VAL;
+}
+
 /* ================================================================
    Array Method Helper
    ================================================================ */
@@ -2704,6 +2761,12 @@ static SubVal eval_array_method(SubArray *arr, const char *method,
         val_free(v);
         SubVal res = {VAL_STRING, .sv = result};
         return res;
+    }
+
+    if (strcmp(method, "clear") == 0) {
+        for (int i = 0; i < arr->count; i++) val_free(arr->items[i]);
+        arr->count = 0;
+        return NULL_VAL;
     }
 
     runtime_error("array has no method '%s'", method);
@@ -2802,6 +2865,12 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
 
             if (obj.type == VAL_FOREIGN && obj.foreign) {
                 res = eval_foreign_method_args(obj.foreign, method, node, 0, env);
+                val_free(obj);
+                return res;
+            }
+
+            if (obj.type == VAL_OBJECT && obj.obj && method) {
+                res = eval_object_method(obj.obj, method, node, env);
                 val_free(obj);
                 return res;
             }
@@ -3873,6 +3942,56 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
             val_free(ks);
             val_free(ov);
             return make_bool(found);
+        }
+
+        if (fn && strcmp(fn, "delete_key") == 0) {
+            if (node->child_count < 2) {
+                runtime_error("delete_key needs an object and a key");
+                return NULL_VAL;
+            }
+            SubVal ov = eval(node->children[0], env);
+            SubVal kv = eval(node->children[1], env);
+            if (ov.type != VAL_OBJECT || !ov.obj) {
+                val_free(ov);
+                val_free(kv);
+                runtime_error("delete_key needs an object");
+                return NULL_VAL;
+            }
+            if (ov.obj->frozen) {
+                val_free(ov);
+                val_free(kv);
+                runtime_error("cannot delete key from frozen object");
+                return NULL_VAL;
+            }
+            SubVal ks = val_to_str(kv);
+            val_free(kv);
+            int removed = object_delete_key(ov.obj, ks.sv);
+            val_free(ks);
+            val_free(ov);
+            return make_bool(removed);
+        }
+
+        if (fn && strcmp(fn, "clear") == 0) {
+            if (node->child_count < 1) {
+                runtime_error("clear needs an array or object");
+                return NULL_VAL;
+            }
+            SubVal cv = eval(node->children[0], env);
+            if (cv.type == VAL_ARRAY && cv.arr) {
+                for (int i = 0; i < cv.arr->count; i++) val_free(cv.arr->items[i]);
+                cv.arr->count = 0;
+            } else if (cv.type == VAL_OBJECT && cv.obj) {
+                if (cv.obj->frozen) {
+                    val_free(cv);
+                    runtime_error("cannot clear frozen object");
+                    return NULL_VAL;
+                }
+                object_clear(cv.obj);
+            } else {
+                runtime_error("clear needs an array or object");
+            }
+            val_free(cv);
+            return NULL_VAL;
         }
 
         if (fn && strcmp(fn, "read_bytes") == 0) {
@@ -8738,6 +8857,8 @@ SubVal interp_call_method_vals(SubVal receiver, const char *method,
         res = eval_string_method(receiver.sv, method, &call, env);
     } else if (receiver.type == VAL_ARRAY && receiver.arr) {
         res = eval_array_method(receiver.arr, method, &call, env);
+    } else if (receiver.type == VAL_OBJECT && receiver.obj) {
+        res = eval_object_method(receiver.obj, method, &call, env);
     } else {
         runtime_error("cannot call method '%s' on %s",
                       method ? method : "(null)", type_name(receiver.type));

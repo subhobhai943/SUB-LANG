@@ -150,6 +150,24 @@ let d_arr = d_arr_wrap["items"]
 d_arr[1] = 20
 d_arr[2] += 7
 println(d_arr_wrap["items"][0], d_arr_wrap["items"][1], d_arr_wrap["items"][2])
+
+# Object methods (has_key/delete_key/clear/keys) and nullable return helper
+fn maybe_obj(flag: bool) {
+    if flag { return null }
+    return {"name": "ok"}
+}
+let mo = maybe_obj(false)
+println(mo["name"])
+let om = {"a": 1, "b": 2, "c": 3}
+println(om.has_key("a"), delete_key(om, "a"), om.has_key("a"), om.delete_key("b"), delete_key(om, "missing"), len(om.keys()))
+om.clear()
+println(len(keys(om)))
+let ac = [1, 2, 3]
+ac.clear()
+println(len(ac))
+push(ac, 9)
+clear(ac)
+println(len(ac))
 println(len(obj))
 println(bool(0), bool(1), bool(""), bool("x"), bool([]), bool([1]), bool({}), bool({"a":1}), bool(null))
 try {
@@ -257,6 +275,11 @@ println(len(sl_dyn), sl_dyn[0], sl_dyn[1], contains(jp_sl["deps"], "b"), contain
             "true true false 1\n"
             "15 hello\n"
             "1 20 10\n"
+            "ok\n"
+            "true true false true false 1\n"
+            "0\n"
+            "0\n"
+            "0\n"
             "0\n"
             "false true false true false true false true false\n"
             "cf: err1\n"

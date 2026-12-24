@@ -453,10 +453,10 @@ $ python3 tests/run_tests.py</code></pre>
 
       <div class="dl-footer-row">
         <div class="dl-footer-links">
-          <a href="https://github.com/subhobhai943/SUB-LANG/releases/tag/v1.0.12-beta" target="_blank" rel="noopener">Try v1.0.12-beta (with subpkg)</a>
           <a href="https://github.com/subhobhai943/SUB-LANG/releases/latest" target="_blank" rel="noopener">All release assets &amp; notes</a>
           <a href="https://github.com/subhobhai943/SUB-LANG/releases/latest/download/checksums-sha256.txt" target="_blank" rel="noopener">SHA-256 checksums</a>
           <a href="https://github.com/subhobhai943/SUB-LANG/releases/latest/download/sub-language-support.vsix" target="_blank" rel="noopener">VS Code Extension (.vsix)</a>
+          <a href="https://github.com/subhobhai943/subpkg" target="_blank" rel="noopener">subpkg repository</a>
         </div>
         <span>Verify downloads with <code>sha256sum -c checksums-sha256.txt</code></span>
       </div>
@@ -499,15 +499,15 @@ $ python3 tests/run_tests.py</code></pre>
         <div class="hub-col">
           <h3>Latest Release</h3>
           <div class="release-summary">
-            <span class="release-meta">v1.0.12-beta · Pre-release</span>
+            <span class="release-meta">v1.0.12 · Stable Toolchain Release</span>
             <p>
-              Bundles <code>subpkg</code> (the official SUB package manager) across every platform installer
-              and package, alongside cross-platform GPU compute and native compiler improvements.
+              Ships zero-GCC native compilation across six CPU architectures, the <code>subi</code> bytecode VM,
+              cross-platform GPU compute, and the bundled <code>subpkg 0.2.0</code> package manager.
             </p>
             <ul class="release-highlights">
-              <li>Bundled <code>subpkg</code> with deterministic SHA-256 lockfiles, <code>verify</code>, <code>outdated</code>, <code>tree</code>, and <code>--frozen-lockfile</code></li>
+              <li>Bundled <code>subpkg 0.2.0</code> with lockfile pinning, <code>verify</code>, <code>outdated</code>, <code>tree</code>, <code>why</code>, <code>doctor</code>, and <code>pack</code></li>
+              <li>Full cross-backend parity for <code>delete_key</code>, <code>clear</code>, object methods, and nullable returns</li>
               <li>Native x86-64 dynamic indexed writes, <code>stdlib/gpu.sb</code>, and zero-warning C backend returns</li>
-              <li>Install via <code>install.sh | sh -s -- --tag=v1.0.12-beta</code> or download platform packages</li>
             </ul>
             <a class="domain-link" href="changelog.html">Read full changelog</a>
           </div>

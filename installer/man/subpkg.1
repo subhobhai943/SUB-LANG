@@ -28,8 +28,8 @@ Remove a package and update \fIsub.json\fR and \fIsub.lock\fR.
 .B install \fR[\fB--frozen-lockfile\fR] [\fB--prod\fR]
 Install all declared dependencies from \fIsub.json\fR.
 .TP
-.B update \fR[\fIname\fR]
-Safely re-resolve and update installed packages.
+.B update \fR[\fIname\fR] [\fB--dry-run\fR]
+Safely re-resolve and update installed packages (preview with \fB--dry-run\fR).
 .TP
 .B verify
 Verify installed packages against SHA-256 integrity hashes in \fIsub.lock\fR.
@@ -39,6 +39,15 @@ Show registry dependencies with newer versions available.
 .TP
 .B tree \fR[\fB--prod\fR] [\fB--depth \fIn\fR]
 Display the resolved dependency tree.
+.TP
+.B why \fIname\fR
+Explain why a package is installed (direct or transitive dependency path).
+.TP
+.B doctor
+Check toolchain, registry, manifest, lockfile, and package integrity health.
+.TP
+.B pack \fR[\fB--registry-entry\fR]
+Validate \fIsub.json\fR, list distributable files, and compute release integrity.
 .TP
 .B search \fR[\fIquery\fR]
 Search packages in the configured registry.
