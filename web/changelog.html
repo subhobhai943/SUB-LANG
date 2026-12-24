@@ -81,7 +81,30 @@
     </nav>
 
     <h1>Changelog</h1>
-    <p>Release notes for SUB. This page mirrors <code>docs/RELEASE_NOTES.md</code> in the repository — that file is the authoritative source. Each release includes all three tools: <code>subi</code> (interpreter), <code>subc</code> (native compiler), and <code>sub</code> (transpiler).</p>
+    <p>Release notes for SUB. This page mirrors <code>docs/RELEASE_NOTES.md</code> in the repository — that file is the authoritative source. Each release includes <code>subi</code> (interpreter), <code>subc</code> (native compiler), <code>sub</code> (transpiler), and starting with <code>v1.0.12-beta</code>, <code>subpkg</code> (package manager).</p>
+
+    <!-- v1.0.12-beta -->
+    <div class="changelog-entry">
+      <span class="changelog-version">v1.0.12-beta</span>
+
+      <p>Pre-release beta of SUB v1.0.12 bundling <strong><code>subpkg</code></strong>, the official SUB package manager, alongside <code>sub</code>, <code>subc</code>, and <code>subi</code> across every installer and platform package.</p>
+
+      <h3>Bundled <code>subpkg</code> package manager</h3>
+      <ul>
+        <li><code>subpkg</code> (<code>0.1.0</code>) now ships automatically with <code>sub-lang</code> in <code>make install</code>, <code>.deb</code>, <code>.rpm</code>, macOS <code>.pkg</code>, FreeBSD <code>.pkg</code>, Windows <code>.msi</code>, portable <code>.tar.gz</code> archives, <code>install.sh</code>, and <code>install.ps1</code>.</li>
+        <li>Full project &amp; dependency lifecycle: <code>init</code>, <code>new</code>, <code>add</code>, <code>remove</code>, <code>install</code> (<code>--frozen-lockfile</code>, <code>--prod</code>), <code>update</code> (atomic staging), <code>verify</code>, <code>outdated</code>, <code>tree</code>, <code>search</code>, <code>list</code> (<code>--json</code>), <code>info</code>, <code>run</code> (raw flag forwarding), <code>build</code>, <code>test</code>, <code>check</code>, and <code>clean</code>.</li>
+        <li>Deterministic lockfiles (<code>sub.lock</code>) with sorted directory hashing and binary-safe <code>sha256_file()</code>, transitive dependency locking, and safe Git ref validation (including branches like <code>release/1.0</code>).</li>
+      </ul>
+
+      <h3>Compiler, runtime &amp; tooling improvements</h3>
+      <ul>
+        <li><strong>Native x86-64</strong>: Dynamic <code>TYPE_GENERIC</code> indexed writes (plain and compound for objects and arrays), <code>cwd()</code>, <code>sha256_file()</code>, <code>json_valid()</code>, and <code>json_get_*</code> builtins; Windows native <code>try/catch</code> handling in <code>emit_win_die</code>.</li>
+        <li><strong>Cross-platform GPU compute</strong>: Added <code>stdlib/gpu.sb</code> with runtime probing for Vulkan, OpenCL, and CUDA plus deterministic CPU fallback; registered <code>gpu</code> in the VS Code extension.</li>
+        <li><strong>C backend &amp; lexer</strong>: Eliminated <code>-Wdiscarded-qualifiers</code> warnings on string returns in <code>subc --via-c</code> and added <code>\b</code> / <code>\f</code> escape sequence support to the lexer.</li>
+        <li><strong>Installer &amp; packaging</strong>: Added <code>--tag=&lt;TAG&gt;</code> support to <code>install.sh</code>, added the <code>subpkg(1)</code> manual page, and included <code>stdlib/gpu.sb</code> in the Windows MSI.</li>
+      </ul>
+      <p><a href="https://github.com/subhobhai943/SUB-LANG/releases/tag/v1.0.12-beta" target="_blank" rel="noopener">Download v1.0.12-beta on GitHub</a></p>
+    </div>
 
     <!-- v1.0.12 -->
     <div class="changelog-entry">

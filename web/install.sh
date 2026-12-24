@@ -64,6 +64,7 @@ EOF
 
 YES_FLAG=0
 PREFIX=""
+TARGET_TAG=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -74,6 +75,7 @@ while [ $# -gt 0 ]; do
             echo "  --help           Show this help message"
             echo "  --version        Show installer version"
             echo "  --prefix=PATH    Install to custom path (e.g., ~/.local or /usr/local)"
+            echo "  --tag=TAG        Install a specific release tag (e.g., v1.0.12-beta)"
             echo "  --yes            Skip interactive prompts (e.g., license acceptance)"
             exit 0
             ;;
@@ -86,6 +88,9 @@ while [ $# -gt 0 ]; do
             ;;
         --prefix=*)
             PREFIX="${1#*=}"
+            ;;
+        --tag=*)
+            TARGET_TAG="${1#*=}"
             ;;
         *)
             error "Unknown argument: $1"
@@ -183,18 +188,22 @@ else
     error "Neither curl nor wget was found. Please install one to continue."
 fi
 
-LATEST_TAG=$($FETCH "https://api.github.com/repos/$GITHUB_REPO/releases/latest" 2>/dev/null \
-    | grep '"tag_name"' | head -n 1 \
-    | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true)
+if [ -n "$TARGET_TAG" ]; then
+    LATEST_TAG="$TARGET_TAG"
+else
+    LATEST_TAG=$($FETCH "https://api.github.com/repos/$GITHUB_REPO/releases/latest" 2>/dev/null \
+        | grep '"tag_name"' | head -n 1 \
+        | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true)
 
-if [ -z "$LATEST_TAG" ] && command -v curl >/dev/null 2>&1; then
-    # Fallback: follow the /releases/latest redirect (no API rate limit)
-    LATEST_TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
-        "https://github.com/$GITHUB_REPO/releases/latest" 2>/dev/null \
-        | sed 's|.*/tag/||' || true)
-    case "$LATEST_TAG" in
-        */*|"") LATEST_TAG="" ;;
-    esac
+    if [ -z "$LATEST_TAG" ] && command -v curl >/dev/null 2>&1; then
+        # Fallback: follow the /releases/latest redirect (no API rate limit)
+        LATEST_TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+            "https://github.com/$GITHUB_REPO/releases/latest" 2>/dev/null \
+            | sed 's|.*/tag/||' || true)
+        case "$LATEST_TAG" in
+            */*|"") LATEST_TAG="" ;;
+        esac
+    fi
 fi
 
 [ -n "$LATEST_TAG" ] || error "Could not determine the latest release. Check https://github.com/$GITHUB_REPO/releases"
@@ -289,6 +298,27 @@ if [ -d "$INNER/stdlib" ]; then
         || warn "Failed to copy the standard library."
 fi
 
+# Bundled subpkg package manager (launcher in bin/, sources in lib/sub/subpkg/)
+if [ -d "$INNER/subpkg" ]; then
+    $SUDO mkdir -p "$PREFIX/lib/sub/subpkg/src"
+    if [ -f "$INNER/subpkg/subpkg.sb" ]; then
+        $SUDO install -m 644 "$INNER/subpkg/subpkg.sb" "$PREFIX/lib/sub/subpkg/subpkg.sb"
+    fi
+    if [ -d "$INNER/subpkg/src" ]; then
+        $SUDO cp -R "$INNER/subpkg/src/." "$PREFIX/lib/sub/subpkg/src/" \
+            || warn "Failed to copy subpkg sources."
+    fi
+    if [ -f "$INNER/subpkg/launcher" ]; then
+        $SUDO install -m 755 "$INNER/subpkg/launcher" "$PREFIX/bin/subpkg"
+    elif [ -f "$INNER/subpkg" ]; then
+        $SUDO install -m 755 "$INNER/subpkg" "$PREFIX/bin/subpkg"
+    elif [ -f "$PREFIX/lib/sub/subpkg/subpkg.sb" ]; then
+        printf '#!/bin/sh\nDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nexec "$DIR/subi" "$DIR/../lib/sub/subpkg/subpkg.sb" "$@"\n' \
+            | $SUDO tee "$PREFIX/bin/subpkg" >/dev/null
+        $SUDO chmod 755 "$PREFIX/bin/subpkg"
+    fi
+fi
+
 # -----------------------------------------------------------------------------
 # Smoke Test
 # -----------------------------------------------------------------------------
@@ -302,6 +332,13 @@ if [ -x "$PREFIX/bin/subi" ]; then
     fi
 else
     warn "Could not locate 'subi' binary in $PREFIX/bin for smoke test."
+fi
+if [ -x "$PREFIX/bin/subpkg" ]; then
+    if "$PREFIX/bin/subpkg" --version >/dev/null 2>&1; then
+        info "subpkg smoke test passed ($("$PREFIX/bin/subpkg" --version))."
+    else
+        warn "subpkg smoke test failed."
+    fi
 fi
 
 # -----------------------------------------------------------------------------

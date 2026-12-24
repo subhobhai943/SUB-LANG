@@ -167,11 +167,11 @@ println(cos(0.0))  # 1.0</code></pre>
     <h3>File I/O Builtins <span class="status status-planned">Planned</span></h3>
     <p>Native builtins for reading and writing files: <code>file_read</code>, <code>file_write</code>, <code>file_append</code>, <code>file_exists</code>, <code>file_delete</code>, <code>dir_list</code>. Currently possible through transpiled targets but not available in the interpreter or native compiler.</p>
 
-    <h3>Package Manager <span class="status status-planned">Planned</span></h3>
-    <p>A built-in package manager (<code>subpkg</code>) for discovering, installing, and managing third-party SUB libraries. Inspired by <code>cargo</code>, <code>npm</code>, and <code>pip</code>.</p>
-    <pre><code class="lang-sb"># Planned CLI
-$ subpkg init
-$ subpkg add json-parser
+    <h3>Package Manager <span class="status status-done">Done (v1.0.12-beta)</span></h3>
+    <p>The official package manager (<code>subpkg</code>) now ships bundled with <code>sub-lang</code> starting in <code>v1.0.12-beta</code>, featuring deterministic SHA-256 lockfiles, SemVer resolution, <code>verify</code>, <code>outdated</code>, <code>tree</code>, <code>search</code>, and <code>--frozen-lockfile</code>.</p>
+    <pre><code class="lang-sh">$ subpkg new my-app
+$ subpkg add json-parser@^1.0.0
+$ subpkg verify
 $ subpkg build</code></pre>
 
     <h3>Improved Error Messages <span class="status status-progress">In Progress</span></h3>

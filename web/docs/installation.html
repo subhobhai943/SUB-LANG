@@ -89,6 +89,10 @@
     <div class="callout callout-tip">
       <p><strong>Tip:</strong> The installer places binaries in <code>/usr/local/bin</code> by default. Pass <code>--prefix=$HOME/.local</code> (via <code>| sh -s -- --prefix=$HOME/.local</code>) to install to a custom location.</p>
     </div>
+    <div class="callout callout-info">
+      <p><strong>Pre-release (<code>v1.0.12-beta</code> with bundled <code>subpkg</code>):</strong> Install the beta directly with:</p>
+      <pre><code>curl -fsSL https://lang.subhobhai943.xyz/install.sh | sh -s -- --tag=v1.0.12-beta</code></pre>
+    </div>
 
     <h2>Windows</h2>
 
@@ -188,7 +192,7 @@ make install PREFIX=$HOME/.local</code></pre>
     <table>
       <tr><th>Command</th><th>Description</th></tr>
       <tr><td><code>make</code></td><td>Build <code>subi</code>, <code>subc</code>, and <code>sub</code></td></tr>
-      <tr><td><code>make install</code></td><td>Install binaries, stdlib, and man pages</td></tr>
+      <tr><td><code>make install</code></td><td>Install binaries, <code>subpkg</code>, stdlib, and man pages</td></tr>
       <tr><td><code>make test</code></td><td>Run the conformance test suite</td></tr>
       <tr><td><code>make clean</code></td><td>Remove build artifacts</td></tr>
     </table>
@@ -220,11 +224,9 @@ shasum -a 256 -c checksums-sha256.txt</code></pre>
 
     <h3>Universal installer / source build</h3>
     <pre><code># If installed with PREFIX=/usr/local (default):
-sudo rm /usr/local/bin/subi
-sudo rm /usr/local/bin/subc
-sudo rm /usr/local/bin/sub
-sudo rm -rf /usr/local/lib/sub-lang
-sudo rm -rf /usr/local/share/man/man1/sub*.1</code></pre>
+sudo rm -f /usr/local/bin/subi /usr/local/bin/subc /usr/local/bin/sub /usr/local/bin/subpkg
+sudo rm -rf /usr/local/lib/sub
+sudo rm -f /usr/local/share/man/man1/sub*.1</code></pre>
 
     <h3>Debian / Ubuntu</h3>
     <pre><code>sudo apt remove sub-lang</code></pre>

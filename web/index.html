@@ -93,7 +93,7 @@
         <div class="quick-install" aria-label="Quick installation command">
           <div class="quick-install-bar">
             <div class="segmented-dark" role="group" aria-label="Select install platform">
-              <button type="button" class="seg-btn active" data-install-os="unix" data-cmd="curl -fsSL https://lang.subhobhai943.xyz/install.sh | bash" data-note="Installs sub, subc, subi, stdlib &amp; man pages on Linux, macOS, and FreeBSD." aria-pressed="true">Linux / macOS / BSD</button>
+              <button type="button" class="seg-btn active" data-install-os="unix" data-cmd="curl -fsSL https://lang.subhobhai943.xyz/install.sh | bash" data-note="Installs sub, subc, subi, subpkg, stdlib &amp; man pages on Linux, macOS, and FreeBSD." aria-pressed="true">Linux / macOS / BSD</button>
               <button type="button" class="seg-btn" data-install-os="windows" data-cmd="irm https://lang.subhobhai943.xyz/install.ps1 | iex" data-note="PowerShell installer for Windows — or download the x86-64 .msi below." aria-pressed="false">Windows</button>
             </div>
             <button type="button" class="copy-btn" id="installCopyBtn" data-copy="curl -fsSL https://lang.subhobhai943.xyz/install.sh | bash" aria-label="Copy install command">Copy</button>
@@ -102,7 +102,7 @@
             <code id="installCmd">curl -fsSL https://lang.subhobhai943.xyz/install.sh | bash</code>
           </div>
           <div class="quick-install-foot">
-            <span id="installNote">Installs sub, subc, subi, stdlib &amp; man pages on Linux, macOS, and FreeBSD.</span>
+            <span id="installNote">Installs sub, subc, subi, subpkg, stdlib &amp; man pages on Linux, macOS, and FreeBSD.</span>
             <a href="docs/installation.html">All install options</a>
           </div>
         </div>
@@ -314,8 +314,8 @@
         <div>
           <h2 id="download-heading">Install SUB</h2>
           <p class="section-lead">
-            Every package installs <code>sub</code>, <code>subc</code>, <code>subi</code>, the standard library,
-            and manual pages. <span id="dlDetect">Choose your operating system below.</span>
+            Every package installs <code>sub</code>, <code>subc</code>, <code>subi</code>, <code>subpkg</code>,
+            the standard library, and manual pages. <span id="dlDetect">Choose your operating system below.</span>
           </p>
         </div>
         <span class="dl-version-meta">Latest stable: <strong id="dlVersion">v1.0.12</strong></span>
@@ -453,9 +453,10 @@ $ python3 tests/run_tests.py</code></pre>
 
       <div class="dl-footer-row">
         <div class="dl-footer-links">
-          <a href="https://github.com/subhobhai943/sub-lang/releases/latest" target="_blank" rel="noopener">All release assets &amp; notes</a>
-          <a href="https://github.com/subhobhai943/sub-lang/releases/latest/download/checksums-sha256.txt" target="_blank" rel="noopener">SHA-256 checksums</a>
-          <a href="https://github.com/subhobhai943/sub-lang/releases/latest/download/sub-language-support.vsix" target="_blank" rel="noopener">VS Code Extension (.vsix)</a>
+          <a href="https://github.com/subhobhai943/SUB-LANG/releases/tag/v1.0.12-beta" target="_blank" rel="noopener">Try v1.0.12-beta (with subpkg)</a>
+          <a href="https://github.com/subhobhai943/SUB-LANG/releases/latest" target="_blank" rel="noopener">All release assets &amp; notes</a>
+          <a href="https://github.com/subhobhai943/SUB-LANG/releases/latest/download/checksums-sha256.txt" target="_blank" rel="noopener">SHA-256 checksums</a>
+          <a href="https://github.com/subhobhai943/SUB-LANG/releases/latest/download/sub-language-support.vsix" target="_blank" rel="noopener">VS Code Extension (.vsix)</a>
         </div>
         <span>Verify downloads with <code>sha256sum -c checksums-sha256.txt</code></span>
       </div>
@@ -498,15 +499,15 @@ $ python3 tests/run_tests.py</code></pre>
         <div class="hub-col">
           <h3>Latest Release</h3>
           <div class="release-summary">
-            <span class="release-meta">v1.0.12 · Toolchain Release</span>
+            <span class="release-meta">v1.0.12-beta · Pre-release</span>
             <p>
-              Introduces zero-GCC native compilation across six CPU architectures, the NIR dead-code
-              optimizer, a computed-goto bytecode VM for <code>subi</code>, and broadened Windows and FreeBSD support.
+              Bundles <code>subpkg</code> (the official SUB package manager) across every platform installer
+              and package, alongside cross-platform GPU compute and native compiler improvements.
             </p>
             <ul class="release-highlights">
-              <li>Direct static ELF emission for x86-64, ARM64, ARM32, RISC-V 64/32, and x86</li>
-              <li>Windows PE32+ native codegen &amp; FreeBSD pkg(8) CI verification</li>
-              <li>Bundled LSP 3.17 server (<code>sub-lsp</code>) and VS Code extension</li>
+              <li>Bundled <code>subpkg</code> with deterministic SHA-256 lockfiles, <code>verify</code>, <code>outdated</code>, <code>tree</code>, and <code>--frozen-lockfile</code></li>
+              <li>Native x86-64 dynamic indexed writes, <code>stdlib/gpu.sb</code>, and zero-warning C backend returns</li>
+              <li>Install via <code>install.sh | sh -s -- --tag=v1.0.12-beta</code> or download platform packages</li>
             </ul>
             <a class="domain-link" href="changelog.html">Read full changelog</a>
           </div>
