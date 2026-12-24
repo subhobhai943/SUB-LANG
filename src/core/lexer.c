@@ -436,6 +436,8 @@ static char* process_escapes(const char *raw, int len, Lexer *L) {
                 case '\'': buf[o++] = '\''; break;
                 case '"':  buf[o++] = '"';  break;
                 case '$':  buf[o++] = '$';  break;
+                case 'b':  buf[o++] = '\b'; break;
+                case 'f':  buf[o++] = '\f'; break;
                 case '0':  buf[o++] = '\0'; break;
                 case 'x': {
                     /* \xHH — two hex digits */

@@ -138,6 +138,18 @@ println(len(arr))
 let obj = {"a": 1, "b": 2}
 println(obj.has_key("a"), delete_key(obj, "a"), obj.has_key("a"), len(keys(obj)))
 obj.clear()
+
+# Dynamic TYPE_GENERIC indexed assignment (object and array, plain and compound)
+let d_obj_wrap = {"inner": {"x": 10}}
+let d_obj = d_obj_wrap["inner"]
+d_obj["y"] = "hello"
+d_obj["x"] += 5
+println(d_obj_wrap["inner"]["x"], d_obj_wrap["inner"]["y"])
+let d_arr_wrap = {"items": [1, 2, 3]}
+let d_arr = d_arr_wrap["items"]
+d_arr[1] = 20
+d_arr[2] += 7
+println(d_arr_wrap["items"][0], d_arr_wrap["items"][1], d_arr_wrap["items"][2])
 println(len(obj))
 println(bool(0), bool(1), bool(""), bool("x"), bool([]), bool([1]), bool({}), bool({"a":1}), bool(null))
 try {
@@ -243,6 +255,8 @@ println(len(sl_dyn), sl_dyn[0], sl_dyn[1], contains(jp_sl["deps"], "b"), contain
             "2 3,4,5 4\n"
             "0\n"
             "true true false 1\n"
+            "15 hello\n"
+            "1 20 10\n"
             "0\n"
             "false true false true false true false true false\n"
             "cf: err1\n"

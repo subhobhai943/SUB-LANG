@@ -4163,6 +4163,100 @@ static void gen_stmt(ASTNode *n) {
                 e_pop(T, RAX);
                 break;
             }
+            if (ty(acc->left) == TYPE_GENERIC) {
+                /* Runtime dispatch on DynBox* base: object vs array. */
+                gen_expr_with_vk(acc->left, TYPE_GENERIC);
+                e_push(T, RAX); e_push(T, RDX); /* [RSP+8]=base_val, [RSP+0]=base_kind */
+                gen_expr_with_vk(acc->right, ty(acc->right));
+                e_push(T, RAX); e_push(T, RDX); /* [RSP+8]=idx_val, [RSP+0]=idx_kind */
+                if (is_plain) {
+                    gen_expr_with_vk(n->right, ty(n->right));
+                    e_push(T, RAX); e_push(T, RDX); /* +8=val, +0=val_kind */
+                } else {
+                    e_mov_r_mem(T, RCX, RSP, 16);
+                    e_cmp_r_imm(T, RCX, VK_OBJECT);
+                    size_t r_obj = e_jcc(T, CC_E);
+                    /* Array read */
+                    e_mov_r_mem(T, RAX, RSP, 8);
+                    e_mov_r_mem(T, RSI, RSP, 0);
+                    e_cmp_r_imm(T, RSI, VK_FLOAT); size_t raf = e_jcc(T, CC_NE);
+                    e_movq_x_r(T, XMM0, RAX); e_cvttsd2si(T, RAX, XMM0); here(raf);
+                    e_mov_r_mem(T, RDI, RSP, 24);
+                    e_mov_r_r(T, RSI, RAX);
+                    e_push(T, RDI); e_push(T, RSI);
+                    nc_call_rt(C, RT_ARR_GET_KIND);
+                    e_pop(T, RSI); e_pop(T, RDI);
+                    e_push(T, RAX);
+                    nc_call_rt(C, RT_ARR_GET);
+                    e_pop(T, RSI);
+                    e_mov_r_r(T, RDI, RAX);
+                    nc_call_rt(C, RT_DYN_BOX);
+                    size_t r_done = e_jmp(T);
+                    /* Object read */
+                    here(r_obj);
+                    e_mov_r_mem(T, RDI, RSP, 8);
+                    e_mov_r_mem(T, RSI, RSP, 0);
+                    nc_call_rt(C, RT_VAL_STR);
+                    e_mov_r_r(T, RSI, RAX);
+                    e_mov_r_mem(T, RDI, RSP, 24);
+                    e_push(T, RDI); e_push(T, RSI);
+                    nc_call_rt(C, RT_OBJ_GET_KIND);
+                    e_pop(T, RSI); e_pop(T, RDI);
+                    e_push(T, RAX);
+                    nc_call_rt(C, RT_OBJ_GET);
+                    e_pop(T, RSI);
+                    e_mov_r_r(T, RDI, RAX);
+                    nc_call_rt(C, RT_DYN_BOX);
+                    here(r_done);
+                    e_push(T, RAX);
+                    DataType out_t = TYPE_INT;
+                    gen_compound_rhs(op, acc, TYPE_GENERIC, n->right, &out_t);
+                    if (out_t == TYPE_GENERIC) {
+                        e_test_r_r(T, RAX, RAX);
+                        size_t is_n = e_jcc(T, CC_E);
+                        e_mov_r_mem(T, RCX, RAX, DYN_KIND);
+                        e_mov_r_mem(T, RDX, RAX, DYN_VAL);
+                        size_t ok = e_jmp(T);
+                        here(is_n);
+                        e_xor_r_r(T, RDX, RDX);
+                        e_mov_r_imm64(T, RCX, VK_NULL);
+                        here(ok);
+                        e_push(T, RDX); e_push(T, RCX);
+                    } else {
+                        e_push(T, RAX);
+                        e_mov_r_imm64(T, RCX, (uint64_t)vk_from_type(out_t));
+                        e_push(T, RCX);
+                    }
+                }
+                e_mov_r_mem(T, RCX, RSP, 32);
+                e_cmp_r_imm(T, RCX, VK_OBJECT);
+                size_t w_obj = e_jcc(T, CC_E);
+                /* Array write */
+                e_mov_r_mem(T, RAX, RSP, 24);
+                e_mov_r_mem(T, RSI, RSP, 16);
+                e_cmp_r_imm(T, RSI, VK_FLOAT); size_t waf = e_jcc(T, CC_NE);
+                e_movq_x_r(T, XMM0, RAX); e_cvttsd2si(T, RAX, XMM0); here(waf);
+                e_mov_r_r(T, RSI, RAX);
+                e_mov_r_mem(T, RDI, RSP, 40);
+                e_mov_r_mem(T, RDX, RSP, 8);
+                e_mov_r_mem(T, RCX, RSP, 0);
+                nc_call_rt(C, RT_ARR_SET);
+                size_t w_done = e_jmp(T);
+                /* Object write */
+                here(w_obj);
+                e_mov_r_mem(T, RDI, RSP, 24);
+                e_mov_r_mem(T, RSI, RSP, 16);
+                nc_call_rt(C, RT_VAL_STR);
+                e_mov_r_r(T, RSI, RAX);
+                e_mov_r_mem(T, RDI, RSP, 40);
+                e_mov_r_mem(T, RDX, RSP, 8);
+                e_mov_r_mem(T, RCX, RSP, 0);
+                nc_call_rt(C, RT_OBJ_SET);
+                here(w_done);
+                e_mov_r_mem(T, RAX, RSP, 8);
+                e_add_r_imm(T, RSP, 48);
+                break;
+            }
             if (concrete(ty(acc->left)) != TYPE_ARRAY) {
                 nc_fail(C, "indexed assignment needs an array (line %d)", n->line);
                 break;

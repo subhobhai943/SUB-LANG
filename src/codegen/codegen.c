@@ -780,7 +780,11 @@ static void emit_c_converted_expr(StringBuilder *sb, ASTNode *expr, const char *
             emit_arr_base_and_idx(sb, expr);
             sb_append(sb, ")");
         } else if (infer_expr_type(expr) == TYPE_STRING) {
+            int drop_const = (strcmp(want_ctype, "char*") == 0 ||
+                              strcmp(want_ctype, "char *") == 0);
+            if (drop_const) sb_append(sb, "(char*)(");
             generate_expression(sb, expr);
+            if (drop_const) sb_append(sb, ")");
         } else {
             sb_append(sb, "(char*)(intptr_t)(");
             generate_expression(sb, expr);
