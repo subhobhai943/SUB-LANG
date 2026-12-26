@@ -1407,3 +1407,38 @@ p code, li code, h3 code, td code {
   .compiler-art-rings, .compiler-art-core { animation: none; }
   .toolchain-grid article { transition: none; }
 }
+
+/* The homepage reacts to scrolling and pointer movement without blocking input. */
+.landing-hero { position: relative; overflow: hidden; }
+.landing-hero::before {
+  content: "";
+  position: absolute;
+  width: min(52vw, 740px);
+  aspect-ratio: 1;
+  right: -14vw;
+  top: -30vw;
+  border: 1px solid #b4f6cf1c;
+  border-radius: 50%;
+  box-shadow: 0 0 0 44px #b4f6cf0a, 0 0 0 88px #b4f6cf08, 0 0 0 132px #b4f6cf06;
+  animation: hero-orbit 32s linear infinite;
+  pointer-events: none;
+}
+.landing-grid, .landing-hero > .container:last-child { position: relative; }
+.compiler-art { transform: perspective(900px) rotateY(var(--pointer-x, 0px)) rotateX(calc(var(--pointer-y, 0px) * -1)); transition: transform .25s ease-out; }
+.compiler-art-rings { animation: orbit 18s linear infinite; }
+.compiler-art-rings i:nth-child(odd) { animation: ring-pulse 3.2s ease-in-out infinite alternate; }
+.compiler-art-rings i:nth-child(even) { animation: ring-pulse 3.2s ease-in-out -1.6s infinite alternate; }
+.compiler-art-core { animation: breathe 2.8s ease-in-out infinite; }
+.reveal { opacity: 0; transform: translateY(28px); transition: opacity .7s ease, transform .7s cubic-bezier(.2,.72,.24,1); }
+.reveal.in-view { opacity: 1; transform: translateY(0); }
+.toolchain-grid article:nth-child(2) { transition-delay: .08s; }
+.toolchain-grid article:nth-child(3) { transition-delay: .16s; }
+.showcase-tab, .os-tab, .filter-btn, .target-item { transition: color .2s ease, background .2s ease, border-color .2s ease, transform .2s ease; }
+.showcase-tab:active, .os-tab:active, .filter-btn:active, .target-item:active { transform: scale(.97); }
+@keyframes hero-orbit { to { transform: rotate(360deg); } }
+@keyframes ring-pulse { from { opacity: .35; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .landing-hero::before, .compiler-art-rings i, .compiler-art-core { animation: none; }
+  .compiler-art { transform: none; transition: none; }
+  .reveal { opacity: 1; transform: none; transition: none; }
+}
