@@ -290,6 +290,9 @@ jobs:
             printf '%-8s %s\n' "$t" "$(command -v $t || echo MISSING)"
           done
 
+      - name: Frontend validation
+        run: python3 tests/test_frontend_validation.py
+
       # One step per target. A single combined step reports only "exit
       # code 1", which does not say which language disagreed.
       - name: Conformance - native (machine code)

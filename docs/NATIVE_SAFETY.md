@@ -1,0 +1,89 @@
+# GC-free native execution: design direction
+
+SUB's native language direction is deterministic memory management without a
+tracing/cycle garbage collector, competitive native execution speed, and
+compile-time memory safety across supported CPU/OS targets. These are goals,
+not guarantees of the current implementation.
+
+## Current implementation
+
+| Execution path | Current allocation model | Remaining limitation |
+| --- | --- | --- |
+| Direct x86-64 Linux/Android | Fixed bump arena (2 GiB heap) | No per-value or scope reclamation |
+| Direct NIR Linux/Android targets | Fixed bump arena (64 MiB BSS including metadata) | No per-value or scope reclamation |
+| Direct x86-64 Windows | VirtualAlloc-backed bump chunks | No per-value or scope reclamation; separate allocator needs equivalent boundary tests |
+| Interpreter/VM | Reference counting plus cycle collection | Must migrate to the new ownership model before removing the collector |
+| C/transpiled execution | Backend-specific runtimes | Must be reviewed separately; direct-native guarantees do not imply parity |
+
+The native compiler emits executable machine code directly. That does not by
+itself establish assembly-level performance or memory safety. Bump allocation
+avoids collector pauses but can exhaust memory in long-running programs even
+when their live data set is small. Simply disabling collection in the current
+interpreter would retain unreachable cyclic graphs.
+
+Direct targets currently include Linux on x86-64, AArch64, ARM32, RISC-V 64/32,
+and x86-32; Windows x86-64; and Android on x86-64, AArch64, ARM32, and x86-32.
+macOS/BSD host compilation currently uses the C fallback. Every additional
+CPU/OS pair needs its ABI, executable format, syscall/platform runtime and
+execution tests; “all architectures and OSes” is a portability direction,
+not a present support claim.
+
+## Implemented safety step
+
+- x86-64 Linux/Android allocations reject oversized requests before alignment,
+  check the reserved arena end before advancing the heap pointer, and terminate
+  with status 70 on exhaustion. The array in-place growth path checks the same
+  boundary before publishing a larger capacity.
+- Out-of-memory reporting on this path does not allocate or construct an
+  exception: an active catch handler cannot cause recursive allocation failure.
+- Shared NIR allocation rejects requests that would wrap during alignment and
+  permits an allocation that exactly consumes the remaining arena.
+- `python3 tests/test_native_allocator.py` generates programs using the real
+  runtime emitters and checks boundaries on six Linux CPU targets. Five run
+  under the existing ISA emulators. This is allocator validation, not a proof
+  of whole-program memory safety or physical-device coverage.
+
+These guards do not yet check every size multiplication at its call site or
+prove references valid. Windows allocation behavior is unchanged in this step.
+
+## Ownership implementation sequence
+
+1. **Specify semantics before changing existing aliasing.** Define owned values,
+   moves, explicit clones, shared immutable borrows and exclusive mutable borrows.
+   Document which existing array/object assignments change behavior. Strong
+   ownership cycles must be rejected or expressed with explicit non-owning
+   handles whose validity is checked; they must not require cycle collection.
+2. **Add a control-flow representation shared by backends.** Track initialized,
+   moved and borrowed places, including projections into fields and indices.
+   Merge states at branches and iterate to a fixed point through loops. Reject
+   use-after-move, escaping local borrows, conflicting aliases and incomplete
+   initialization before generating code.
+3. **Lower deterministic destruction.** Emit drops on normal scope exits,
+   returns, breaks, continues and exception paths. Track partially initialized
+   values; transfer ownership on return; never reset an arena while a surviving
+   value refers into it. Make FFI resources and foreign ownership explicit.
+4. **Replace runtime collection after equivalent semantics exist.** Use stack
+   allocation where possible and owned heap allocation where necessary. Keep
+   arenas explicit and lifetime-bound. Do not hide reference counting, a leak,
+   or an unbounded process-lifetime arena behind a “zero-cost ownership” claim.
+5. **Enforce the same rules on every backend.** Ownership and lifetime validation
+   must precede target lowering. Unsupported operations must fail compilation.
+   FFI/raw memory belong behind a clearly specified unsafe boundary; safe code
+   must not acquire unchecked pointers through ordinary builtins.
+6. **Validate concurrent code before enabling it.** Ownership alone does not
+   establish data-race freedom. Specify which values may cross thread boundaries
+   and require synchronization for shared mutable access.
+
+## Performance and release gates
+
+Measure compiler throughput and generated-program performance separately.
+Compare representative workloads with optimized C/Rust and targeted assembly
+on the same hardware, settings and inputs; record execution time, peak RSS,
+allocation count, code size and compile time. Remove bounds checks only when a
+compiler analysis proves them redundant. Prefer static layout, inlining,
+monomorphization and escape analysis where measurements support them.
+
+A safe-native release needs negative ownership tests, deterministic drop tests,
+allocator overflow/OOM tests, bounds tests, FFI lifetime tests and backend
+conformance. Run both emulator checks and real OS/hardware checks. Only then
+publish specific safety and performance claims for the tested target matrix.

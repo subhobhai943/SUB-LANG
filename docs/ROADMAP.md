@@ -6,6 +6,16 @@ those aspirational ideas so [`LANGUAGE_SPEC.md`](LANGUAGE_SPEC.md) only
 describes what actually works today. Nothing below should be assumed to
 compile.
 
+## Native memory and safety direction
+
+The native design target is GC-free deterministic ownership and reclamation,
+compile-time memory safety, and measured native performance across supported
+CPU/OS targets. Current bump-allocated native programs do not yet have an
+ownership/borrow checker or scope-based reclamation. See
+[NATIVE_SAFETY.md](NATIVE_SAFETY.md) for the current platform matrix, implemented
+allocator checks, and the migration sequence. The interpreter's existing cycle
+collector must be replaced by the ownership model before it can be removed.
+
 ## Type annotations & generics
 
 ```coffee

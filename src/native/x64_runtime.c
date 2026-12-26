@@ -230,16 +230,35 @@ static void here(NCtx *c, size_t site) { e_patch_rel32(T, site, c->text.len); }
    ---------------------------------------------------------------- */
 
 static void emit_alloc(NCtx *c) {
-    /* Nothing is ever freed. SUB programs are short-lived and the heap is
-       64 MB of lazily-faulted zero pages, so a bump pointer buys simplicity
-       at a cost that has not yet mattered. */
+    /* GC-free arena allocation. Validate before rounding or publishing the
+       new pointer; an oversized request must never wrap into a small one. */
+    e_mov_r_imm64(T, R10, X64_BSS_SIZE - 0x10000);
+    e_cmp_r_r(T, RDI, R10);
+    size_t too_large = e_jcc(T, CC_A);
     nc_load_bss(c, R11, 0);
     e_mov_r_mem(T, RAX, R11, 0);
     e_add_r_imm(T, RDI, 15);
     e_and_r_imm(T, RDI, -16);
     e_add_r_r(T, RDI, RAX);
+    nc_load_bss(c, R10, X64_BSS_SIZE);
+    e_cmp_r_r(T, RDI, R10);
+    size_t exhausted = e_jcc(T, CC_A);
     e_mov_mem_r(T, R11, 0, RDI);
     e_ret(T);
+
+    here(c, too_large);
+    here(c, exhausted);
+    /* RT_DIE can allocate an exception string inside try/catch. OOM must
+       terminate without another allocation or recursive exception handling. */
+    nc_load_cstr(c, RSI, "RuntimeError: out of memory\n");
+    e_mov_r_imm64(T, RDX, sizeof("RuntimeError: out of memory\n") - 1);
+    e_mov_r_imm64(T, RDI, 2);
+    e_mov_r_imm64(T, RAX, 1);
+    e_syscall(T);
+    e_mov_r_imm64(T, RDI, 70);
+    e_mov_r_imm64(T, RAX, 60);
+    e_syscall(T);
+    e_ret(T); /* unreachable */
 }
 
 /* ----------------------------------------------------------------
@@ -1823,6 +1842,9 @@ static void emit_arr_push(NCtx *c) {
         e_and_r_imm(T, RCX, -16);
         e_mov_r_mem(T, RAX, R12, ARR_DATA);
         e_add_r_r(T, RAX, RCX);
+        nc_load_bss(c, R10, X64_BSS_SIZE);
+        e_cmp_r_r(T, RAX, R10);
+        size_t need_copy3 = e_jcc(T, CC_A);
         e_mov_mem_r(T, R11, 0, RAX);
         e_mov_mem_r(T, R12, ARR_CAP, R14);
         size_t extended_ok = e_jmp(T);
@@ -1830,6 +1852,7 @@ static void emit_arr_push(NCtx *c) {
         here(c, need_copy0);
         here(c, need_copy1);
         here(c, need_copy2);
+        here(c, need_copy3);
 
         e_mov_r_r(T, RDI, R14);
         e_shl_r_imm8(T, RDI, 3);

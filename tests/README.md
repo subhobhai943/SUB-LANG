@@ -53,3 +53,18 @@ the interpreter prints becomes the expected output.
 
 Install `swiftc` / `kotlinc` and re-run to cover the last two; the harness
 picks up whatever is on `PATH`.
+
+### Frontend validation
+
+Run `python3 tests/test_frontend_validation.py` for known-answer checks of
+control-flow placement, function-boundary isolation, range arity, and multiline
+parameter/argument lists. This suite also runs under `make test` and CI.
+The multiline conformance fixture checks the same syntax across backends.
+
+### Native allocator safety
+
+`python3 tests/test_native_allocator.py` builds an internal runtime-emitter probe
+and runs 62 boundary checks across six Linux CPU targets without touching large
+heap allocations. It currently requires an x86-64 Linux host and a C compiler
+for the probe generator. The emitted programs execute directly or under the
+existing ISA emulators. It runs through `make test` and native cross-target CI.

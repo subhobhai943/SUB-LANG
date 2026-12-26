@@ -235,6 +235,12 @@ static void skip_separators(ParserState *state) {
     }
 }
 
+/* Newlines are whitespace inside argument/parameter lists; semicolons
+   remain statement separators and must not be accepted in these lists. */
+static void skip_newlines(ParserState *state) {
+    while (match(state, TOKEN_NEWLINE)) advance(state);
+}
+
 static bool peek_after_separators_is(ParserState *state, TokenType a, TokenType b) {
     if (!state || !state->tokens) return false;
     int i = state->current;
@@ -448,6 +454,7 @@ static ASTNode* parse_call(ParserState *state) {
                 call->left = expr;
             }
 
+            skip_newlines(state);
             if (!match(state, TOKEN_RPAREN)) {
                 while (true) {
                     ASTNode *arg = parse_expression(state);
@@ -458,8 +465,11 @@ static ASTNode* parse_call(ParserState *state) {
                             return NULL;
                         }
                     }
+                    skip_newlines(state);
                     if (match(state, TOKEN_COMMA)) {
                         advance(state);
+                        skip_newlines(state);
+                        if (match(state, TOKEN_RPAREN)) break;
                         continue;
                     }
                     break;
@@ -1042,6 +1052,7 @@ static ASTNode* parse_function(ParserState *state) {
     if (!func) return NULL;
 
     expect(state, TOKEN_LPAREN, "Expected '(' after function name");
+    skip_newlines(state);
 
     if (!match(state, TOKEN_RPAREN)) {
         while (true) {
@@ -1080,8 +1091,11 @@ static ASTNode* parse_function(ParserState *state) {
                 return NULL;
             }
 
+            skip_newlines(state);
             if (match(state, TOKEN_COMMA)) {
                 advance(state);
+                skip_newlines(state);
+                if (match(state, TOKEN_RPAREN)) break;
                 continue;
             }
             break;
@@ -1182,17 +1196,31 @@ static ASTNode* parse_for(ParserState *state) {
 
     ASTNode *iter_expr = parse_expression(state);
     if (iter_expr && iter_expr->type == AST_CALL_EXPR && iter_expr->value && strcmp(iter_expr->value, "range") == 0) {
-        ASTNode *range = create_node(AST_RANGE_EXPR, start, "range");
-        if (range) {
-            if (iter_expr->child_count > 0) range->left = iter_expr->children[0];
-            if (iter_expr->child_count > 1) range->right = iter_expr->children[1];
-            add_child(for_node, range);
+        if (iter_expr->child_count < 1 || iter_expr->child_count > 2) {
+            parser_error(state, "range() in a for loop expects 1 or 2 arguments");
+            parser_free_ast(iter_expr);
+            parser_free_ast(for_node);
+            return NULL;
         }
-        if (iter_expr->children) {
-            iter_expr->children = NULL;
-            iter_expr->child_count = 0;
+        ASTNode *range = create_node(AST_RANGE_EXPR, start, "range");
+        if (!range) {
+            parser_free_ast(iter_expr);
+            parser_free_ast(for_node);
+            return NULL;
+        }
+        /* Transfer the arguments, but let the call free its child array. */
+        range->left = iter_expr->children[0];
+        iter_expr->children[0] = NULL;
+        if (iter_expr->child_count == 2) {
+            range->right = iter_expr->children[1];
+            iter_expr->children[1] = NULL;
         }
         parser_free_ast(iter_expr);
+        if (!add_child(for_node, range)) {
+            parser_free_ast(range);
+            parser_free_ast(for_node);
+            return NULL;
+        }
     } else if (iter_expr) {
         for_node->condition = iter_expr;
     }

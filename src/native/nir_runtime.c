@@ -138,13 +138,17 @@ static void rt_call3(NirFunc *f, NirModule *m, NirRtId id, uint8_t dst, uint8_t 
 /* NRT_ALLOC(size) -> ptr (8-byte aligned bump allocation from BSS heap) */
 static void build_alloc(NirModule *m) {
     NirFunc *f = &m->funcs[m->rt_id[NRT_ALLOC]];
-    int L_have = nir_new_label(f), L_ok = nir_new_label(f);
+    int L_have = nir_new_label(f), L_ok = nir_new_label(f), L_oom = nir_new_label(f);
     nir_bss(f, V1, NIR_BSS_HEAP_PTR);
     nir_ld64(f, V0, V1, 0);
     nir_jnz(f, V0, L_have);
     nir_bss(f, V0, NIR_BSS_HEAP_OFF);
     nir_label(f, L_have);
     nir_ld_loc(f, V2, 0);               /* size */
+    /* Reject negative/oversized requests before alignment can wrap. */
+    nir_imm(f, V3, NIR_BSS_SIZE - NIR_BSS_HEAP_OFF);
+    nir_bin(f, NIR_ULT, V5, V3, V2);
+    nir_jnz(f, V5, L_oom);
     nir_imm(f, V3, 7);
     nir_bin(f, NIR_ADD, V2, V2, V3);
     nir_imm(f, V3, ~7LL);
@@ -152,8 +156,9 @@ static void build_alloc(NirModule *m) {
     nir_bin(f, NIR_ADD, V3, V0, V2);    /* new_ptr */
     /* bounds check against NIR_BSS_SIZE */
     nir_bss(f, V4, (int)NIR_BSS_SIZE);
-    nir_bin(f, NIR_ULT, V5, V3, V4);
-    nir_jnz(f, V5, L_ok);
+    nir_bin(f, NIR_ULT, V5, V4, V3);
+    nir_jz(f, V5, L_ok); /* exactly consuming the remaining arena is valid */
+    nir_label(f, L_oom);
     nir_rodata(f, V0, nir_intern_str(m, "RuntimeError: out of memory\n"));
     rt_call1(f, m, NRT_DIE, V0, V0);
     nir_label(f, L_ok);

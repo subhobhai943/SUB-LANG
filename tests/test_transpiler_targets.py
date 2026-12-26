@@ -95,7 +95,7 @@ def test_assembly():
         return
 
     # Helper to compile and run a SUB snippet via assembly and diff against subi
-    def assert_asm_matches_subi(test_name, code, expect_rc=None):
+    def assert_asm_matches_subi(test_name, code, expect_rc=None, expect_stdout=None):
         with tempfile.TemporaryDirectory() as td:
             sb = os.path.join(td, "prog.sb")
             sfile = os.path.join(td, "prog.s")
@@ -103,6 +103,9 @@ def test_assembly():
             with open(sb, "w") as f:
                 f.write(code)
             ref = run([SUBI, sb], cwd=td)
+            if expect_stdout is not None and (ref.returncode != 0 or ref.stdout != expect_stdout):
+                fail(test_name, f"interpreter disagrees with expected output: {ref.stdout!r}; {ref.stderr}")
+                return
             tr = run([SUB, sb, "assembly", sfile], cwd=td)
             if tr.returncode != 0:
                 fail(test_name, f"transpile failed: {tr.stderr.strip()}")
@@ -185,12 +188,14 @@ println(out)
 """
     )
 
-    # Loops, negative-step range, break, continue, switch, ternary, short-circuit
+    # Loops, break, continue, switch, ternary, short-circuit.
+    # range supports one or two bounds; compute strides explicitly.
     assert_asm_matches_subi(
         "asm loops, ranges, switch, ternary, short-circuit",
         """
 let total = 0
-for i in range(0, 10, 2) {
+for j in range(0, 5) {
+    let i = j * 2
     if i == 4 { continue }
     if i == 8 { break }
     total = total + i
@@ -198,8 +203,8 @@ for i in range(0, 10, 2) {
 println(total)
 
 let down = 0
-for k in range(5, 0, -2) {
-    down = down * 10 + k
+for k in range(3) {
+    down = down * 10 + (5 - 2 * k)
 }
 println(down)
 
@@ -228,7 +233,8 @@ let safe = (0 != 0) && (10 / 0 == 1)
 println(safe)
 let safe2 = (1 == 1) || (10 / 0 == 1)
 println(safe2)
-"""
+""",
+        expect_stdout="8\n531\none-or-two\nmatched-str\n200\nfalse\ntrue\n",
     )
 
     # Division by zero exits 70

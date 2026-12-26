@@ -57,6 +57,8 @@ typedef struct {
     LocalSymbolEntry *head;
     LocalSymbolEntry *buckets[SEM_HASH_BUCKETS];
     int current_scope;
+    int loop_depth;
+    int switch_depth;
 } LocalSymbolTable;
 
 static unsigned int sem_hash(const char *s) {
@@ -1399,8 +1401,9 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
             
             expr_type = check_expression_type(node->condition, table);
             // Relaxed while condition check to allow any truthy type
-            
+            table->loop_depth++;
             check_statement_type(node->body, table, current_function);
+            table->loop_depth--;
             break;
             
         case AST_FOR_STMT:
@@ -1431,12 +1434,17 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
                 }
             }
 
+            table->loop_depth++;
             check_statement_type(node->body, table, current_function);
+            table->loop_depth--;
             exit_scope(table);
             break;
             
         case AST_RETURN_STMT:
-            // Would need to check against function return type
+            if (!current_function) {
+                compile_error_with_col("'return' is only valid inside a function", node->line, node->column);
+            }
+            // Check against function return type
             if (node->right) {
                 DataType return_type = check_expression_type(node->right, table);
                 if (current_function) {
@@ -1481,9 +1489,15 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
                     }
                 }
 
+                /* A nested function cannot jump into its enclosing loop. */
+                int saved_loop_depth = table->loop_depth;
+                int saved_switch_depth = table->switch_depth;
+                table->loop_depth = table->switch_depth = 0;
                 if (node->body) {
                     check_statement_type(node->body, table, func_entry);
                 }
+                table->loop_depth = saved_loop_depth;
+                table->switch_depth = saved_switch_depth;
                 exit_scope(table);
             }
             break;
@@ -1566,6 +1580,7 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
             if (node->condition) {
                 check_expression_type(node->condition, table);
             }
+            table->switch_depth++;
             if (node->children) {
                 for (int i = 0; i < node->child_count; i++) {
                     ASTNode *clause = node->children[i];
@@ -1579,10 +1594,19 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
                     }
                 }
             }
+            table->switch_depth--;
             break;
 
         case AST_BREAK_STMT:
+            if (!table->loop_depth && !table->switch_depth) {
+                compile_error_with_col("'break' is only valid inside a loop or switch", node->line, node->column);
+            }
+            break;
+
         case AST_CONTINUE_STMT:
+            if (!table->loop_depth) {
+                compile_error_with_col("'continue' is only valid inside a loop", node->line, node->column);
+            }
             break;
 
         case AST_CLASS_DECL:

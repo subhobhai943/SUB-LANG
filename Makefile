@@ -240,9 +240,11 @@ rust-test:
 # Run the regression and native subpkg readiness test suites
 test: all
 	@python3 tests/run_tests.py
+	@python3 tests/test_frontend_validation.py
 	@./subi tests/test_gpu.sb
 	@python3 tests/test_subpkg_ready.py
 	@python3 tests/test_native_subpkg_readiness.py
+	@python3 tests/test_native_allocator.py
 
 # Main compiler/transpiler
 compiler: $(COMPILER_TARGET)

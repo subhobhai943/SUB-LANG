@@ -68,6 +68,9 @@ jobs:
       - name: Regression suite (ASan + UBSan)
         run: python3 tests/run_tests.py
 
+      - name: Frontend validation (ASan + UBSan)
+        run: python3 tests/test_frontend_validation.py
+
       - name: Conformance core targets (ASan + UBSan)
         run: python3 tests/conformance.py native native-c c python assembly
 

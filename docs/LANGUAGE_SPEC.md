@@ -71,6 +71,26 @@ fn add(a, b) {
 Top-level functions are hoisted before semantic validation and emitted with
 forward declarations, allowing mutual recursion regardless of source order.
 
+Parameter and argument lists may span multiple lines and end with a trailing
+comma. Commas are still required between entries; semicolons are not allowed.
+
+```coffee
+fn add(
+    a: int,
+    b: int,
+): int {
+    return a + b
+}
+println(add(
+    2,
+    3,
+))
+```
+
+`return` is valid only inside a function. `break` requires an enclosing loop
+or switch; `continue` requires an enclosing loop. These targets cannot cross
+a function boundary, including when a function is declared inside a loop.
+
 ### 2.6 Conditionals & Control Flow
 
 ```coffee
@@ -144,7 +164,7 @@ do {
 | `read_bytes(p)` / `write_bytes(p, arr)` / `chmod(p, mode)` | Binary file I/O (`[0..255]` byte arrays) and mode bits |
 | `file_exists(p)` / `is_dir(p)` / `mkdir(p)` / `list_dir(p)` / `remove(p)` / `rename(a, b)` | Filesystem queries and operations |
 | `args()` / `env(name)` / `exit(code)` | CLI user arguments, environment variable lookup, process exit |
-| `range(n)` / `range(a, b)` | Integer range for `for` loops |
+| `range(n)` / `range(a, b)` | Integer range for `for` loops; exactly one or two arguments (no step argument) |
 | `sqrt` / `abs` / `floor` / `ceil` / `round` / `min` / `max` / `sha256` | Math and hashing |
 
 ## 3. Reserved Keywords
