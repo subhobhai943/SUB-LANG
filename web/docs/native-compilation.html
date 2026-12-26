@@ -25,9 +25,9 @@
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap">
-<link rel="stylesheet" href="../assets/style.css">
-<link rel="stylesheet" href="../assets/docs.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../assets/style.css?v=3">
+<link rel="stylesheet" href="../assets/docs.css?v=3">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
@@ -102,15 +102,17 @@ $ ./program</code></pre>
 
     <h2>ELF64 Output Format</h2>
     <p>The compiler writes a valid ELF64 executable that the Linux kernel can load directly. The ELF structure includes:</p>
-    <table>
-      <tr><th>Component</th><th>Description</th></tr>
-      <tr><td>ELF header</td><td>64-byte header identifying the file as an x86-64 ELF executable</td></tr>
-      <tr><td>Program headers</td><td>LOAD segments for code (text) and data (BSS)</td></tr>
-      <tr><td>Text section</td><td>Executable machine code</td></tr>
-      <tr><td>Data section</td><td>Read-only data (string literals, constants)</td></tr>
-      <tr><td>BSS section</td><td>Uninitialized data (heap, variables)</td></tr>
-      <tr><td>Entry point</td><td>Address of the <code>_start</code> routine</td></tr>
-    </table>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table">
+      <table>
+        <tr><th>Component</th><th>Description</th></tr>
+        <tr><td>ELF header</td><td>64-byte header identifying the file as an x86-64 ELF executable</td></tr>
+        <tr><td>Program headers</td><td>LOAD segments for code (text) and data (BSS)</td></tr>
+        <tr><td>Text section</td><td>Executable machine code</td></tr>
+        <tr><td>Data section</td><td>Read-only data (string literals, constants)</td></tr>
+        <tr><td>BSS section</td><td>Uninitialized data (heap, variables)</td></tr>
+        <tr><td>Entry point</td><td>Address of the <code>_start</code> routine</td></tr>
+      </table>
+    </div>
 
     <h2>Memory Layout</h2>
     <p>The compiled binary uses a fixed memory layout:</p>
@@ -121,12 +123,14 @@ $ ./program</code></pre>
 │     (64 MB bump heap)           │
 └─────────────────────────────────┘</code></pre>
 
-    <table>
-      <tr><th>Region</th><th>Base address</th><th>Description</th></tr>
-      <tr><td>Text</td><td><code>0x400000</code></td><td>Machine code. Loaded as read-only + executable.</td></tr>
-      <tr><td>BSS</td><td><code>0x500000</code></td><td>Data segment. Contains the bump-allocator heap.</td></tr>
-      <tr><td>Heap</td><td><code>0x500000</code></td><td>64 MB bump heap for dynamic allocations (strings, arrays, objects).</td></tr>
-    </table>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table">
+      <table>
+        <tr><th>Region</th><th>Base address</th><th>Description</th></tr>
+        <tr><td>Text</td><td><code>0x400000</code></td><td>Machine code. Loaded as read-only + executable.</td></tr>
+        <tr><td>BSS</td><td><code>0x500000</code></td><td>Data segment. Contains the bump-allocator heap.</td></tr>
+        <tr><td>Heap</td><td><code>0x500000</code></td><td>64 MB bump heap for dynamic allocations (strings, arrays, objects).</td></tr>
+      </table>
+    </div>
 
     <div class="callout callout-warn">
       <p><strong>Limitation:</strong> The 64 MB bump heap is a simple allocator — it does not free memory. This is fine for small programs but means long-running programs with heavy allocation may exhaust the heap. A garbage collector is planned for a future release.</p>
@@ -162,18 +166,20 @@ $ ./program</code></pre>
     </ol>
 
     <h2>Platform Support</h2>
-    <table>
-      <tr><th>Platform</th><th>Native backend (zero GCC)</th><th>C fallback</th></tr>
-      <tr><td>x86-64 Linux (<code>x86_64-linux</code>)</td><td>✓ (direct ELF64 + regalloc)</td><td>✓</td></tr>
-      <tr><td>ARM64 Linux (<code>aarch64-linux</code>)</td><td>✓ (direct ELF64 via NIR)</td><td>✓</td></tr>
-      <tr><td>ARM32 Linux (<code>arm32-linux</code>)</td><td>✓ (direct ELF32 via NIR)</td><td>✓</td></tr>
-      <tr><td>RISC-V 64 Linux (<code>riscv64-linux</code>)</td><td>✓ (direct ELF64 via NIR)</td><td>✓</td></tr>
-      <tr><td>RISC-V 32 Linux (<code>riscv32-linux</code>)</td><td>✓ (direct ELF32 via NIR)</td><td>✓</td></tr>
-      <tr><td>x86-32 Linux (<code>x86-linux</code>)</td><td>✓ (direct ELF32 via NIR)</td><td>✓</td></tr>
-      <tr><td>ARM64 / x86-64 macOS</td><td>Cross-compiles to Linux ELF via <code>--target</code></td><td>✓ (host binaries)</td></tr>
-      <tr><td>x86-64 Windows</td><td>Cross-compiles to Linux ELF via <code>--target</code></td><td>✓ (host binaries)</td></tr>
-      <tr><td>x86-64 FreeBSD</td><td>Cross-compiles to Linux ELF via <code>--target</code></td><td>✓ (host binaries)</td></tr>
-    </table>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table">
+      <table>
+        <tr><th>Platform</th><th>Native backend (zero GCC)</th><th>C fallback</th></tr>
+        <tr><td>x86-64 Linux (<code>x86_64-linux</code>)</td><td>✓ (direct ELF64 + regalloc)</td><td>✓</td></tr>
+        <tr><td>ARM64 Linux (<code>aarch64-linux</code>)</td><td>✓ (direct ELF64 via NIR)</td><td>✓</td></tr>
+        <tr><td>ARM32 Linux (<code>arm32-linux</code>)</td><td>✓ (direct ELF32 via NIR)</td><td>✓</td></tr>
+        <tr><td>RISC-V 64 Linux (<code>riscv64-linux</code>)</td><td>✓ (direct ELF64 via NIR)</td><td>✓</td></tr>
+        <tr><td>RISC-V 32 Linux (<code>riscv32-linux</code>)</td><td>✓ (direct ELF32 via NIR)</td><td>✓</td></tr>
+        <tr><td>x86-32 Linux (<code>x86-linux</code>)</td><td>✓ (direct ELF32 via NIR)</td><td>✓</td></tr>
+        <tr><td>ARM64 / x86-64 macOS</td><td>Cross-compiles to Linux ELF via <code>--target</code></td><td>✓ (host binaries)</td></tr>
+        <tr><td>x86-64 Windows</td><td>Cross-compiles to Linux ELF via <code>--target</code></td><td>✓ (host binaries)</td></tr>
+        <tr><td>x86-64 FreeBSD</td><td>Cross-compiles to Linux ELF via <code>--target</code></td><td>✓ (host binaries)</td></tr>
+      </table>
+    </div>
 
     <h2>Binary Size</h2>
     <p>Compiled SUB binaries are remarkably small because they include only the runtime routines they actually use:</p>

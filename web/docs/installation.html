@@ -25,9 +25,9 @@
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap">
-<link rel="stylesheet" href="../assets/style.css">
-<link rel="stylesheet" href="../assets/docs.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../assets/style.css?v=3">
+<link rel="stylesheet" href="../assets/docs.css?v=3">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
@@ -188,21 +188,25 @@ sudo make install
 make install PREFIX=$HOME/.local</code></pre>
 
     <h3>Build targets</h3>
-    <table>
-      <tr><th>Command</th><th>Description</th></tr>
-      <tr><td><code>make</code></td><td>Build <code>subi</code>, <code>subc</code>, and <code>sub</code></td></tr>
-      <tr><td><code>make install</code></td><td>Install binaries, <code>subpkg</code>, stdlib, and man pages</td></tr>
-      <tr><td><code>make test</code></td><td>Run the conformance test suite</td></tr>
-      <tr><td><code>make clean</code></td><td>Remove build artifacts</td></tr>
-    </table>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table">
+      <table>
+        <tr><th>Command</th><th>Description</th></tr>
+        <tr><td><code>make</code></td><td>Build <code>subi</code>, <code>subc</code>, and <code>sub</code></td></tr>
+        <tr><td><code>make install</code></td><td>Install binaries, <code>subpkg</code>, stdlib, and man pages</td></tr>
+        <tr><td><code>make test</code></td><td>Run the conformance test suite</td></tr>
+        <tr><td><code>make clean</code></td><td>Remove build artifacts</td></tr>
+      </table>
+    </div>
 
     <h3>Make variables</h3>
-    <table>
-      <tr><th>Variable</th><th>Default</th><th>Description</th></tr>
-      <tr><td><code>CC</code></td><td><code>cc</code></td><td>C compiler</td></tr>
-      <tr><td><code>PREFIX</code></td><td><code>/usr/local</code>, or existing Linux prefix</td><td>Installation prefix</td></tr>
-      <tr><td><code>CFLAGS</code></td><td><code>-O2 -Wall</code></td><td>Compiler flags</td></tr>
-    </table>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table">
+      <table>
+        <tr><th>Variable</th><th>Default</th><th>Description</th></tr>
+        <tr><td><code>CC</code></td><td><code>cc</code></td><td>C compiler</td></tr>
+        <tr><td><code>PREFIX</code></td><td><code>/usr/local</code>, or existing Linux prefix</td><td>Installation prefix</td></tr>
+        <tr><td><code>CFLAGS</code></td><td><code>-O2 -Wall</code></td><td>Compiler flags</td></tr>
+      </table>
+    </div>
 
     <h2>Verifying Checksums</h2>
     <p>Every release ships with a <code>checksums-sha256.txt</code> file. Verify your download:</p>

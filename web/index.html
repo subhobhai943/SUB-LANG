@@ -27,8 +27,8 @@
 <link rel="apple-touch-icon" href="assets/sub-lang-logo-mark.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap">
-<link rel="stylesheet" href="assets/style.css?v=2">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css?v=3">
 <link rel="sitemap" type="application/xml" href="sitemap.xml">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"SoftwareApplication","name":"SUB Programming Language","softwareVersion":"1.0.12","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, macOS, Windows, FreeBSD","license":"https://opensource.org/licenses/MIT","description":"Portable programming language toolchain with a zero-GCC 6-architecture native compiler, bytecode VM interpreter, and 13-target transpiler.","author":{"@type":"Person","name":"Subhadip Sarkar"},"url":"https://lang.subhobhai943.xyz/"}
@@ -37,7 +37,6 @@
 <body>
 <a class="skip-link" href="#main-content">Skip to main content</a>
 
-<!-- Strict 3-Zone Top Bar -->
 <header class="site-header">
   <div class="container header-inner">
     <a class="brand" href="./">
@@ -50,7 +49,7 @@
       <a href="docs/stdlib.html">Stdlib</a>
       <a href="examples/">Examples</a>
       <a href="#targets">Targets</a>
-      <a href="community/">Community</a>
+      <a href="https://github.com/subhobhai943/SUB-LANG">GitHub ↗</a>
     </nav>
 
     <a class="header-cta" href="#download">Download</a>
@@ -64,32 +63,16 @@
 
 <main id="main-content">
 
-  <!-- Band 1: Institutional Split Hero -->
-  <section class="hero" aria-labelledby="hero-heading">
-    <div class="container hero-grid">
-      <div class="hero-copy">
-        <div class="hero-meta">
-          <strong data-sub-version>v1.0.12</strong>
-          <span class="sep" aria-hidden="true">·</span>
-          <span>MIT License</span>
-          <span class="sep" aria-hidden="true">·</span>
-          <span>Linux, macOS, Windows &amp; FreeBSD</span>
-        </div>
-
-        <h1 id="hero-heading">One language for native binaries, rapid scripts, and thirteen targets.</h1>
-
-        <p class="hero-lead">
-          SUB is a portable programming language built around a single clean syntax.
-          Emit zero-dependency native machine code across six CPU architectures with <code>subc</code>,
-          run immediately on the bytecode VM with <code>subi</code>, or transpile cleanly to thirteen
-          languages with <code>sub</code>.
-        </p>
-
+  <section class="landing-hero" aria-labelledby="hero-heading">
+    <div class="container landing-grid">
+      <div class="landing-copy">
+        <a class="eyebrow release-link" href="changelog.html"><span data-sub-version>v1.0.12</span> <span aria-hidden="true">↗</span> Release notes</a>
+        <h1 id="hero-heading">Write in SUB.<br><em>Run it your way.</em></h1>
+        <p>SUB is an open-source programming language for scripts, native executables, and projects that need to work across languages.</p>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="docs/getting-started.html">Get Started</a>
-          <a class="btn btn-secondary-dark" href="#download">Download <span data-sub-version>v1.0.12</span></a>
+          <a class="btn btn-primary" href="#download">Install SUB <span aria-hidden="true">↘</span></a>
+          <a class="btn btn-secondary-dark" href="docs/getting-started.html">Read the docs <span aria-hidden="true">↗</span></a>
         </div>
-
         <div class="quick-install" aria-label="Quick installation command">
           <div class="quick-install-bar">
             <div class="segmented-dark" role="group" aria-label="Select install platform">
@@ -107,8 +90,44 @@
           </div>
         </div>
       </div>
+      <div class="compiler-art" aria-hidden="true">
+        <div class="compiler-art-grid"></div>
+        <div class="compiler-art-rings"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="compiler-art-core">.sb</div>
+        <span class="compiler-tag compiler-source">SOURCE / .sb</span>
+        <span class="compiler-tag compiler-native">NATIVE / ELF</span>
+        <span class="compiler-tag compiler-output">CODEGEN / 13</span>
+      </div>
+    </div>
+    <div class="container">
+      <div class="landing-facts">
+        <a href="docs/native-compilation.html"><strong>6</strong> Native CPU architectures <span aria-hidden="true">↗</span></a>
+        <a href="docs/transpilation.html"><strong>13</strong> Transpilation targets <span aria-hidden="true">↗</span></a>
+        <a href="#download"><strong>4</strong> Installer platforms <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </section>
 
-      <!-- Interactive Code & Transpilation Showcase -->
+  <section class="section" id="why-sub" aria-labelledby="why-heading">
+    <div class="container">
+      <p class="eyebrow">The toolchain</p>
+      <h2 id="why-heading">Three tools for SUB</h2>
+      <div class="toolchain-grid">
+        <article><code>subi app.sb</code><h3>Interpret</h3><p>Run a script directly or explore the language in the interactive REPL.</p><a href="docs/getting-started.html">Run your first script ↗</a></article>
+        <article><code>subc app.sb -o app</code><h3>Compile</h3><p>Emit native machine code on supported targets without invoking a C compiler, assembler, or linker.</p><a href="docs/native-compilation.html">Explore native compilation ↗</a></article>
+        <article><code>sub app.sb python</code><h3>Transpile</h3><p>Generate source in Python, JavaScript, Rust, and other targets to work with an existing stack.</p><a href="docs/transpilation.html">See transpilation options ↗</a></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="domains" aria-labelledby="domains-heading">
+    <div class="container lab-grid">
+      <div>
+        <p class="eyebrow">Code examples</p>
+        <h2 id="domains-heading">See SUB in action</h2>
+        <p class="section-lead">Switch between examples to see the source, sample terminal output, or an equivalent program in another language.</p>
+        <a class="domain-link" href="examples/">Browse all examples ↗</a>
+      </div>
       <div class="showcase" aria-label="Interactive SUB code examples">
         <div class="showcase-tabs" role="tablist" aria-label="SUB language examples">
           <button type="button" class="showcase-tab active" role="tab" aria-selected="true" data-example="native">Native CLI</button>
@@ -129,152 +148,24 @@
           </div>
         </div>
 
-        <pre class="showcase-code"><code id="showcaseCode"></code></pre>
+        <pre class="showcase-code"><code id="showcaseCode" class="lang-sb">fn fib(n) {
+    if n &lt;= 1 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+println(fib(30))</code></pre>
 
         <div class="showcase-output">
           <div class="showcase-output-head">
-            <span class="showcase-output-label" id="showcaseOutLabel">Terminal — Zero-GCC native ELF64 binary</span>
+            <span class="showcase-output-label" id="showcaseOutLabel">Terminal output</span>
           </div>
-          <pre><code id="showcaseOutCode"></code></pre>
+          <pre><code id="showcaseOutCode">$ subi fib.sb
+832040</code></pre>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Band 2: Why SUB? (3-Pillar Editorial Argument + Quantitative Proof Strip) -->
-  <section class="section" id="why-sub" aria-labelledby="why-heading">
-    <div class="container">
-      <div class="section-head">
-        <h2 id="why-heading">Why SUB?</h2>
-        <p class="section-lead">
-          Designed for engineers who want the iteration speed of a scripting language,
-          the distribution simplicity of a static native binary, and an escape hatch to existing ecosystems.
-        </p>
-      </div>
-
-      <div class="pillars">
-        <article class="pillar">
-          <span class="pillar-index">01</span>
-          <h3>Zero-Dependency Native Binaries</h3>
-          <p>
-            <code>subc</code> compiles <code>.sb</code> directly to static ELF32/ELF64 and Windows PE32+
-            executables across six CPU architectures without invoking GCC, an assembler, or a linker.
-            Its retargetable NIR optimizer strips dead runtime code for 62–88% smaller cross binaries
-            and up to 10× faster execution.
-          </p>
-        </article>
-
-        <article class="pillar">
-          <span class="pillar-index">02</span>
-          <h3>Bytecode VM &amp; CI Parity</h3>
-          <p>
-            <code>subi</code> executes programs immediately on a computed-goto bytecode VM with
-            inline object caches and an interactive REPL. Every backend—native and transpiled—is
-            continuously diffed against <code>subi</code> in CI so program semantics remain identical everywhere.
-          </p>
-        </article>
-
-        <article class="pillar">
-          <span class="pillar-index">03</span>
-          <h3>Polyglot Transpilation &amp; Interop</h3>
-          <p>
-            A shared type-inference pass lets <code>sub</code> emit idiomatic, readable code in
-            Python, TypeScript, C, C++, Rust, Go, Java, Kotlin, Swift, Ruby, JavaScript, Assembly,
-            or CSS—while declarative <code>ffi</code> blocks and global package tooling bridge C,
-            Python (<code>uv</code>), and Node libraries.
-          </p>
-        </article>
-      </div>
-
-      <div class="proof-strip" aria-label="Toolchain specifications">
-        <div class="proof-item">
-          <strong class="tabular">6</strong>
-          <span>Native CPU architectures</span>
-          <small>x86-64, ARM64, ARM32, RISC-V 64, RISC-V 32, and x86</small>
-        </div>
-        <div class="proof-item">
-          <strong class="tabular">13</strong>
-          <span>Transpilation targets</span>
-          <small>11 targets executed and diffed against subi on every push</small>
-        </div>
-        <div class="proof-item">
-          <strong class="tabular">4</strong>
-          <span>First-class operating systems</span>
-          <small>Native installers for Linux, macOS, Windows, and FreeBSD</small>
-        </div>
-        <div class="proof-item">
-          <strong class="tabular">0</strong>
-          <span>Required external toolchains</span>
-          <small>Self-contained machine-code emission with automatic C fallback</small>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Band 3: Build it in SUB (2x2 Real Capability Domains) -->
-  <section class="section section-alt" id="domains" aria-labelledby="domains-heading">
-    <div class="container">
-      <div class="section-head">
-        <h2 id="domains-heading">Build it in SUB</h2>
-        <p class="section-lead">
-          Batteries included for real-world software—from single-file system utilities
-          to TLS-encrypted services, embedded databases, and IDE-backed team codebases.
-        </p>
-      </div>
-
-      <div class="domain-grid">
-        <article class="domain-card">
-          <span class="domain-kicker">Systems &amp; CLI</span>
-          <h3>Portable Command-Line Tools</h3>
-          <p>
-            Ship single-file static executables with filesystem helpers, argument parsing,
-            process execution via <code>exec_argv</code>, and a 9-module standard library
-            including <code>path</code>, <code>io</code>, <code>format</code>, and <code>testing</code>.
-          </p>
-          <div class="domain-snippet">subc deploy.sb --target aarch64-linux -o deploy</div>
-          <a class="domain-link" href="docs/native-compilation.html">Read native compilation guide</a>
-        </article>
-
-        <article class="domain-card">
-          <span class="domain-kicker">Web &amp; Networking</span>
-          <h3>TCP, HTTP/1.1 &amp; TLS 1.3 Services</h3>
-          <p>
-            Build concurrent-ready servers and API clients with built-in sockets
-            (<code>tcp_listen</code>, <code>tls_listen</code>), HTTP request parsing, JSON responses,
-            and outbound HTTPS requests with native OS certificate discovery.
-          </p>
-          <div class="domain-snippet">let srv = tls_listen("0.0.0.0", 8443, "cert.pem", "key.pem")</div>
-          <a class="domain-link" href="docs/stdlib.html">Browse standard library reference</a>
-        </article>
-
-        <article class="domain-card">
-          <span class="domain-kicker">Data &amp; Storage</span>
-          <h3>SQLite, PostgreSQL &amp; Transactions</h3>
-          <p>
-            Query embedded SQLite databases or connect to PostgreSQL using parameterized
-            statements and first-class <code>tx { ... }</code> atomic transaction blocks that
-            roll back automatically on failure.
-          </p>
-          <div class="domain-snippet">tx { db_exec(db, "UPDATE accounts SET bal = bal - ?", [50]) }</div>
-          <a class="domain-link" href="examples/">Explore runnable examples</a>
-        </article>
-
-        <article class="domain-card">
-          <span class="domain-kicker">Ecosystem &amp; Tooling</span>
-          <h3>LSP 3.17, VS Code &amp; C FFI</h3>
-          <p>
-            Edit with full IntelliSense, live compiler diagnostics, go-to-definition, rename,
-            and formatting via the bundled <code>sub-lsp</code> server and VS Code extension,
-            and call native shared libraries directly through <code>ffi</code> blocks.
-          </p>
-          <div class="domain-snippet">sub pkg install requests  # global uv package store</div>
-          <a class="domain-link" href="docs/language-reference.html">Read language reference</a>
-        </article>
-      </div>
-    </div>
-  </section>
-
-  <!-- Band 4: Interactive Compilation & Transpilation Matrix -->
   <section class="section" id="targets" aria-labelledby="targets-heading">
     <div class="container">
       <div class="section-head">
@@ -307,7 +198,6 @@
     </div>
   </section>
 
-  <!-- Band 5: Platform-Aware Downloads & Installation (Deep Navy Contrast Band) -->
   <section class="section section-dark" id="download" aria-labelledby="download-heading">
     <div class="container">
       <div class="dl-header">
@@ -463,7 +353,6 @@ $ python3 tests/run_tests.py</code></pre>
     </div>
   </section>
 
-  <!-- Band 6: Documentation, Release Notes & Community Hub -->
   <section class="section" aria-labelledby="hub-heading">
     <div class="container">
       <div class="section-head">
@@ -540,7 +429,6 @@ $ python3 tests/run_tests.py</code></pre>
 
 </main>
 
-<!-- Institutional Multi-Column Footer -->
 <footer class="site-footer">
   <div class="container">
     <div class="footer-grid">

@@ -1,7 +1,4 @@
-/* ==========================================================================
-   SUB Programming Language — Documentation, Examples & Reference Styles
-   Crisp light editorial reading experience inspired by doc.rust-lang.org & docs.python.org.
-   ========================================================================== */
+/* Documentation and reference layouts. */
 
 .docs-layout {
   display: grid;
@@ -230,16 +227,16 @@
   color: var(--ink);
 }
 .callout-info {
-  background: #f0f7fc;
-  border-color: #bae6fd;
+  background: #19282c;
+  border-color: #3a626e;
 }
 .callout-warn {
-  background: #fffbeb;
-  border-color: #fde68a;
+  background: #2c261b;
+  border-color: #70603c;
 }
 .callout-tip {
-  background: #f0fdf4;
-  border-color: #bbf7d0;
+  background: #192b23;
+  border-color: #3b6550;
 }
 
 /* ── API Reference Entries ── */
@@ -334,7 +331,7 @@
   color: var(--accent);
 }
 .status-done {
-  color: #15803d;
+  color: var(--accent);
 }
 
 /* ── Mobile Sidebar Toggle ── */
@@ -355,7 +352,7 @@
 
 @media (max-width: 900px) {
   .docs-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .docs-sidebar {
     position: static;
@@ -383,10 +380,27 @@
     display: none;
   }
   .docs-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .docs-content {
     max-width: 100%;
     padding: 0;
   }
 }
+
+/* Reading pages share the homepage palette, with smaller display typography. */
+.docs-layout { max-width: var(--container-max); }
+.docs-sidebar { background: var(--surface); }
+.docs-sidebar h4 { font: 500 .73rem/1.65 var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--ink-muted); }
+.docs-content { max-width: 900px; padding-top: clamp(36px, 6vw, 80px); }
+.prose h1 { font-size: clamp(2.45rem, 5.5vw, 4.3rem); line-height: 1.02; letter-spacing: -.065em; }
+.prose h2 { font-size: clamp(1.5rem, 3.5vw, 2.15rem); letter-spacing: -.04em; }
+.table-scroll { overflow-x: auto; margin-bottom: 28px; }
+.prose .table-scroll table { margin-bottom: 0; }
+.prose table th { min-width: 7ch; }
+
+@media print {
+  :root { color-scheme: light; --surface: #fff; --ink: #000; --ink-secondary: #222; --ink-muted: #333; --accent: #244535; }
+}
+
+.prose :not(pre) > code { white-space: normal; overflow-wrap: anywhere; }
