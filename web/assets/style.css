@@ -1109,6 +1109,8 @@ p code, li code, h3 code, td code {
     padding: 0 18px;
   }
 
+  .sound-toggle { margin-left: auto; }
+
   .header-cta {
     display: none;
   }
@@ -1378,4 +1380,30 @@ p code, li code, h3 code, td code {
   .landing-facts a span { display: none; }
   .quick-install-foot span { flex: auto; }
   .quick-install-row code { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* Motion with a quiet default. */
+.landing-copy > *, .compiler-art, .landing-facts a, .toolchain-grid article, .showcase {
+  animation: arrive .8s cubic-bezier(.2,.72,.24,1) both;
+}
+.compiler-art { animation-delay: .12s; }
+.landing-facts a:nth-child(2) { animation-delay: .08s; }
+.landing-facts a:nth-child(3) { animation-delay: .16s; }
+.toolchain-grid article { transition: transform .28s ease, border-color .28s ease, background .28s ease; }
+.toolchain-grid article:hover { transform: translateY(-5px); border-color: var(--accent-border); background: #1d2521; }
+.compiler-art-rings { animation: orbit 36s linear infinite; }
+.compiler-art-core { animation: breathe 4s ease-in-out infinite; }
+.site-header { transition: background-color .25s ease, border-color .25s ease; }
+
+@keyframes arrive { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes orbit { to { transform: rotateX(44deg) rotateZ(315deg); } }
+@keyframes breathe { 50% { box-shadow: 0 0 58px #a4fcc78a, 0 6px 0 #609576; } }
+
+.sound-toggle { display: inline-flex; align-items: center; gap: 7px; background: var(--surface-subtle); color: var(--ink-secondary); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; font: 500 .75rem var(--mono); cursor: pointer; }
+.sound-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-border); }
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-copy > *, .compiler-art, .landing-facts a, .toolchain-grid article, .showcase { animation: none; }
+  .compiler-art-rings, .compiler-art-core { animation: none; }
+  .toolchain-grid article { transition: none; }
 }

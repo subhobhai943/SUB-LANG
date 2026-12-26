@@ -17,6 +17,8 @@ test("required website files exist and are not empty", () => {
     "CNAME",
     "install.sh",
     "install.ps1",
+    "assets/motion.js",
+    "assets/ui-chime.wav",
   ];
 
   for (const file of required) {

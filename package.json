@@ -7,7 +7,7 @@
     "dev": "node tools/dev-server.mjs",
     "start": "node tools/dev-server.mjs",
     "build": "node --test tests/test_web_site.test.mjs",
-    "lint": "node --check tools/dev-server.mjs web/assets/site-logic.js web/assets/highlight.js web/assets/showcase.js web/assets/dl.js web/assets/main.js",
+    "lint": "node --check tools/dev-server.mjs web/assets/site-logic.js web/assets/highlight.js web/assets/showcase.js web/assets/dl.js web/assets/main.js web/assets/motion.js",
     "test": "node --test tests/test_web_site.test.mjs"
   }
 }
