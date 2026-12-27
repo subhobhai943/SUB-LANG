@@ -44,7 +44,8 @@ that the host can terminate.
 ## iOS 15 and later
 
 Build the static framework on macOS with Xcode or on Linux with shared LLVM,
-`llvm-ar` and `llvm-lipo`. The output directory must be new.
+`llvm-ar` and `llvm-lipo`. If LLVM is unavailable, the iOS compatibility
+path can use Clang. The output directory must be new.
 
 ```sh
 python3 tools/embedded/ios.py examples/embedded_router.sb
@@ -165,10 +166,11 @@ allows 128 active function frames including runtime calls, and limits
 each frame to 1,024 local slots. These limits do not bound execution time.
 
 Programs can use arithmetic, strings, functions, loops, arrays and CPU vector
-scoring. Both dot-product names use the CPU. General filesystem, shell,
-network and process calls are unavailable. Wasm has no host imports.
-Native objects run in the host process. Use only trusted code and linked
-libraries. These checks do not establish language-wide memory safety.
+scoring. Both dot-product names use the CPU. General filesystem, shell and
+process calls are unavailable. Native networking requires explicitly linked
+host services. Wasm has no host imports. Native objects run in the host
+process, so use only trusted code and linked libraries. These checks do not
+establish language-wide memory safety.
 
 Run `node tests/embedded.mjs` to compare WebAssembly to the interpreter.
 Run `python3 tests/test_objects.py` with shared LLVM and a full build
