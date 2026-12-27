@@ -30,6 +30,7 @@
 #include "sub_db.h"
 #include "sub_gpu.h"
 #include "foreign.h"
+#include "windows_compat.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>

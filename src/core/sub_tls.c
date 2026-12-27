@@ -15,6 +15,9 @@
  * ============================================================================ */
 
 #define _GNU_SOURCE
+#if defined(_WIN32) && !defined(_WIN32_WINNT)
+#define _WIN32_WINNT 0x0600
+#endif
 #include "sub_tls.h"
 
 #include <ctype.h>
@@ -29,6 +32,11 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#if defined(__MINGW32_MAJOR_VERSION) && !defined(__MINGW64_VERSION_MAJOR)
+/* The original MinGW SDK has these imports but omits their declarations. */
+INT WSAAPI inet_pton(INT family, const char *address, void *buffer);
+const char *WSAAPI inet_ntop(INT family, const void *address, char *buffer, size_t size);
+#endif
 typedef SOCKET sub_sock_t;
 #define SUB_INVALID_SOCK INVALID_SOCKET
 #define SUB_SOCK_VALID(s) ((s) != INVALID_SOCKET)

@@ -14,7 +14,7 @@ class FrontendValidation(unittest.TestCase):
     def check_source(self, source):
         return subprocess.run(
             [str(ROOT / ('sub' + EXE)), '--check', '--stdin', '--filename', 'validation.sb'],
-            input=source, text=True, capture_output=True, timeout=15,
+            input=source, encoding="utf-8", capture_output=True, timeout=15,
         )
 
     def test_invalid_control_flow(self):
@@ -62,7 +62,7 @@ class FrontendValidation(unittest.TestCase):
                 for tool, options in [('subi', []), ('sub', ['python']), ('subc', ['-o', str(Path(td) / 'out')])]:
                     with self.subTest(args=args, tool=tool):
                         result = subprocess.run([str(ROOT / (tool + EXE)), str(source), *options],
-                                                text=True, capture_output=True, timeout=15)
+                                                encoding="utf-8", capture_output=True, timeout=15)
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn('expects 1 or 2 arguments', result.stderr)
                 self.assertFalse((Path(td) / 'invalid.py').exists())
@@ -78,7 +78,7 @@ class FrontendValidation(unittest.TestCase):
     def test_multiline_known_output(self):
         result = subprocess.run(
             [str(ROOT / ('subi' + EXE)), str(ROOT / 'tests/conformance/29_multiline_calls.sb')],
-            text=True, capture_output=True, timeout=15,
+            encoding="utf-8", capture_output=True, timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '15\n42\n1\n2\n3\ndone\n')

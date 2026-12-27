@@ -23,7 +23,7 @@ class BackendSelection(unittest.TestCase):
     def compile(self, *flags):
         return subprocess.run([SUBC, self.source, *flags, "-o", self.output],
                               cwd=self.directory, env=self.env, capture_output=True,
-                              text=True, timeout=20)
+                              encoding="utf-8", timeout=20)
 
     def test_invalid_backend_combinations(self):
         for flags in [("--native", "--via-c"), ("--via-c", "--native"),
