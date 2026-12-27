@@ -424,6 +424,7 @@ def main():
         #    and ACTUALLY EXECUTED under ASLR + W^X + ms_abi kernel32 shims!
         conf_files = sorted(glob.glob(os.path.join(ROOT, "tests", "conformance", "*.sb")))
         assert len(conf_files) >= 26, f"Expected >=26 conformance tests, found {len(conf_files)}"
+        conf_files.append(os.path.join(ROOT, "tests", "agent_vectors.sb"))
         print(f"=== Windows x86-64 PE32+ Zero-Dependency Native Compiler ({len(conf_files)} conformance suites) ===")
         no_cc_env = {"PATH": "/nonexistent"}
         for sb in conf_files:
@@ -532,8 +533,10 @@ while (i <= 10) {
     i = i + 1
 }
 println(sum)
+println(vec_dot([1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0]))
+println(gpu_vec_dot([2, 3], [4, 5]))
 ''')
-        android_want = "Android SUB\n55\n55\n"
+        android_want = "Android SUB\n55\n55\n30\n23\n"
 
         sys.path.insert(0, os.path.join(ROOT, "tests"))
         import test_native_all_arches as emu

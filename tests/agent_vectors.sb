@@ -1,0 +1,23 @@
+# Four-lane loop, tail, asymmetric lengths and repeated array reads.
+let a = [1.0, -2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+let b = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+println(vec_dot(a, a))
+println(vec_dot(a, b))
+println(vec_dot(b, a))
+println(vec_dot(b, b))
+println(vec_dot([], [1]))
+println(vec_dot([1.5, 2], [3, 4]))
+println(gpu_vec_dot([1.5, 2.0, 0.5, 4.0], [2.0, 3.0, 1.0, 4.0]))
+println(vec_dot([1, 2, 3], [10, 20]))
+
+fn tool_score(query, document) {
+    return vec_dot(query, document)
+}
+println(tool_score([1.0, 2.0, 3.0, 4.0], [0.5, 0.5, 0.5, 0.5]))
+let weights = [1, 2]
+push(weights, 3.5)
+println(vec_dot(weights, weights))
+let values = [1.0, 2.0]
+push(values, 3)
+values[1] = 4
+println(vec_dot(values, values))

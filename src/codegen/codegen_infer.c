@@ -226,6 +226,7 @@ static int builtin_return_type(const char *name, DataType *out) {
         {"json_get_int", TYPE_INT},
 
         {"float",     TYPE_FLOAT},  {"sqrt",      TYPE_FLOAT},
+        {"vec_dot", TYPE_FLOAT}, {"gpu_vec_dot", TYPE_FLOAT},
         {"ffi_call_float", TYPE_FLOAT},
 
         /* floor/ceil/round hand back a whole number, not a double - the

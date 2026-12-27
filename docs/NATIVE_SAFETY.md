@@ -98,9 +98,24 @@ loads and the scalar remainder. There are no calls or allocations in the
 reduction, so code in the second argument cannot invalidate an already
 borrowed data pointer by growing the first array.
 
+The five other direct CPU targets check the header and storage pointers,
+nonnegative counts and available capacity. Their array slots are untagged,
+so these targets depend on compile-time element inference. The packed
+x86-32 and AArch64 loads run only when four complete pairs remain. ARM32
+and RISC-V use four scalar accumulators. Native `gpu_vec_dot` uses these
+same CPU paths.
+
 The interpreter keeps the evaluated arrays alive and checks numeric tags
-as it reads pairs. Neither implementation copies the input arrays to
-temporary buffers for the reduction. These checks rely on the runtime
+as it reads pairs. The ordinary `vec_dot` reduction uses no
+temporary input buffers. The interpreter's explicit `gpu_vec_dot` copies
+its inputs into checked double buffers and then into OpenCL storage.
+Each work item checks its index against the common length. At most 256
+groups write one result each. A blocking read completes before host
+reduction, and device buffers are released on both success and failure.
+The OpenCL queue and kernel are reused under an atomic flag. If busy,
+a caller uses the CPU instead of modifying another dispatch's arguments.
+
+These checks rely on the runtime
 providing valid array headers, allocation sizes and tags. They do not
 prove alias or lifetime safety elsewhere, validate arbitrary FFI pointers
 or support concurrent mutation. SUB still lacks a general borrow checker.

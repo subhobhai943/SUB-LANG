@@ -117,11 +117,16 @@ static int probe_vulkan(SubGpuInfo *info) {
     return 1;
 }
 
-typedef int32_t (*pfn_clGetPlatformIDs)(uint32_t, void **, uint32_t *);
-typedef int32_t (*pfn_clGetDeviceIDs)(void *, uint64_t, uint32_t, void **, uint32_t *);
-typedef int32_t (*pfn_clGetDeviceInfo)(void *, uint32_t, size_t, void *, size_t *);
+#ifdef _WIN32
+#define CL_CALL __stdcall
+#else
+#define CL_CALL
+#endif
+typedef int32_t (CL_CALL *pfn_clGetPlatformIDs)(uint32_t, void **, uint32_t *);
+typedef int32_t (CL_CALL *pfn_clGetDeviceIDs)(void *, uint64_t, uint32_t, void **, uint32_t *);
+typedef int32_t (CL_CALL *pfn_clGetDeviceInfo)(void *, uint32_t, size_t, void *, size_t *);
 
-static int probe_opencl(SubGpuInfo *info) {
+static void *load_opencl(void) {
 #ifdef _WIN32
     void *lib = gpu_dlopen("OpenCL.dll");
 #elif defined(__APPLE__)
@@ -129,6 +134,13 @@ static int probe_opencl(SubGpuInfo *info) {
 #else
     void *lib = gpu_dlopen("libOpenCL.so.1");
 #endif
+    return lib;
+}
+
+#include "opencl_dot.h"
+
+static int probe_opencl(SubGpuInfo *info) {
+    void *lib = load_opencl();
     if (!lib) return 0;
 
     pfn_clGetPlatformIDs clPlats = (pfn_clGetPlatformIDs)gpu_dlsym(lib, "clGetPlatformIDs");
@@ -145,7 +157,7 @@ static int probe_opencl(SubGpuInfo *info) {
         gpu_dlclose(lib);
         return 0;
     }
-    for (uint32_t i = 0; i < nplat; i++) {
+    for (uint32_t i = 0; i < nplat && i < 8; i++) {
         uint32_t ndev = 0;
         void *devs[8] = {0};
         /* CL_DEVICE_TYPE_GPU = 4 */
@@ -233,9 +245,19 @@ void sub_gpu_vec_scale(const double *a, double s, double *out, size_t n) {
 }
 
 double sub_gpu_vec_dot(const double *a, const double *b, size_t n) {
-    double acc = 0.0;
-    for (size_t i = 0; i < n; i++) acc += a[i] * b[i];
-    return acc;
+    if (!a || !b || !n || n > SIZE_MAX / sizeof(double)) return 0.0;
+    double result;
+    int accelerated = opencl_dot(a, b, n, &result);
+    if (getenv("SUB_GPU_TRACE"))
+        fprintf(stderr, "gpu_vec_dot: %s\n", accelerated ? "opencl" : "cpu");
+    if (accelerated) return result;
+    double lane[4] = {0};
+    size_t i = 0;
+    for (; n - i >= 4; i += 4)
+        for (int j = 0; j < 4; j++) lane[j] += a[i+j] * b[i+j];
+    result = (lane[0] + lane[1]) + (lane[2] + lane[3]);
+    for (; i < n; i++) result += a[i] * b[i];
+    return result;
 }
 
 void sub_gpu_relu(const double *a, double *out, size_t n) {

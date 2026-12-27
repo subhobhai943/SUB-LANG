@@ -52,6 +52,12 @@ jobs:
       - name: All 6 Linux CPU architectures (x86-64, AArch64, ARM32, RISC-V 64/32, x86-32)
         run: python3 tests/test_native_all_arches.py
 
+      - name: Verify vector dispatch with software OpenCL and CPU fallback
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pocl-opencl-icd ocl-icd-libopencl1
+          python3 tests/test_dot_devices.py --opencl-cpu
+
       - name: Native allocator boundaries
         run: python3 tests/test_native_allocator.py
       - name: Windows x86-64 PE32+ (ASLR+W^X) & Android 16KB ELF targets

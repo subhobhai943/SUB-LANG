@@ -755,17 +755,19 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     node->data_type = TYPE_BOOL;
                     return TYPE_BOOL;
                 }
-                if (fn_name && strcmp(fn_name, "vec_dot") == 0) {
-                    const char *hint = "Use vec_dot(query, candidate) with two numeric arrays.";
+                if (fn_name && (!strcmp(fn_name, "vec_dot") || !strcmp(fn_name, "gpu_vec_dot"))) {
+                    const char *hint = !strcmp(fn_name, "vec_dot")
+                        ? "Use vec_dot(query, candidate) with two numeric arrays."
+                        : "Use gpu_vec_dot(query, candidate) with two numeric arrays.";
                     if (node->child_count != 2)
-                        semantic_report_error_ex("vec_dot expects two arguments", node->line,
-                                                 node->column, 7, hint);
+                        semantic_report_error_ex("Expected two vector arguments", node->line,
+                                                 node->column, (int)strlen(fn_name), hint);
                     for (int i = 0; i < node->child_count; i++) {
                         ASTNode *arg = node->children[i];
                         DataType type = check_expression_type(arg, table);
                         if (type != TYPE_ARRAY && type != TYPE_UNKNOWN && type != TYPE_AUTO &&
                             type != TYPE_GENERIC) {
-                            semantic_report_error_ex("vec_dot expects an array", arg->line,
+                            semantic_report_error_ex("Expected a vector array", arg->line,
                                                      arg->column, 1, hint);
                         } else if (arg->type == AST_ARRAY_LITERAL) {
                             for (int j = 0; j < arg->child_count; j++) {
@@ -773,7 +775,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                                 DataType t = item->data_type;
                                 if (t == TYPE_STRING || t == TYPE_BOOL || t == TYPE_NULL ||
                                     t == TYPE_ARRAY || t == TYPE_OBJECT) {
-                                    semantic_report_error_ex("vec_dot expects numeric elements",
+                                    semantic_report_error_ex("Expected numeric vector elements",
                                                              item->line, item->column, 1, hint);
                                     break;
                                 }
@@ -783,8 +785,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     node->data_type = TYPE_FLOAT;
                     return TYPE_FLOAT;
                 }
-                if (fn_name && (strcmp(fn_name, "gpu_vec_dot") == 0 ||
-                                strcmp(fn_name, "vec_norm") == 0 ||
+                if (fn_name && (strcmp(fn_name, "vec_norm") == 0 ||
                                 strcmp(fn_name, "vec_cosine") == 0)) {
                     for (int i = 0; i < node->child_count; i++)
                         check_expression_type(node->children[i], table);

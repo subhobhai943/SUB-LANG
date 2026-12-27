@@ -383,7 +383,7 @@ static int builtin_fixed_type(const char *name, DataType *out) {
         {"chr", TYPE_STRING}, {"ord", TYPE_INT},
         {"int", TYPE_INT}, {"len", TYPE_INT}, {"floor", TYPE_INT},
         {"ceil", TYPE_INT}, {"round", TYPE_INT},
-        {"float", TYPE_FLOAT}, {"sqrt", TYPE_FLOAT}, {"vec_dot", TYPE_FLOAT},
+        {"float", TYPE_FLOAT}, {"sqrt", TYPE_FLOAT}, {"vec_dot", TYPE_FLOAT}, {"gpu_vec_dot", TYPE_FLOAT},
         {"print", TYPE_VOID}, {"println", TYPE_VOID}, {"show", TYPE_VOID},
         {"eprint", TYPE_VOID}, {"eprintln", TYPE_VOID},
         {"read_file", TYPE_STRING}, {"sha256", TYPE_STRING}, {"write_file", TYPE_INT},
@@ -2424,7 +2424,7 @@ static void gen_call(ASTNode *n) {
         return;
     }
 
-    if (!strcmp(fn, "vec_dot")) { gen_vec_dot(n); return; }
+    if (!strcmp(fn, "vec_dot") || !strcmp(fn, "gpu_vec_dot")) { gen_vec_dot(n); return; }
     if (!strcmp(fn, "len")) {
         DataType at = ty(a0);
         if (at == TYPE_GENERIC || is_unresolved_obj_read(a0)) {

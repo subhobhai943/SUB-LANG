@@ -48,6 +48,7 @@ typedef struct {
 
 typedef struct {
     NirModule  *M;
+    int         packed_f64;
     NirFunc    *F;
     DataType    ret_type;
 
@@ -255,10 +256,18 @@ static DataType elem_type_of(LowerCtx *L, ASTNode *n) {
         if (vt != TYPE_UNKNOWN && vt != TYPE_AUTO) return vt;
     }
     if (n->type == AST_ARRAY_LITERAL) {
+        if (n->elem_type == TYPE_FLOAT) return TYPE_FLOAT;
         if (n->child_count == 0 && n->elem_type != TYPE_UNKNOWN && n->elem_type != TYPE_AUTO)
             return n->elem_type;
         if (n->child_count > 0) {
             DataType e = infer_node_type(L, n->children[0]);
+            for (int i = 1; i < n->child_count; i++) {
+                DataType t = infer_node_type(L, n->children[i]);
+                if (t == e) continue;
+                if ((t == TYPE_INT && e == TYPE_FLOAT) || (t == TYPE_FLOAT && e == TYPE_INT))
+                    e = TYPE_FLOAT;
+                else return TYPE_GENERIC;
+            }
             if (e != TYPE_UNKNOWN && e != TYPE_AUTO) return e;
         }
     }
@@ -292,7 +301,8 @@ static DataType builtin_ret_type(LowerCtx *L, const char *name, ASTNode *call) {
         !strcmp(name, "floor") || !strcmp(name, "ceil") || !strcmp(name, "round") ||
         !strcmp(name, "clear"))
         return TYPE_INT;
-    if (!strcmp(name, "float") || !strcmp(name, "sqrt"))
+    if (!strcmp(name, "float") || !strcmp(name, "sqrt") ||
+        !strcmp(name, "vec_dot") || !strcmp(name, "gpu_vec_dot"))
         return TYPE_FLOAT;
     if (!strcmp(name, "bool") || !strcmp(name, "contains") || !strcmp(name, "starts_with") ||
         !strcmp(name, "ends_with") || !strcmp(name, "has_key") || !strcmp(name, "delete_key") ||
@@ -575,7 +585,7 @@ static int try_gen_method_call(LowerCtx *L, ASTNode *n, DataType *out_t) {
     }
     if (rt == TYPE_ARRAY) {
         if ((!strcmp(m, "push") || !strcmp(m, "append")) && n->child_count >= 1) {
-            gen_expr(L, n->children[0]);
+            gen_as(L, n->children[0], elem_type_of(L, recv) == TYPE_FLOAT ? TYPE_FLOAT : TYPE_UNKNOWN);
             nir_ld_loc(L->F, V1, s_recv);
             call_rt2(L, NRT_ARR_PUSH, V0, V1, V0); *out_t = TYPE_INT; return 1;
         }
@@ -610,10 +620,110 @@ static int try_gen_method_call(LowerCtx *L, ASTNode *n, DataType *out_t) {
     return 0;
 }
 
+/* V0/V1: borrowed data pointers, V2: remaining count, V3..V6: sums.
+   V7 and the saved count register hold the factors. No runtime calls can
+   resize either operand between validating its extent and the last load. */
+static void dot_product_lane(NirFunc *f, DataType a, DataType b, int lane) {
+    nir_ld64(f, V7, V0, 8 * lane);
+    nir_ld64(f, V2, V1, 8 * lane);
+    if (a == TYPE_INT) nir_un(f, NIR_I2F, V7, V7);
+    if (b == TYPE_INT) nir_un(f, NIR_I2F, V2, V2);
+    nir_bin(f, NIR_FMUL, V7, V7, V2);
+    nir_bin(f, NIR_FADD, V3 + lane, V3 + lane, V7);
+}
+
+static void gen_vector_dot(LowerCtx *L, ASTNode *n) {
+    NirFunc *f = L->F;
+    if (n->child_count != 2) {
+        l_fail(L, "%s expects two arrays (line %d)", n->value, n->line);
+        return;
+    }
+    DataType elem[2];
+    for (int i = 0; i < 2; i++) {
+        ASTNode *arg = n->children[i];
+        elem[i] = elem_type_of(L, arg);
+        if (infer_node_type(L, arg) != TYPE_ARRAY ||
+            (elem[i] != TYPE_INT && elem[i] != TYPE_FLOAT)) {
+            l_fail(L, "%s needs numeric arrays (line %d)", n->value, n->line);
+            return;
+        }
+    }
+    int slot = nir_new_local(f);
+    int invalid = nir_new_label(f), ready = nir_new_label(f);
+    int loop = nir_new_label(f), tail = nir_new_label(f), done = nir_new_label(f);
+    gen_expr(L, n->children[0]);
+    nir_st_loc(f, slot, V0);
+    gen_expr(L, n->children[1]);
+    nir_mov(f, V1, V0);
+    nir_ld_loc(f, V0, slot);
+    for (int i = 0; i < 2; i++) {
+        int ptr = V0 + i, count = V2 + i;
+        nir_jz(f, ptr, invalid);
+        nir_ld64(f, count, ptr, NIR_ARR_COUNT);
+        nir_imm(f, V4, 0);
+        nir_bin(f, NIR_LT, V5, count, V4);
+        nir_jnz(f, V5, invalid);
+        nir_ld64(f, V4, ptr, NIR_ARR_CAP);
+        nir_bin(f, NIR_GT, V5, count, V4);
+        nir_jnz(f, V5, invalid);
+        nir_ld64(f, ptr, ptr, NIR_ARR_DATA);
+        nir_jz(f, ptr, invalid);
+    }
+    nir_bin(f, NIR_LE, V4, V2, V3);
+    nir_jnz(f, V4, ready);
+    nir_mov(f, V2, V3);
+    nir_label(f, ready);
+    for (int i = V3; i <= V6; i++) nir_imm(f, i, 0);
+    nir_label(f, loop);
+    nir_imm(f, V7, 4);
+    nir_bin(f, NIR_LT, V7, V2, V7);
+    nir_jnz(f, V7, tail);
+    int packed = L->packed_f64 && elem[0] == TYPE_FLOAT && elem[1] == TYPE_FLOAT;
+    if (packed) {
+        nir_emit(f, (NirInst){ .op = NIR_DOT4_F64 });
+    } else {
+        nir_st_loc(f, slot, V2);
+        for (int i = 0; i < 4; i++) dot_product_lane(f, elem[0], elem[1], i);
+    }
+    nir_imm(f, V7, 32);
+    nir_bin(f, NIR_ADD, V0, V0, V7);
+    nir_bin(f, NIR_ADD, V1, V1, V7);
+    if (!packed) nir_ld_loc(f, V2, slot);
+    nir_imm(f, V7, 4);
+    nir_bin(f, NIR_SUB, V2, V2, V7);
+    nir_jmp(f, loop);
+    nir_label(f, tail);
+    nir_bin(f, NIR_FADD, V3, V3, V4);
+    nir_bin(f, NIR_FADD, V5, V5, V6);
+    nir_bin(f, NIR_FADD, V3, V3, V5);
+    int rest = nir_new_label(f);
+    nir_label(f, rest);
+    nir_jz(f, V2, done);
+    nir_mov(f, V4, V2);
+    dot_product_lane(f, elem[0], elem[1], 0);
+    nir_imm(f, V7, 8);
+    nir_bin(f, NIR_ADD, V0, V0, V7);
+    nir_bin(f, NIR_ADD, V1, V1, V7);
+    nir_imm(f, V7, 1);
+    nir_bin(f, NIR_SUB, V2, V4, V7);
+    nir_jmp(f, rest);
+    nir_label(f, invalid);
+    nir_imm(f, V0, 70);
+    nir_arg(f, 0, V0);
+    nir_sys(f, V0, NIR_SYS_EXIT_GROUP, 1);
+    nir_label(f, done);
+    nir_mov(f, V0, V3);
+}
+
 static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
     const char *name = n->value;
     if (!name) return 0;
 
+    if (!strcmp(name, "vec_dot") || !strcmp(name, "gpu_vec_dot")) {
+        gen_vector_dot(L, n);
+        *out_t = TYPE_FLOAT;
+        return 1;
+    }
     if (is_print_builtin(name)) {
         for (int i = 0; i < n->child_count; i++) {
             if (i > 0) {
@@ -865,7 +975,7 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
     if ((!strcmp(name, "push") || !strcmp(name, "append")) && n->child_count >= 2) {
         int s_a = nir_new_local(L->F);
         gen_expr(L, n->children[0]); nir_st_loc(L->F, s_a, V0);
-        gen_expr(L, n->children[1]);
+        gen_as(L, n->children[1], elem_type_of(L, n->children[0]) == TYPE_FLOAT ? TYPE_FLOAT : TYPE_UNKNOWN);
         nir_ld_loc(L->F, V1, s_a); call_rt2(L, NRT_ARR_PUSH, V0, V1, V0); *out_t = TYPE_INT; return 1;
     }
     if (!strcmp(name, "pop") && n->child_count >= 1) {
@@ -1199,12 +1309,14 @@ static DataType gen_expr(LowerCtx *L, ASTNode *n) {
     }
 
     case AST_ARRAY_LITERAL: {
+        DataType elem = elem_type_of(L, n);
         int s_arr = nir_new_local(L->F);
         nir_imm(L->F, V0, n->child_count > 4 ? n->child_count : 4);
         call_rt1(L, NRT_ARR_NEW, V0, V0);
         nir_st_loc(L->F, s_arr, V0);
         for (int i = 0; i < n->child_count; i++) {
-            gen_expr(L, n->children[i]);
+            if (elem == TYPE_FLOAT) gen_as(L, n->children[i], TYPE_FLOAT);
+            else gen_expr(L, n->children[i]);
             nir_ld_loc(L->F, V1, s_arr);
             call_rt2(L, NRT_ARR_PUSH, V0, V1, V0);
         }
@@ -1458,6 +1570,10 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
                                ? infer_elem_type_of_var(name) : TYPE_UNKNOWN;
         DataType elem = (shared_elem != TYPE_UNKNOWN && shared_elem != TYPE_AUTO)
                         ? shared_elem : (n->right ? elem_type_of(L, n->right) : TYPE_INT);
+        /* A later float push may promote an initially integral array. The
+           untagged slots must all use the inferred representation from birth. */
+        if (n->right && n->right->type == AST_ARRAY_LITERAL && elem == TYPE_FLOAT)
+            n->right->elem_type = TYPE_FLOAT;
         if (n->right) gen_as(L, n->right, concrete(decl_t));
         else          nir_imm(L->F, V0, 0);
         /* Top-level declarations in main become globals if already registered */
@@ -1502,15 +1618,22 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
                 call_rt4(L, NRT_OBJ_SET, V0, V0, V1, V2, V3);
             } else {
                 gen_as(L, n->left->right, TYPE_INT); nir_st_loc(L->F, s_idx, V0);
+                int floating = elem_type_of(L, n->left->left) == TYPE_FLOAT;
                 if (!strcmp(op, "=")) {
-                    gen_expr(L, n->right);
+                    gen_as(L, n->right, floating ? TYPE_FLOAT : TYPE_UNKNOWN);
                 } else {
                     int s_cur = nir_new_local(L->F);
                     nir_ld_loc(L->F, V0, s_base); nir_ld_loc(L->F, V1, s_idx);
                     call_rt2(L, NRT_ARR_GET, V0, V0, V1); nir_st_loc(L->F, s_cur, V0);
-                    gen_as(L, n->right, TYPE_INT);
+                    gen_as(L, n->right, floating ? TYPE_FLOAT : TYPE_INT);
                     nir_ld_loc(L->F, V1, s_cur);
-                    if (!strcmp(op, "+=")) nir_bin(L->F, NIR_ADD, V0, V1, V0);
+                    if (floating) {
+                        if (!strcmp(op, "+=")) nir_bin(L->F, NIR_FADD, V0, V1, V0);
+                        else if (!strcmp(op, "-=")) nir_bin(L->F, NIR_FSUB, V0, V1, V0);
+                        else if (!strcmp(op, "*=")) nir_bin(L->F, NIR_FMUL, V0, V1, V0);
+                        else if (!strcmp(op, "/=")) nir_bin(L->F, NIR_FDIV, V0, V1, V0);
+                        else l_fail(L, "unsupported float array operation %s", op);
+                    } else if (!strcmp(op, "+=")) nir_bin(L->F, NIR_ADD, V0, V1, V0);
                     else if (!strcmp(op, "-=")) nir_bin(L->F, NIR_SUB, V0, V1, V0);
                     else if (!strcmp(op, "*=")) nir_bin(L->F, NIR_MUL, V0, V1, V0);
                     else if (!strcmp(op, "/=")) call_rt2(L, NRT_IDIV, V0, V1, V0);
@@ -2108,7 +2231,7 @@ static void lower_user_func(LowerCtx *L, NFn *fn) {
     infer_enter_function(prev_fn);
 }
 
-int nir_lower_program(ASTNode *program, NirModule *m) {
+int nir_lower_program(ASTNode *program, NirModule *m, int packed_f64) {
     infer_function_signatures(program);
     nir_module_init(m);
     nir_emit_runtime(m);
@@ -2116,6 +2239,7 @@ int nir_lower_program(ASTNode *program, NirModule *m) {
     LowerCtx L;
     memset(&L, 0, sizeof(L));
     L.M = m;
+    L.packed_f64 = packed_f64;
 
     collect_decls(&L, program);
     collect_top_globals(&L, program);

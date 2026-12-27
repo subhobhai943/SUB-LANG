@@ -36,7 +36,7 @@ class AgentVectors(unittest.TestCase):
         self.check('let x = 😀', 'lexer')
         self.check('let x =', 'parser')
         self.check('println(missing_name)', 'semantic')
-        for call in ('vec_dot([1])', 'vec_dot(1, [2])', 'vec_dot([true], [2])',
+        for call in ('vec_dot([1])', 'gpu_vec_dot([1])', 'vec_dot(1, [2])', 'vec_dot([true], [2])',
                      'vec_dot([1, "text"], [2])', 'vec_dot([], [], [])'):
             with self.subTest(call=call):
                 self.assertIn("vec_dot", self.check(call, 'semantic')["help"])

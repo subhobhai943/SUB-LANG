@@ -155,6 +155,7 @@ static int a64_vreg_dead_after(const NirFunc *f, size_t ip, uint8_t reg) {
             continue;
         case NIR_RET:
             return in->a != reg;
+        case NIR_DOT4_F64: /* Reads both pointers and all four accumulators. */
         case NIR_LABEL:
         case NIR_JMP:
         case NIR_JZ:
@@ -358,6 +359,21 @@ static void emit_func_a64(A64Ctx *C, const NirFunc *f, uint64_t rodata_vaddr) {
             break;
         }
 
+        case NIR_DOT4_F64:
+            /* Two 128-bit NEON multiplies and adds. Avoid FMA to preserve
+               separate rounding of each product and each lane sum. */
+            for (unsigned pair = 0; pair < 2; pair++) {
+                unsigned lo = V3 + pair * 2, hi = lo + 1;
+                emit32(C, 0x3DC00000u | (pair << 10)); /* ldr q0,[x0,#offset] */
+                emit32(C, 0x3DC00021u | (pair << 10)); /* ldr q1,[x1,#offset] */
+                emit32(C, 0x6E61DC00u);                /* fmul v0.2d,v0.2d,v1.2d */
+                emit32(C, 0x9E670002u | (lo << 5));    /* fmov d2,xLo */
+                emit32(C, 0x4E181C02u | (hi << 5));    /* mov v2.d[1],xHi */
+                emit32(C, 0x4E62D400u);                /* fadd v0.2d,v0.2d,v2.2d */
+                emit32(C, 0x9E660000u | lo);           /* fmov xLo,d0 */
+                emit32(C, 0x4E183C00u | hi);           /* mov xHi,v0.d[1] */
+            }
+            break;
         /* IEEE-754 Float64 */
         case NIR_FADD: case NIR_FSUB: case NIR_FMUL: case NIR_FDIV: {
             emit32(C, 0x9E670000u | ((uint32_t)a << 5) | 0u); /* fmov d0, xa */
@@ -500,7 +516,7 @@ int nir_emit_aarch64(const NirModule *m, const char *out_path, char *err, size_t
 static int a64_native_compile_os(ASTNode *program, const char *out_path,
                                  char *err, size_t err_size, int android) {
     NirModule m;
-    if (nir_lower_program(program, &m) != 0) {
+    if (nir_lower_program(program, &m, 1) != 0) {
         if (err && err_size) snprintf(err, err_size, "aarch64 backend: %s", m.err);
         nir_module_free(&m);
         return 1;

@@ -5,7 +5,8 @@ let search = [0.9, 0.4, 0.0, 0.0]
 let calculator = [0.0, 0.0, 0.9, 0.5]
 
 if len(request) != len(search) || len(request) != len(calculator) {
-    throw "Tool and request dimensions must match"
+    println("Tool and request dimensions must match")
+    exit(1)
 }
 
 let search_score = vec_dot(request, search)
