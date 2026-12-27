@@ -190,10 +190,40 @@ prefix. Check lengths explicitly when embeddings must have equal dimensions.
 ./route
 ```
 
-The direct x86-64 backend supports arrays with known integer or float element
-types. It uses SSE2 for pairs of float arrays and converts integers to doubles
-in registers. The interpreter and native scoring loops use constant extra
-space. See [the benchmark](bench/README.md#embedding-dot-product) and
+### CPU and GPU vector scoring
+
+All six direct native CPU targets compile `vec_dot` for known numeric arrays.
+For standalone executables `gpu_vec_dot` uses the same CPU implementation,
+so the binary needs no GPU driver. The CPU reduction uses constant scratch space.
+
+| Native CPU | Float64 dot product |
+| --- | --- |
+| x86-64 and x86-32 | SSE2 packed pairs |
+| AArch64 | NEON packed pairs |
+| ARM32 | VFP scalar arithmetic |
+| RISC-V 64 and 32 | Scalar double-precision instructions |
+
+For GPU execution, use `gpu_vec_dot` with `subi`. It tries a GPU with
+double-precision OpenCL support and falls back to CPU if device discovery,
+kernel compilation, allocation or execution fails. The driver must expose
+OpenCL. Detection by `gpu_info()` alone does not establish kernel support.
+The GPU reduction groups additions differently, so allow for floating-point
+roundoff. For small vectors the CPU may be faster than a device transfer.
+
+```sh
+SUB_GPU_TRACE=1 ./subi tests/agent_vectors.sb
+SUB_DOT_DEVICE=cpu ./subi tests/agent_vectors.sb
+python3 tests/test_dot_devices.py --gpu
+```
+
+The trace reports the actual path for nonempty scores on stderr.
+The last command requires OpenCL execution and fails on fallback.
+To test the kernel on a CPU OpenCL implementation such as PoCL, use
+`python3 tests/test_dot_devices.py --opencl-cpu`. Select the device
+before starting the process. The runtime caches its OpenCL context and
+compiled kernel. Other GPU builtins still compute on the CPU.
+
+See [the benchmark](bench/README.md#embedding-dot-product) and
 [native safety limits](docs/NATIVE_SAFETY.md).
 
 ### 1. Native Compiler (`subc`)

@@ -538,6 +538,22 @@ static void emit_func_x86(X86Ctx *C, const NirFunc *f, uint32_t rodata_vaddr) {
             break;
         }
 
+        case NIR_DOT4_F64:
+            x_mov_r_m(C, X_EAX, X_EBP, vreg_off(V0));
+            x_mov_r_m(C, X_EDX, X_EBP, vreg_off(V1));
+            for (int i = 0; i < 4; i += 2) {
+                /* Unaligned loads. Stack slots run backwards, so swap the
+                   product lanes before accumulating into the adjacent slots. */
+                b8(C, 0x66); b8(C, 0x0F); b8(C, 0x10); emit_mem_disp32(C, 0, X_EAX, 8*i);
+                b8(C, 0x66); b8(C, 0x0F); b8(C, 0x10); emit_mem_disp32(C, 1, X_EDX, 8*i);
+                b8(C, 0x66); b8(C, 0x0F); b8(C, 0x59); b8(C, 0xC1); /* mulpd */
+                b8(C, 0x66); b8(C, 0x0F); b8(C, 0xC6); b8(C, 0xC0); b8(C, 1); /* shufpd */
+                int off = vreg_off(V4 + i);
+                b8(C, 0x66); b8(C, 0x0F); b8(C, 0x10); emit_mem_disp32(C, 1, X_EBP, off);
+                b8(C, 0x66); b8(C, 0x0F); b8(C, 0x58); b8(C, 0xC1); /* addpd */
+                b8(C, 0x66); b8(C, 0x0F); b8(C, 0x11); emit_mem_disp32(C, 0, X_EBP, off);
+            }
+            break;
         /* IEEE-754 Float64 (SSE2 directly from vreg slots!) */
         case NIR_FADD: case NIR_FSUB: case NIR_FMUL: case NIR_FDIV: {
             x_movsd_x_m(C, 0, X_EBP, vreg_off(a));
@@ -701,7 +717,7 @@ int nir_emit_x86(const NirModule *m, const char *out_path, char *err, size_t err
 static int x86_native_compile_os(ASTNode *program, const char *out_path,
                                  char *err, size_t err_size, int android) {
     NirModule m;
-    if (nir_lower_program(program, &m) != 0) {
+    if (nir_lower_program(program, &m, 1) != 0) {
         if (err && err_size) snprintf(err, err_size, "x86-32 backend: %s", m.err);
         nir_module_free(&m);
         return 1;

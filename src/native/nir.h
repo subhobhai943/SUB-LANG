@@ -153,6 +153,7 @@ typedef enum {
     NIR_FLE,
     NIR_FGT,
     NIR_FGE,
+    NIR_DOT4_F64,   /* V3..V6 += four doubles at V0 times four at V1 (packed targets only) */
     /* Linux syscall: args previously placed via NIR_ARG(0..sz-1) */
     NIR_SYSCALL       /* dst = retval, imm32 = NirSyscallId, sz = nargs */
 } NirOp;
@@ -362,7 +363,7 @@ static inline void nir_sys(NirFunc *f, uint8_t dst, NirSyscallId id, int nargs) 
 void nir_emit_runtime(NirModule *m);
 
 /* Lower a parsed & type-inferred SUB AST to a complete NIR module */
-int  nir_lower_program(ASTNode *program, NirModule *m);
+int  nir_lower_program(ASTNode *program, NirModule *m, int packed_f64);
 
 /* Run target-independent NIR optimizations (tree-shaking, constant folding,
    store-load forwarding, algebraic simplification, DCE). */

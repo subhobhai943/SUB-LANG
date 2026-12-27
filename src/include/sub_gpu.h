@@ -1,8 +1,8 @@
 /* ============================================================
    SUB Language - Cross-Platform GPU Compute Subsystem
    Zero mandatory compile-time dependencies: dynamically probes
-   Vulkan, OpenCL, and CUDA at runtime, with a portable CPU
-   vector fallback so programs run cleanly on every architecture.
+   Vulkan, OpenCL, and CUDA at runtime. Dot products can dispatch
+   to an FP64 OpenCL device. Other operations use the CPU.
    ============================================================ */
 
 #ifndef SUB_GPU_H

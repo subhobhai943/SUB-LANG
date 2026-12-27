@@ -138,6 +138,9 @@ static void opt_func_once(NirFunc *f) {
         case NIR_ARG:
             break;
 
+        case NIR_DOT4_F64:
+            for (int r = V3; r <= V6; r++) bs_kill_vreg(&S, r);
+            break;
         case NIR_CALL:
         case NIR_SYSCALL:
             /* Calls clobber all virtual registers, but cannot alias stack locals */

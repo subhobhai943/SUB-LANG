@@ -229,7 +229,8 @@ def handle_linux_syscall(mem, stdout_buf, stderr_buf, nr, a0, a1, a2, a3, abi):
 
 def run_aarch64(mem, entry, max_steps=5_000_000):
     x = [0] * 32  # x[31] = SP
-    d = [0] * 32  # 64-bit FP regs as raw u64
+    d = [0] * 32  # low 64 bits of FP registers
+    high = [0] * 32  # upper half of each NEON register
     x[31] = 0x7FFF0000
     pc = entry
     N = Z = C = V = 0
@@ -262,6 +263,29 @@ def run_aarch64(mem, entry, max_steps=5_000_000):
     for _ in range(max_steps):
         ins = mem.r32(pc)
         npc = pc + 4
+
+        # NEON FP64 packed loads, lane transfers and arithmetic
+        if ins & 0xFFC00000 == 0x3DC00000:  # LDR Qt, [Xn, #imm]
+            addr = rreg((ins >> 5) & 31, True) + ((ins >> 10) & 4095) * 16
+            d[ins & 31], high[ins & 31] = mem.r64(addr), mem.r64(addr + 8)
+            pc = npc
+            continue
+        if ins & 0xFFFFFC00 == 0x4E181C00:  # INS Vd.D[1], Xn
+            high[ins & 31] = rreg((ins >> 5) & 31)
+            pc = npc
+            continue
+        if ins & 0xFFFFFC00 == 0x4E183C00:  # UMOV Xd, Vn.D[1]
+            wreg(ins & 31, high[(ins >> 5) & 31])
+            pc = npc
+            continue
+        packed_op = ins & 0xFFE0FC00
+        if packed_op in (0x6E60DC00, 0x4E60D400):
+            for lanes in (d, high):
+                a = bits_to_f64(lanes[(ins >> 5) & 31])
+                b = bits_to_f64(lanes[(ins >> 16) & 31])
+                lanes[ins & 31] = f64_to_bits(a * b if packed_op == 0x6E60DC00 else a + b)
+            pc = npc
+            continue
 
         # SVC #imm
         if (ins & 0xFFE0001F) == 0xD4000001:
@@ -1326,6 +1350,7 @@ def run_x86_32(mem, entry, max_steps=5_000_000):
     r = [0] * 8
     r[4] = 0x7FFF0000  # ESP
     xmm = [0] * 8      # lower 64 bits of XMM0..7
+    xmm_hi = [0] * 8
     eip = entry
     CF = ZF = SF = OF = PF = 0
     out, err = bytearray(), bytearray()
@@ -1680,6 +1705,23 @@ def run_x86_32(mem, entry, max_steps=5_000_000):
             if op2 == 0x0F:
                 op3 = fetch8()
                 reg, is_reg, loc = decode_modrm()
+                if op3 == 0x10 and not is_reg:  # MOVUPD xmm, m128
+                    xmm[reg], xmm_hi[reg] = mem.r64(loc), mem.r64(loc + 8)
+                    continue
+                if op3 == 0x11 and not is_reg:  # MOVUPD m128, xmm
+                    mem.w64(loc, xmm[reg])
+                    mem.w64(loc + 8, xmm_hi[reg])
+                    continue
+                if op3 == 0xC6 and is_reg:  # SHUFPD
+                    mask = fetch8()
+                    lanes = (xmm, xmm_hi)
+                    xmm[reg], xmm_hi[reg] = lanes[mask & 1][reg], lanes[(mask >> 1) & 1][loc]
+                    continue
+                if op3 in (0x58, 0x59) and is_reg:  # ADDPD / MULPD
+                    for lanes in (xmm, xmm_hi):
+                        a, b = bits_to_f64(lanes[reg]), bits_to_f64(lanes[loc])
+                        lanes[reg] = f64_to_bits(a + b if op3 == 0x58 else a * b)
+                    continue
                 if op3 == 0x2E:  # UCOMISD xmm, xmm/m64
                     a = bits_to_f64(xmm[reg])
                     b = bits_to_f64(xmm[loc] if is_reg else mem.r64(loc))
@@ -1718,6 +1760,8 @@ ARCHES = [
 ]
 
 TEST_CASES = [
+    "tests/agent_vectors.sb",
+    "examples/agent_routing.sb",
     "tests/conformance/01_basics.sb",
     "tests/conformance/02_functions.sb",
     "tests/conformance/03_control_flow.sb",

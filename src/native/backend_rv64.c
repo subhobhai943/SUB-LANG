@@ -502,7 +502,7 @@ int nir_emit_riscv64(const NirModule *m, const char *out_path, char *err, size_t
 
 int rv64_native_compile(ASTNode *program, const char *out_path, char *err, size_t err_size) {
     NirModule m;
-    if (nir_lower_program(program, &m) != 0) {
+    if (nir_lower_program(program, &m, 0) != 0) {
         if (err && err_size) snprintf(err, err_size, "riscv64 backend: %s", m.err);
         nir_module_free(&m);
         return 1;

@@ -4715,7 +4715,10 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
         }
         if (fn && (strcmp(fn, "gpu_vec_add") == 0 || strcmp(fn, "gpu_vec_mul") == 0 ||
                    strcmp(fn, "gpu_vec_dot") == 0)) {
-            if (node->child_count < 2) runtime_error("%s needs two arrays", fn);
+            if (node->child_count != 2) {
+                runtime_error("%s needs two arrays", fn);
+                return NULL_VAL;
+            }
             SubVal av = eval(node->children[0], env);
             SubVal bv = eval(node->children[1], env);
             if (av.type != VAL_ARRAY || !av.arr || bv.type != VAL_ARRAY || !bv.arr) {
@@ -4723,21 +4726,46 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
                 runtime_error("%s requires array arguments", fn);
                 return NULL_VAL;
             }
+            if (av.arr->count < 0 || av.arr->count > av.arr->capacity ||
+                bv.arr->count < 0 || bv.arr->count > bv.arr->capacity) {
+                val_free(av); val_free(bv);
+                runtime_error("%s: invalid array size", fn);
+                return NULL_VAL;
+            }
             size_t n = (size_t)(av.arr->count < bv.arr->count ? av.arr->count : bv.arr->count);
-            double *da = n ? malloc(n * sizeof(double)) : NULL;
-            double *db = n ? malloc(n * sizeof(double)) : NULL;
+            double *da = n ? calloc(n, sizeof(double)) : NULL;
+            double *db = n ? calloc(n, sizeof(double)) : NULL;
+            if (n && (!da || !db || !av.arr->items || !bv.arr->items)) {
+                free(da); free(db);
+                val_free(av); val_free(bv);
+                runtime_error("%s: missing vector storage", fn);
+                return NULL_VAL;
+            }
+            int dot = !strcmp(fn, "gpu_vec_dot");
             for (size_t i = 0; i < n; i++) {
-                SubVal xa = av.arr->items[i], xb = bv.arr->items[i];
-                da[i] = (xa.type == VAL_FLOAT) ? xa.fv : (double)val_as_int(xa);
-                db[i] = (xb.type == VAL_FLOAT) ? xb.fv : (double)val_as_int(xb);
+                const SubVal *x = &av.arr->items[i], *y = &bv.arr->items[i];
+                if (dot && ((x->type != VAL_FLOAT && x->type != VAL_INT) ||
+                            (y->type != VAL_FLOAT && y->type != VAL_INT))) {
+                    free(da); free(db);
+                    val_free(av); val_free(bv);
+                    runtime_error("gpu_vec_dot expects two numeric arrays");
+                    return NULL_VAL;
+                }
+                da[i] = vector_number(x);
+                db[i] = vector_number(y);
             }
             val_free(av); val_free(bv);
-            if (strcmp(fn, "gpu_vec_dot") == 0) {
+            if (dot) {
                 double res = n ? sub_gpu_vec_dot(da, db, n) : 0.0;
                 free(da); free(db);
                 return make_float(res);
             }
-            double *dc = n ? malloc(n * sizeof(double)) : NULL;
+            double *dc = n ? calloc(n, sizeof(double)) : NULL;
+            if (n && !dc) {
+                free(da); free(db);
+                runtime_error("%s: out of memory", fn);
+                return NULL_VAL;
+            }
             if (n) {
                 if (strcmp(fn, "gpu_vec_add") == 0) sub_gpu_vec_add(da, db, dc, n);
                 else                                 sub_gpu_vec_mul(da, db, dc, n);
