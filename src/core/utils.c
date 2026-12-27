@@ -16,6 +16,68 @@
 static const char *g_diag_filename = NULL;
 static const char *g_diag_source   = NULL;
 
+/* Optional machine output for a single --check invocation. Diagnostics are
+   streamed so repeated source errors don't require buffering the whole file. */
+static int json_active, json_count;
+
+static void json_string(const char *text) {
+    putchar('"');
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p == '"' || *p == '\\') putchar('\\');
+        /* Lexer messages can quote a single byte of a multibyte token.
+           Preserve valid UTF-8 paths and escape isolated bytes as U+FFFD. */
+        if (*p >= 0x80) {
+            int len = *p < 0xc2 || *p > 0xf4 ? 0 : *p < 0xe0 ? 2 : *p < 0xf0 ? 3 : 4;
+            for (int i = 1; i < len; i++)
+                if ((p[i] & 0xc0) != 0x80) len = 0;
+            if (len && ((*p == 0xe0 && p[1] < 0xa0) || (*p == 0xed && p[1] >= 0xa0) ||
+                        (*p == 0xf0 && p[1] < 0x90) || (*p == 0xf4 && p[1] >= 0x90)))
+                len = 0;
+            if (len) {
+                fwrite(p, 1, (size_t)len, stdout);
+                p += len - 1;
+            } else fputs("\\ufffd", stdout);
+        } else if (*p < 32) printf("\\u%04x", (unsigned)*p);
+        else putchar(*p);
+    }
+    putchar('"');
+}
+
+void diag_json_begin(void) {
+    json_active = 1;
+    json_count = 0;
+    fputs("{\"diagnostics\":[", stdout);
+}
+
+int diag_json_error(const char *stage, int line, int col, int span,
+                    const char *help, const char *fmt, ...) {
+    if (!json_active) return 0;
+    char msg[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    if (json_count++) putchar(',');
+    printf("{\"stage\":\"%s\",\"file\":", stage);
+    json_string(g_diag_filename ? g_diag_filename : "<stdin>");
+    printf(",\"line\":%d,\"column\":%d,\"length\":%d,\"message\":", line, col, span);
+    json_string(msg);
+    if (help) {
+        fputs(",\"help\":", stdout);
+        json_string(help);
+    }
+    putchar('}');
+    return 1;
+}
+
+void diag_json_end(int ok) {
+    if (!json_active) return;
+    if (!ok && !json_count)
+        diag_json_error("check", 0, 0, 0, NULL, "Check failed; see stderr");
+    printf("],\"ok\":%s}\n", ok ? "true" : "false");
+    json_active = 0;
+}
+
 void diag_set_source(const char *filename, const char *source) {
     g_diag_filename = filename;
     g_diag_source   = source;

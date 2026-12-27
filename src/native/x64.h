@@ -195,6 +195,10 @@ void e_movdqa_x_mem(Buf *b, int xmm, int base, int32_t disp);
 void e_pcmpeqb_x_x(Buf *b, int dst, int src);
 void e_pmovmskb_r_x(Buf *b, int dst_r, int src_x);
 void e_bsf_r_r(Buf *b, int dst, int src);
+void e_movupd_x_mem(Buf *b, int xmm, int base, int32_t disp);
+void e_addpd(Buf *b, int dst, int src);
+void e_mulpd(Buf *b, int dst, int src);
+void e_movhlps(Buf *b, int dst, int src);
 void e_movsd_x_mem(Buf *b, int xmm, int base, int32_t disp);
 void e_movsd_mem_x(Buf *b, int base, int32_t disp, int xmm);
 void e_roundsd(Buf *b, int dst, int src, uint8_t mode); /* SSE4.1 */

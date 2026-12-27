@@ -105,27 +105,29 @@ int lexer_last_error_count(void) {
     return g_lexer_last_error_count;
 }
 
-static void lex_error_at(Lexer *L, int line, int col, int span_len,
-                         const char *help, const char *fmt, ...) {
+static void report_lex_error(Lexer *L, int line, int col, int span_len,
+                             const char *help, const char *fmt, va_list ap) {
     L->error_count++;
-    fprintf(stderr, "[line %d, col %d] Lexer error: ", line, col);
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
+    char msg[1024];
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    if (diag_json_error("lexer", line, col, span_len, help, "%s", msg)) return;
+    fprintf(stderr, "[line %d, col %d] Lexer error: %s\n", line, col, msg);
     diag_print_snippet(line, col, span_len, help);
 }
 
-static void lex_error(Lexer *L, const char *fmt, ...) {
-    L->error_count++;
-    fprintf(stderr, "[line %d, col %d] Lexer error: ", L->line, L->column);
+static void lex_error_at(Lexer *L, int line, int col, int span_len,
+                         const char *help, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    report_lex_error(L, line, col, span_len, help, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
-    diag_print_snippet(L->line, L->column, 1, NULL);
+}
+
+static void lex_error(Lexer *L, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    report_lex_error(L, L->line, L->column, 1, NULL, fmt, ap);
+    va_end(ap);
 }
 
 /* ── Keyword Table ─────────────────────────────────────────── 

@@ -162,6 +162,40 @@ MSVC). Platform handling is resolved at build time rather than assumed:
 
 ## The Three Tools
 
+### Working with coding agents
+
+Check generated SUB source without running the program or writing a binary.
+
+```sh
+printf 'println(vec_dot([1], 42))\n' | ./sub --check --json --stdin --filename route.sb
+./sub --check --json examples/agent_routing.sb
+```
+
+Read one JSON object on stdout. A successful check returns
+`{"diagnostics":[],"ok":true}` and exit status 0. On failure the status is 1
+and each diagnostic includes `stage`, `file`, `line`, `column`, `length`,
+`message` and, when available, `help`. Locations are one-based, with zero for
+unknown locations. Capture stderr separately for supporting messages.
+Checking validates source syntax and semantics. Backend support is checked
+when compiling. Use an isolated workspace for untrusted projects and imports.
+
+[Tool routing](examples/agent_routing.sb) scores precomputed feature vectors
+with `vec_dot(query, candidate)`. The builtin takes two numeric arrays and
+returns a float. It uses their common prefix and returns zero for an empty
+prefix. Check lengths explicitly when embeddings must have equal dimensions.
+
+```sh
+./subi examples/agent_routing.sb
+./subc examples/agent_routing.sb --native -o route
+./route
+```
+
+The direct x86-64 backend supports arrays with known integer or float element
+types. It uses SSE2 for pairs of float arrays and converts integers to doubles
+in registers. The interpreter and native scoring loops use constant extra
+space. See [the benchmark](bench/README.md#embedding-dot-product) and
+[native safety limits](docs/NATIVE_SAFETY.md).
+
 ### 1. Native Compiler (`subc`)
 
 Compiles SUB source code to a standalone native executable:

@@ -374,6 +374,10 @@ void compile_error(const char *message, int line);
 void compile_error_with_col(const char *message, int line, int column);
 
 /* Rich source-context caret diagnostics & typo suggestions */
+void        diag_json_begin(void);
+void        diag_json_end(int ok);
+int         diag_json_error(const char *stage, int line, int col, int span,
+                            const char *help, const char *fmt, ...);
 void        diag_set_source(const char *filename, const char *source);
 void        diag_clear_source(void);
 const char* diag_get_filename(void);

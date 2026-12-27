@@ -383,7 +383,7 @@ static int builtin_fixed_type(const char *name, DataType *out) {
         {"chr", TYPE_STRING}, {"ord", TYPE_INT},
         {"int", TYPE_INT}, {"len", TYPE_INT}, {"floor", TYPE_INT},
         {"ceil", TYPE_INT}, {"round", TYPE_INT},
-        {"float", TYPE_FLOAT}, {"sqrt", TYPE_FLOAT},
+        {"float", TYPE_FLOAT}, {"sqrt", TYPE_FLOAT}, {"vec_dot", TYPE_FLOAT},
         {"print", TYPE_VOID}, {"println", TYPE_VOID}, {"show", TYPE_VOID},
         {"eprint", TYPE_VOID}, {"eprintln", TYPE_VOID},
         {"read_file", TYPE_STRING}, {"sha256", TYPE_STRING}, {"write_file", TYPE_INT},
@@ -1877,6 +1877,115 @@ static void gen_rounding(ASTNode *arg, const char *which) {
     }
 }
 
+/* The interpreter and Rust kernels reduce four lanes in this exact order.
+   Both arguments are evaluated before borrowing either array's data, since
+   evaluating the second may grow the first. No calls occur during the borrow. */
+static void dot_lane(int lane, int offset, const DataType kinds[2]) {
+    for (int i = 0; i < 2; i++) {
+        int base = i ? RSI : RDI;
+        int dst = i ? XMM5 : XMM4;
+        if (kinds[i] == TYPE_FLOAT) {
+            e_movsd_x_mem(T, dst, base, offset);
+        } else {
+            e_mov_r_mem(T, RAX, base, offset);
+            e_cvtsi2sd(T, dst, RAX);
+        }
+    }
+    e_mulsd(T, XMM4, XMM5);
+    e_addsd(T, lane, XMM4);
+}
+
+static void gen_vec_dot(ASTNode *n) {
+    DataType kinds[2];
+    if (n->child_count != 2) {
+        nc_fail(C, "vec_dot expects two numeric arrays (line %d)", n->line);
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        ASTNode *a = n->children[i];
+        kinds[i] = elem_type_of(a);
+        if (ty(a) != TYPE_ARRAY || (kinds[i] != TYPE_FLOAT && kinds[i] != TYPE_INT)) {
+            nc_fail(C, "native vec_dot argument %d requires an int or float array (line %d)",
+                    i + 1, n->line);
+            return;
+        }
+    }
+    gen_expr(n->children[0]);
+    e_push(T, RAX);
+    gen_expr(n->children[1]);
+    e_mov_r_r(T, RSI, RAX);
+    e_pop(T, RDI);
+
+    /* Verify the runtime representation once outside the hot loop. */
+    size_t invalid[2][4];
+    for (int i = 0; i < 2; i++) {
+        int a = i ? RSI : RDI;
+        int count = i ? RDX : RCX;
+        e_test_r_r(T, a, a);
+        invalid[i][0] = e_jcc(T, CC_E);
+        e_mov_r_mem(T, RAX, a, ARR_KIND);
+        e_cmp_r_imm(T, RAX, array_kind(kinds[i]));
+        invalid[i][1] = e_jcc(T, CC_NE);
+        e_mov_r_mem(T, count, a, ARR_COUNT);
+        e_mov_r_mem(T, RAX, a, ARR_CAP);
+        e_cmp_r_r(T, count, RAX);
+        invalid[i][2] = e_jcc(T, CC_A);
+        e_mov_r_mem(T, a, a, ARR_DATA);
+        e_test_r_r(T, a, a);
+        invalid[i][3] = e_jcc(T, CC_E);
+    }
+    e_cmp_r_r(T, RCX, RDX);
+    size_t shorter = e_jcc(T, CC_BE);
+    e_mov_r_r(T, RCX, RDX);
+    here(shorter);
+    for (int i = 0; i < 4; i++) e_xorpd(T, i, i);
+    e_cmp_r_imm(T, RCX, 4);
+    size_t tail = e_jcc(T, CC_B);
+    size_t loop = C->text.len;
+    int packed = kinds[0] == TYPE_FLOAT && kinds[1] == TYPE_FLOAT;
+    if (packed) {
+        /* SSE2 is baseline on x86-64. Arrays need only 8-byte alignment. */
+        for (int i = 0; i < 4; i += 2) {
+            e_movupd_x_mem(T, XMM4, RDI, i * 8);
+            e_movupd_x_mem(T, XMM5, RSI, i * 8);
+            e_mulpd(T, XMM4, XMM5);
+            e_addpd(T, i, XMM4);
+        }
+    } else {
+        for (int i = 0; i < 4; i++) dot_lane(i, i * 8, kinds);
+    }
+    e_add_r_imm(T, RDI, 32);
+    e_add_r_imm(T, RSI, 32);
+    e_sub_r_imm(T, RCX, 4);
+    e_cmp_r_imm(T, RCX, 4);
+    e_patch_rel32(T, e_jcc(T, CC_AE), loop);
+    if (packed) {
+        e_movhlps(T, XMM1, XMM0);
+        e_movhlps(T, XMM3, XMM2);
+    }
+    e_addsd(T, XMM0, XMM1);
+    e_addsd(T, XMM2, XMM3);
+    e_addsd(T, XMM0, XMM2);
+    here(tail);
+    e_test_r_r(T, RCX, RCX);
+    size_t done = e_jcc(T, CC_E);
+    loop = C->text.len;
+    dot_lane(XMM0, 0, kinds);
+    e_add_r_imm(T, RDI, 8);
+    e_add_r_imm(T, RSI, 8);
+    e_sub_r_imm(T, RCX, 1);
+    e_patch_rel32(T, e_jcc(T, CC_NE), loop);
+    here(done);
+    e_movq_r_x(T, RAX, XMM0);
+    size_t success = e_jmp(T);
+    for (int i = 0; i < 2; i++)
+        for (int j = 0; j < 4; j++) here(invalid[i][j]);
+    nc_load_cstr(C, RDI, "vec_dot: invalid numeric array");
+    e_mov_r_imm64(T, RSI, VK_STRING);
+    nc_call_rt(C, RT_THROW);
+    here(success);
+}
+
 static void gen_call(ASTNode *n) {
     const char *fn = n->value;
     if (!fn && n->left && n->left->type == AST_MEMBER_ACCESS &&
@@ -2315,6 +2424,7 @@ static void gen_call(ASTNode *n) {
         return;
     }
 
+    if (!strcmp(fn, "vec_dot")) { gen_vec_dot(n); return; }
     if (!strcmp(fn, "len")) {
         DataType at = ty(a0);
         if (at == TYPE_GENERIC || is_unresolved_obj_read(a0)) {

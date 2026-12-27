@@ -421,6 +421,16 @@ void e_add_mem_r(Buf *b, int base, int32_t disp, int src) {
     modrm_mem(b, src, base, disp);
 }
 
+void e_addpd(Buf *b, int d, int s)    { sse(b, 0x66, 0x58, d, s, 0); }
+void e_mulpd(Buf *b, int d, int s)    { sse(b, 0x66, 0x59, d, s, 0); }
+void e_movhlps(Buf *b, int d, int s) { sse(b, 0, 0x12, d, s, 0); }
+
+void e_movupd_x_mem(Buf *b, int xmm, int base, int32_t disp) {
+    buf_u8(b, 0x66); rex(b, 0, xmm, base);
+    buf_u8(b, 0x0F); buf_u8(b, 0x10);
+    modrm_mem(b, xmm, base, disp);
+}
+
 void e_movsd_x_mem(Buf *b, int xmm, int base, int32_t disp) {
     buf_u8(b, 0xF2); rex(b, 0, xmm, base);
     buf_u8(b, 0x0F); buf_u8(b, 0x10);

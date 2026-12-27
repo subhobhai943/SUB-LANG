@@ -299,6 +299,7 @@ static void print_help(const char *prog) {
     printf("  %s hello.sb js                 # Transpile to JavaScript (hello.js)\n", prog);
     printf("  %s install -g python:torch     # Globally install PyTorch via uv/pip for `import \"python:torch\"`\n", prog);
     printf("  %s install -g sb:./mylib.sb    # Globally install a SUB module for `import \"mylib\"`\n", prog);
+    printf("  %s --check --json --stdin       # Structured diagnostics for agents\n", prog);
     printf("  %s --check hello.sb             # Syntax & semantic check only (no output file)\n", prog);
   printf("  %s hello.sb --help             # Show this help message\n\n", prog);
 }
@@ -464,13 +465,15 @@ static int is_quiet_machine_cmd(int argc, char *argv[]) {
 }
 
 static int run_check_command(int argc, char *argv[]) {
-    int use_stdin = 0;
+    int use_stdin = 0, json = 0;
     const char *input_file = NULL;
     const char *virtual_filename = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--check") == 0) {
             continue;
+        } else if (strcmp(argv[i], "--json") == 0) {
+            json = 1;
         } else if (strcmp(argv[i], "--stdin") == 0) {
             use_stdin = 1;
         } else if (strcmp(argv[i], "--filename") == 0 && i + 1 < argc) {
@@ -482,15 +485,21 @@ static int run_check_command(int argc, char *argv[]) {
 
     char *source = NULL;
     const char *source_path = virtual_filename ? virtual_filename : input_file;
+    if (json) diag_json_begin();
+    diag_set_source(source_path ? source_path : "<stdin>", NULL);
     if (use_stdin) {
         source = read_stdin_all();
     } else if (input_file) {
         source = read_file(input_file);
     } else {
         fprintf(stderr, "Usage: %s --check <input.sb> | --check --stdin [--filename <path>]\n", argv[0]);
+    }
+    if (!source) {
+        diag_json_error("input", 0, 0, 0, NULL, "Cannot read source");
+        diag_json_end(0);
+        diag_clear_source();
         return 1;
     }
-    if (!source) return 1;
 
     diag_set_source(source_path ? source_path : "<stdin>", source);
     int token_count = 0;
@@ -503,6 +512,7 @@ static int run_check_command(int argc, char *argv[]) {
     ASTNode *ast = parser_parse(tokens, token_count);
     module_set_source(NULL);
     if (!ast) {
+        diag_json_end(0);
         diag_clear_source();
         free(source);
         lexer_free_tokens(tokens, token_count);
@@ -510,6 +520,7 @@ static int run_check_command(int argc, char *argv[]) {
     }
 
     int sem_ok = semantic_analyze(ast);
+    diag_json_end(sem_ok && lex_errors == 0);
     diag_clear_source();
     free(source);
     lexer_free_tokens(tokens, token_count);

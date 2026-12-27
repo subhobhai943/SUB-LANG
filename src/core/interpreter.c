@@ -237,6 +237,38 @@ static long long val_as_int(SubVal v) {
 }
 
 
+static double vector_number(const SubVal *v) {
+    return v->type == VAL_FLOAT ? v->fv : (double)val_as_int(*v);
+}
+
+/* Borrow the evaluated arrays only for the reduction. There are no callbacks
+   or mutations here. Keep the same summation order as sub_fast_vec_dot. */
+static int numeric_pair(const SubVal *a, const SubVal *b, double *sum) {
+    if ((a->type != VAL_INT && a->type != VAL_FLOAT) ||
+        (b->type != VAL_INT && b->type != VAL_FLOAT)) return 0;
+    *sum += vector_number(a) * vector_number(b);
+    return 1;
+}
+
+static int array_dot(const SubArray *a, const SubArray *b, double *out) {
+    if (a->count < 0 || a->count > a->capacity ||
+        b->count < 0 || b->count > b->capacity) return 0;
+    size_t n = (size_t)(a->count < b->count ? a->count : b->count);
+    if (n && (!a->items || !b->items)) return 0;
+    double lane[4] = {0};
+    size_t i = 0;
+    for (; n - i >= 4; i += 4) {
+        for (size_t j = 0; j < 4; j++) {
+            if (!numeric_pair(&a->items[i+j], &b->items[i+j], &lane[j])) return 0;
+        }
+    }
+    *out = (lane[0] + lane[1]) + (lane[2] + lane[3]);
+    for (; i < n; i++) {
+        if (!numeric_pair(&a->items[i], &b->items[i], out)) return 0;
+    }
+    return 1;
+}
+
 /* Exception handling state (checked at every eval entry) */
 static SubVal g_exception    = {VAL_NULL, {.iv = 0}, NULL};
 static int    g_exception_thrown = 0;
@@ -3674,19 +3706,29 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
             SubVal av = eval(node->children[0], env);
             SubVal bv = eval(node->children[1], env);
             double res = 0.0;
-            if (av.type == VAL_ARRAY && av.arr && bv.type == VAL_ARRAY && bv.arr) {
+            int arrays = av.type == VAL_ARRAY && av.arr && bv.type == VAL_ARRAY && bv.arr;
+            if (strcmp(fn, "vec_dot") == 0) {
+                if (!arrays || !array_dot(av.arr, bv.arr, &res)) {
+                    val_free(av); val_free(bv);
+                    if (!g_exception_thrown) runtime_error("vec_dot expects two numeric arrays");
+                    return make_float(0);
+                }
+            } else if (arrays) {
                 size_t n = (size_t)(av.arr->count < bv.arr->count ? av.arr->count : bv.arr->count);
                 if (n > 0) {
-                    double *da = malloc(n * sizeof(double));
-                    double *db = malloc(n * sizeof(double));
-                    for (size_t i = 0; i < n; i++) {
-                        SubVal xa = av.arr->items[i], xb = bv.arr->items[i];
-                        da[i] = (xa.type == VAL_FLOAT) ? xa.fv : (double)val_as_int(xa);
-                        db[i] = (xb.type == VAL_FLOAT) ? xb.fv : (double)val_as_int(xb);
+                    double *da = calloc(n, sizeof(double));
+                    double *db = calloc(n, sizeof(double));
+                    if (!da || !db) {
+                        free(da); free(db);
+                        val_free(av); val_free(bv);
+                        runtime_error("vec_cosine: out of memory");
+                        return make_float(0);
                     }
-                    res = (strcmp(fn, "vec_dot") == 0)
-                        ? sub_fast_vec_dot(da, db, n)
-                        : sub_fast_vec_cosine(da, db, n);
+                    for (size_t i = 0; i < n; i++) {
+                        da[i] = vector_number(&av.arr->items[i]);
+                        db[i] = vector_number(&bv.arr->items[i]);
+                    }
+                    res = sub_fast_vec_cosine(da, db, n);
                     free(da); free(db);
                 }
             }
@@ -3699,11 +3741,14 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
             double res = 0.0;
             if (av.type == VAL_ARRAY && av.arr && av.arr->count > 0) {
                 size_t n = (size_t)av.arr->count;
-                double *da = malloc(n * sizeof(double));
-                for (size_t i = 0; i < n; i++) {
-                    SubVal x = av.arr->items[i];
-                    da[i] = (x.type == VAL_FLOAT) ? x.fv : (double)val_as_int(x);
+                double *da = calloc(n, sizeof(double));
+                if (!da) {
+                    val_free(av);
+                    runtime_error("vec_norm: out of memory");
+                    return make_float(0);
                 }
+                for (size_t i = 0; i < n; i++)
+                    da[i] = vector_number(&av.arr->items[i]);
                 res = sub_fast_vec_norm(da, n);
                 free(da);
             }
