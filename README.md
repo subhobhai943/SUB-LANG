@@ -148,7 +148,8 @@ MSVC). Platform handling is resolved at build time rather than assumed:
   otherwise uses the system `cc`, which can be GCC.
 - On hosts with a native emitter, a failed compilation returns a diagnostic.
   To build a program requiring dynamic linking (TLS, databases or FFI),
-  request the host C backend explicitly with `--via-c`.
+  use the [native object bindings](docs/EMBEDDED.md#optional-host-services)
+  or request the host C backend explicitly with `--via-c`.
 - On hosts without a direct emitter, including macOS and BSD, the default
   host build reports and uses `CC` or Clang. Use `--native` to
   require direct output on any host. Explicit `--via-c` honors `CC` and
@@ -195,7 +196,7 @@ prefix. Check lengths explicitly when embeddings must have equal dimensions.
 
 ### WebAssembly and iOS
 
-Compile a callable WebAssembly module with `./subc examples/embedded_router.sb --target wasm32 -o router.wasm` or create a static iPhone and simulator XCFramework with `python3 tools/embedded/ios.py examples/embedded_router.sb`. These targets require Clang. See [embedding SUB](docs/EMBEDDED.md) for JavaScript and Swift examples, tooling and runtime limits.
+Compile a callable WebAssembly module with `./subc examples/embedded_router.sb --target wasm32 -o router.wasm` or create a static iPhone and simulator XCFramework with `python3 tools/embedded/ios.py examples/embedded_router.sb`. Wasm is emitted directly. Object targets use shared LLVM, with a Clang compatibility path for iOS. See [embedding SUB](docs/EMBEDDED.md) for JavaScript and Swift examples, tooling and runtime limits.
 
 ### CPU and GPU vector scoring
 
@@ -260,7 +261,7 @@ linker or C compiler.
 
 Android output is a static command-line ELF executable. The experimental
 RISC-V target has been tested under CPU emulation only. See
-[embedded targets](docs/EMBEDDED.md) for iOS and WebAssembly, which use Clang.
+[embedded targets](docs/EMBEDDED.md) for direct WebAssembly, native Mach-O, COFF and BSD/Linux ELF objects, Windows console linking and optional TLS, database and FFI bindings.
 `--via-c` is host-only and cannot be combined with `--target` or `--native`.
 
 ```bash

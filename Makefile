@@ -171,7 +171,7 @@ COMPILER_OBJ = $(COMPILER_SRC:.c=.o) $(NATIVE_ASM_OBJ)
 COMPILER_TARGET = sub
 
 # Source files for the native compiler (subc).
-NATIVE_COMPILER_SRC = src/compilers/sub_native.c src/native/embedded.c $(NATIVE_BACKEND_SRC) src/core/interpreter.c src/core/foreign.c src/core/sub_tls.c src/core/sub_db.c src/core/sub_gpu.c src/core/vm.c src/core/lexer.c src/core/module.c src/core/parser_enhanced.c src/core/semantic.c src/core/type_system.c src/codegen/codegen.c src/codegen/codegen_db.c src/codegen/codegen_json.c src/codegen/codegen_infer.c src/codegen/codegen_switch.c src/codegen/codegen_globals.c src/codegen/codegen_multilang.c src/codegen/codegen_asm.c src/codegen/codegen_css.c src/codegen/codegen_rust.c src/codegen/codegen_cpp.c src/core/utils.c
+NATIVE_COMPILER_SRC = src/compilers/sub_native.c src/native/embedded.c src/native/wasm.c src/native/object.c $(NATIVE_BACKEND_SRC) src/core/interpreter.c src/core/foreign.c src/core/sub_tls.c src/core/sub_db.c src/core/sub_gpu.c src/core/vm.c src/core/lexer.c src/core/module.c src/core/parser_enhanced.c src/core/semantic.c src/core/type_system.c src/codegen/codegen.c src/codegen/codegen_db.c src/codegen/codegen_json.c src/codegen/codegen_infer.c src/codegen/codegen_switch.c src/codegen/codegen_globals.c src/codegen/codegen_multilang.c src/codegen/codegen_asm.c src/codegen/codegen_css.c src/codegen/codegen_rust.c src/codegen/codegen_cpp.c src/core/utils.c
 NATIVE_COMPILER_OBJ = $(NATIVE_COMPILER_SRC:.c=.o) $(NATIVE_ASM_OBJ)
 NATIVE_COMPILER_TARGET = subc
 

@@ -9,8 +9,9 @@ import { loadSub } from '../tools/embedded/sub.mjs';
 const tmp = mkdtempSync(join(tmpdir(), 'SUB embedded '));
 const binary = join(tmp, 'program.wasm');
 function compile(source, ...flags) {
-  const result = spawnSync('./subc', [source, '--target', 'wasm32', '-o', binary, ...flags],
-                           {encoding: 'utf8', timeout: 180000});
+  const result = spawnSync('./subc', [source, '--native', '--target', 'wasm32', '-o', binary, ...flags],
+                           {encoding: 'utf8', timeout: 30000,
+                            env: {...process.env, PATH: tmp, SUB_CLANG: 'missing', SUB_LLVM: 'missing'}});
   assert.equal(result.status, 0, result.stderr || String(result.error));
   const bytes = readFileSync(binary);
   const module = new WebAssembly.Module(bytes);

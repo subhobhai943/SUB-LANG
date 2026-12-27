@@ -62,12 +62,15 @@ void print_usage_native(const char *prog_name) {
     printf("                       x86_64-android  (amd64-android)\n");
     printf("                       x86-android     (i386-android)\n");
     printf("                       riscv64-android (rv64-android, experimental)\n\n");
-    printf("  Embedded targets (Clang, plus wasm-ld for WebAssembly):\n");
+    printf("  Direct WebAssembly and native objects (objects require shared LLVM):\n");
     printf("                       wasm32 (wasm)       standalone .wasm module\n");
     printf("                       arm64-ios (ios)     iOS device .o\n");
     printf("                       arm64-ios-simulator or x86_64-ios-simulator .o\n");
-    printf("Optimization (--via-c and embedded targets):\n");
-    printf("  -O0 -O1 -O2 -O3    Passed through to the C compiler\n\n");
+    printf("                       arm64-macos, x86_64-macos, arm64-windows, x86-windows\n");
+    printf("                       {x86_64,aarch64}-{freebsd,netbsd,openbsd}, x86_64-dragonfly\n");
+    printf("                       <cpu>-linux-object (see docs/EMBEDDED.md)\n");
+    printf("Optimization (--via-c and native objects):\n");
+    printf("  -O0 -O1 -O2 -O3    Optimization level\n\n");
     printf("Debug:\n");
     printf("  -v, --verbose      Verbose output\n\n");
     printf("Examples:\n");
@@ -234,6 +237,30 @@ typedef struct {
 
 static const EmbeddedTarget *embedded_target(const char *name) {
     static const EmbeddedTarget targets[] = {
+        {"arm64-macos", "arm64-apple-macos11", ".o"},
+        {"x86_64-macos", "x86_64-apple-macos11", ".o"},
+        {"arm64-windows", "aarch64-pc-windows-msvc", ".obj"},
+        {"aarch64-windows", "aarch64-pc-windows-msvc", ".obj"},
+        {"x86-windows", "i686-pc-windows-msvc", ".obj"},
+        {"x86_64-freebsd", "x86_64-unknown-freebsd", ".o"},
+        {"aarch64-freebsd", "aarch64-unknown-freebsd", ".o"},
+        {"x86_64-openbsd", "x86_64-unknown-openbsd", ".o"},
+        {"aarch64-openbsd", "aarch64-unknown-openbsd", ".o"},
+        {"x86_64-netbsd", "x86_64-unknown-netbsd", ".o"},
+        {"aarch64-netbsd", "aarch64-unknown-netbsd", ".o"},
+        {"x86_64-dragonfly", "x86_64-unknown-dragonfly", ".o"},
+        {"mips-linux-object", "mips-unknown-linux-gnu", ".o"},
+        {"mipsel-linux-object", "mipsel-unknown-linux-gnu", ".o"},
+        {"mips64-linux-object", "mips64-unknown-linux-gnu", ".o"},
+        {"mips64el-linux-object", "mips64el-unknown-linux-gnu", ".o"},
+        {"powerpc-linux-object", "powerpc-unknown-linux-gnu", ".o"},
+        {"powerpc64-linux-object", "powerpc64-unknown-linux-musl", ".o"},
+        {"powerpc64le-linux-object", "powerpc64le-unknown-linux-gnu", ".o"},
+        {"loongarch64-linux-object", "loongarch64-unknown-linux-gnu", ".o"},
+        {"s390x-linux-object", "s390x-unknown-linux-gnu", ".o"},
+        {"sparc64-linux-object", "sparcv9-unknown-linux-gnu", ".o"},
+        {"x86_64-linux-object", "x86_64-unknown-linux-gnu", ".o"},
+        {"aarch64-linux-object", "aarch64-unknown-linux-gnu", ".o"},
         {"wasm", "wasm32-unknown-unknown", ".wasm"},
         {"wasm32", "wasm32-unknown-unknown", ".wasm"},
         {"ios", "arm64-apple-ios15.0", ".o"},
@@ -250,9 +277,19 @@ static const EmbeddedTarget *embedded_target(const char *name) {
 }
 
 int emit_embedded_c(ASTNode *program, FILE *out);
+int object_available(void);
+int object_compile(ASTNode *, const char *, const char *, int);
+int wasm_compile(ASTNode *program, const char *path);
+
+static bool use_object_backend(const EmbeddedTarget *target) {
+    return !strstr(target->triple, "-ios") || object_available() || getenv("SUB_LLVM");
+}
 
 static int build_embedded(ASTNode *ast, const EmbeddedTarget *target,
                           const char *out, int level) {
+    if (!strcmp(target->suffix, ".wasm")) return wasm_compile(ast,out);
+    if (use_object_backend(target))
+        return object_compile(ast,target->triple,out,level);
     FILE *src = tmpfile();
     if (!src) { perror("Cannot open temporary compiler input"); return 1; }
     if (!emit_embedded_c(ast, src) || fflush(src) || fseek(src, 0, SEEK_SET)) {
@@ -266,14 +303,7 @@ static int build_embedded(ASTNode *ast, const EmbeddedTarget *target,
     const char *argv[22] = {cc,"-target",target->triple,"-std=c11",
         "-ffreestanding","-fno-math-errno","-ffp-contract=off",opts[level]};
     int n = 8;
-    if (!strcmp(target->suffix, ".wasm")) {
-        argv[n++] = "-nostdlib";
-        argv[n++] = "-mbulk-memory";
-        argv[n++] = "-Wl,--no-entry,--export-memory,-z,stack-size=2097152";
-        argv[n++] = "-Wl,--export=sub_run,--export=sub_input,--export=sub_output,--export=sub_output_len";
-    } else {
-        argv[n++] = "-c";
-    }
+    argv[n++] = "-c";
     argv[n++] = "-o"; argv[n++] = out;
     argv[n++] = "-x"; argv[n++] = "c"; argv[n++] = "-";
     int rc = invoke_cc(argv, src);
@@ -365,10 +395,12 @@ int compile_to_native(const char *input_file, const char *output_name,
     int used_native = 0;
 
     if (embedded) {
-        if (backend != BACKEND_AUTO)
-            fprintf(stderr, "Embedded targets select their own backend. Omit --native and --via-c.\n");
-        else
+        if (backend == BACKEND_NATIVE && strcmp(embedded->suffix, ".wasm") &&
+            !use_object_backend(embedded)) {
+            fprintf(stderr, "--native requires shared LLVM for iOS. Set SUB_LLVM.\n");
+        } else {
             rc = build_embedded(ast, embedded, out_with_ext, opt_level);
+        }
     } else if (backend == BACKEND_VIA_C) {
         rc = build_via_c(ast, out_with_ext, verbose, opt_level, sub_host_cc());
     } else if (needs_host_compiler(backend)) {
@@ -742,9 +774,11 @@ int main(int argc, char *argv[]) {
     derive_output_name(input_file, user_out, output_name, sizeof(output_name));
 
     if (verbose) {
+        const EmbeddedTarget *t = embedded_target(g_native_target);
         printf("[Input]   %s\n", input_file);
         printf("[Mode]    %s\n",
-               embedded_target(g_native_target) ? "embedded module via Clang" :
+               t && !strcmp(t->suffix, ".wasm") ? "direct WebAssembly" :
+               t ? (use_object_backend(t) ? "native object via LLVM" : "iOS compatibility via Clang") :
                (backend == BACKEND_VIA_C || needs_host_compiler(backend))
                    ? "C backend + host compiler" :
                "direct machine code");

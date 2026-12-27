@@ -1,0 +1,14 @@
+let db = sqlite_open(":memory:")
+if db < 0 {
+    println(db_last_error())
+    exit(1)
+}
+let created = db_exec(db, "CREATE TABLE items (id INTEGER)")
+if created.ok {
+    let inserted = db_exec(db, "INSERT INTO items VALUES (42)")
+    if inserted.ok {
+        let rows = db_query(db, "SELECT id FROM items")
+        println(rows[0].id)
+    }
+}
+db_close(db)
