@@ -1165,7 +1165,7 @@ static DataType gen_expr(LowerCtx *L, ASTNode *n) {
             nir_imm(L->F, V0, 0);
             return TYPE_NULL;
         }
-        int64_t iv = n->value ? strtoll(n->value, NULL, 0) : 0;
+        int64_t iv = n->value ? sub_parse_int_literal(n->value) : 0;
         nir_imm(L->F, V0, iv);
         return TYPE_INT;
     }
@@ -1685,7 +1685,7 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
                 ((cond->right->type == AST_LITERAL && cond->right->data_type == TYPE_INT && cond->right->value) ||
                  (cond->right->type == AST_IDENTIFIER && cond->right->value))) {
                 int bound_is_imm = (cond->right->type == AST_LITERAL);
-                int64_t bound_imm = bound_is_imm ? strtoll(cond->right->value, NULL, 0) : 0;
+                int64_t bound_imm = bound_is_imm ? sub_parse_int_literal(cond->right->value) : 0;
                 NVar *bound_var = bound_is_imm ? NULL : loc_find(L, cond->right->value);
                 if (bound_is_imm || (bound_var && bound_var->type == TYPE_INT && strcmp(bound_var->name, iv->name) != 0)) {
                     typedef struct { NVar *var; int64_t a; int64_t b; } NirAcc;
@@ -1720,13 +1720,13 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
                             if (!delta || delta->type != AST_LITERAL || delta->data_type != TYPE_INT || !delta->value) {
                                 ok = 0; break;
                             }
-                            iv_step += sign * strtoll(delta->value, NULL, 0);
+                            iv_step += sign * sub_parse_int_literal(delta->value);
                             continue;
                         }
                         /* Match simple linear expressions in iv: c, iv, iv +/- c, c * iv, or leaf call */
                         int64_t a = 0, b = 0;
                         if (delta && delta->type == AST_LITERAL && delta->data_type == TYPE_INT && delta->value) {
-                            a = 0; b = strtoll(delta->value, NULL, 0);
+                            a = 0; b = sub_parse_int_literal(delta->value);
                         } else if (delta && delta->type == AST_IDENTIFIER && delta->value && strcmp(delta->value, iv->name) == 0) {
                             a = 1; b = 0;
                         } else if (delta && delta->type == AST_CALL_EXPR && delta->value) {
@@ -1752,7 +1752,7 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
                                        delta->children[0]->value && strcmp(delta->children[0]->value, iv->name) == 0 &&
                                        delta->children[1] && delta->children[1]->type == AST_LITERAL &&
                                        delta->children[1]->data_type == TYPE_INT && delta->children[1]->value) {
-                                int64_t k = strtoll(delta->children[1]->value, NULL, 0);
+                                int64_t k = sub_parse_int_literal(delta->children[1]->value);
                                 if (!strcmp(re->value, "+"))      { a = 1; b = k; }
                                 else if (!strcmp(re->value, "-")) { a = 1; b = -k; }
                                 else if (!strcmp(re->value, "*")) { a = k; b = 0; }
@@ -2099,7 +2099,7 @@ static int nir_match_self_sub(ASTNode *e, const char *fn_name, const char *pname
         strcmp(a->left->value, pname) != 0 ||
         !a->right || a->right->type != AST_LITERAL || a->right->data_type != TYPE_INT || !a->right->value)
         return 0;
-    int64_t d = strtoll(a->right->value, NULL, 0);
+    int64_t d = sub_parse_int_literal(a->right->value);
     if (d < 1 || d > 1000000) return 0;
     *out_d = d;
     return 1;
@@ -2124,7 +2124,7 @@ static int try_lower_recursive_binadd_nir(LowerCtx *L, NFn *fn) {
         strcmp(cond->left->value, pname) != 0 ||
         !cond->right || cond->right->type != AST_LITERAL || cond->right->data_type != TYPE_INT || !cond->right->value)
         return 0;
-    int64_t c_imm = strtoll(cond->right->value, NULL, 0);
+    int64_t c_imm = sub_parse_int_literal(cond->right->value);
     int64_t c_le;
     if (!strcmp(cond->value, "<="))     c_le = c_imm;
     else if (!strcmp(cond->value, "<")) c_le = c_imm - 1;
@@ -2140,7 +2140,7 @@ static int try_lower_recursive_binadd_nir(LowerCtx *L, NFn *fn) {
     if (be->type == AST_IDENTIFIER && be->value && strcmp(be->value, pname) == 0) {
         base_is_param = 1;
     } else if (be->type == AST_LITERAL && be->data_type == TYPE_INT && be->value) {
-        base_k = strtoll(be->value, NULL, 0);
+        base_k = sub_parse_int_literal(be->value);
     } else return 0;
 
     ASTNode *re = s2->right ? s2->right : (s2->left ? s2->left : s2->body);

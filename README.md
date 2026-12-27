@@ -190,6 +190,10 @@ prefix. Check lengths explicitly when embeddings must have equal dimensions.
 ./route
 ```
 
+### WebAssembly and iOS
+
+Compile a callable WebAssembly module with `./subc examples/embedded_router.sb --target wasm32 -o router.wasm` or create a static iPhone and simulator XCFramework with `python3 tools/embedded/ios.py examples/embedded_router.sb`. These targets require Clang. See [embedding SUB](docs/EMBEDDED.md) for JavaScript and Swift examples, tooling and runtime limits.
+
 ### CPU and GPU vector scoring
 
 All six direct native CPU targets compile `vec_dot` for known numeric arrays.
