@@ -404,10 +404,14 @@ int compile_to_native(const char *input_file, const char *output_name,
     } else if (backend == BACKEND_VIA_C) {
         rc = build_via_c(ast, out_with_ext, verbose, opt_level, sub_host_cc());
     } else if (needs_host_compiler(backend)) {
-        /* A host without an emitter can use Clang. Do not silently select
-           a system cc that may be GCC, or retry failed direct builds. */
+        /* GCC is the Windows host toolchain. Other hosts without an
+           emitter default to Clang unless CC is set. */
+#ifdef _WIN32
+        const char *cc = sub_host_cc();
+#else
         const char *cc = getenv("CC");
         if (!cc || !*cc) cc = "clang";
+#endif
         fprintf(stderr, "No native host emitter. Building via C with %s. "
                         "Use --native to require direct output.\n", cc);
         rc = build_via_c(ast, out_with_ext, verbose, opt_level, cc);

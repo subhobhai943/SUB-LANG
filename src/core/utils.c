@@ -817,6 +817,8 @@ const char* sub_host_cc(void) {
     if (env && *env) return env;
 #if defined(__APPLE__)
     return "clang";
+#elif defined(_WIN32)
+    return "gcc";
 #else
     return "cc";
 #endif

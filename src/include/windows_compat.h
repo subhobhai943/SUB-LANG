@@ -81,8 +81,8 @@ static inline void sub_console_init_utf8(void) {}
         static inline char* sub_strndup_compat(const char* s, size_t n) {
             if (!s) return NULL;
 
-            size_t len = strlen(s);
-            if (n < len) len = n;
+            size_t len = 0;
+            while (len < n && s[len]) len++;
 
             char* result = (char*)malloc(len + 1);
             if (!result) return NULL;
@@ -109,8 +109,8 @@ static inline void sub_console_init_utf8(void) {}
             static inline char* strndup(const char* s, size_t n) {
                 if (!s) return NULL;
 
-                size_t len = strlen(s);
-                if (n < len) len = n;
+                size_t len = 0;
+                while (len < n && s[len]) len++;
 
                 char* result = (char*)malloc(len + 1);
                 if (!result) return NULL;

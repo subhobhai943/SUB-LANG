@@ -83,17 +83,21 @@ def check_suffix(actual, expected, label):
     return False
 
 
-def run(cmd, cwd=None):
+def run(cmd, cwd=None, *, merge_stderr=True):
     try:
         result = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, text=True,
+                                 stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+                                 text=True,
                                  encoding="utf-8", errors="replace", timeout=30)
         # On Windows the C runtime writes "\n" as "\r\n", so every expected
         # value in this file - written with "\n" - failed to match even when
         # the program was correct. The line ending is not part of what the
         # program means, so it is normalised away rather than duplicated
         # into every fixture.
-        return result.returncode, result.stdout.replace("\r\n", "\n")
+        output = result.stdout
+        if result.returncode and result.stderr:
+            output += result.stderr
+        return result.returncode, output.replace("\r\n", "\n")
     except (subprocess.TimeoutExpired, OSError) as e:
         return 1, str(e)
 
@@ -128,7 +132,7 @@ CXX_BIN = first_available_tool("CXX", ("g++", "c++", "clang++"))
 
 
 def test_interpreter(sb_file, expected):
-    rc, out = run([SUBI, sb_file])
+    rc, out = run([SUBI, sb_file], merge_stderr=False)
     label = f"subi: {os.path.basename(sb_file)}"
     if rc != 0:
         fail(label, f"exit {rc}: {out}")

@@ -1,5 +1,15 @@
 # SUB Language Compiler Makefile
 
+# GNU Make launched from PowerShell or cmd has no POSIX shell utilities.
+ifeq ($(OS),Windows_NT)
+    ifeq ($(MSYSTEM),)
+        WINDOWS_SHELL = yes
+    endif
+    ifeq ($(origin CC),default)
+        CC = gcc
+    endif
+endif
+
 # Use the system C compiler or respect CC from the environment.
 CC ?= cc
 
@@ -14,9 +24,13 @@ LDFLAGS = -lm
 # runners (e.g. x86-64-v3 / AVX2 / AVX-512 servers or newer macOS hosts) must
 # run on older user hardware without SIGILL or OS-version mismatches. Callers
 # who want a host-tuned local build can override via `make ARCH_CFLAGS=...`.
-UNAME_S := $(shell uname -s)
-UNAME_M := $(shell uname -m)
-CC_TARGET := $(shell $(CC) -dumpmachine 2>/dev/null)
+ifeq ($(WINDOWS_SHELL),yes)
+    CC_TARGET := $(shell $(CC) -dumpmachine)
+else
+    UNAME_S := $(shell uname -s)
+    UNAME_M := $(shell uname -m)
+    CC_TARGET := $(shell $(CC) -dumpmachine 2>/dev/null)
+endif
 TARGET_ARCH := $(if $(CC_TARGET),$(CC_TARGET),$(UNAME_M))
 IS_DARWIN := $(if $(findstring darwin,$(CC_TARGET)),yes,$(if $(CC_TARGET),,$(if $(filter Darwin,$(UNAME_S)),yes,)))
 
@@ -62,8 +76,15 @@ LINK_CFLAGS = $(LINK_ARCH_CFLAGS) $(filter -fsanitize=% -g% -Wl% -fuse-ld=% -sta
 # USE_RUST=0:              force the portable C11 fallback.
 USE_RUST ?= auto
 RUST_TARGET ?=
-HAS_CARGO := $(shell command -v cargo 2>/dev/null)
-RUSTC_HOST := $(shell rustc -vV 2>/dev/null | sed -n 's/^host: //p')
+ifneq ($(USE_RUST),0)
+    ifeq ($(WINDOWS_SHELL),yes)
+        HAS_CARGO := $(shell cmd.exe /d /c "where.exe cargo 2>NUL")
+        RUSTC_HOST := $(filter %-windows-gnu %-windows-msvc %-windows-gnullvm,$(shell cmd.exe /d /c "rustc -vV 2>NUL"))
+    else
+        HAS_CARGO := $(shell command -v cargo 2>/dev/null)
+        RUSTC_HOST := $(shell rustc -vV 2>/dev/null | sed -n 's/^host: //p')
+    endif
+endif
 RUST_EFFECTIVE_TARGET := $(if $(RUST_TARGET),$(RUST_TARGET),$(RUSTC_HOST))
 
 # Detect whether the Rust target matches the C compiler's target arch & ABI
@@ -184,7 +205,12 @@ INTERP_TARGET = subi
 # cross build (e.g. x86_64-w64-mingw32-gcc on Linux) picks up the right
 # define and .exe names instead of inheriting the host's Linux settings.
 ifneq (,$(findstring mingw,$(CC_TARGET)))
-    CFLAGS += -DWINDOWS
+    CFLAGS += -DWINDOWS -D__USE_MINGW_ANSI_STDIO=1
+    ifeq ($(CC_TARGET),mingw32)
+        # MinGW.org's snprintf supports C99 formats, but GCC 6 checks the
+        # builtin against the old MSVCRT format rules.
+        CFLAGS += -fno-builtin-snprintf
+    endif
     LDFLAGS += -static -lws2_32
     COMPILER_TARGET = sub.exe
     NATIVE_COMPILER_TARGET = subc.exe
@@ -233,7 +259,11 @@ all: compiler native_compiler interpreter
 	@echo "Interpreter:         ./$(INTERP_TARGET)"
 
 $(SUB_RUST_LIB): $(SUB_RUST_SRC)
+ifeq ($(WINDOWS_SHELL),yes)
+	@set "RUSTFLAGS=$(strip $(RUST_CPU_FLAGS) $(RUSTFLAGS))"&& cargo build --release $(CARGO_TARGET_FLAG)
+else
 	$(RUST_ENV_PREFIX) RUSTFLAGS="$(RUST_CPU_FLAGS) $(RUSTFLAGS)" cargo build --release $(CARGO_TARGET_FLAG)
+endif
 
 rust-test:
 	cargo test

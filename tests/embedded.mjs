@@ -50,9 +50,10 @@ try {
     const execute = await loadSub(compile(path));
     const actual = execute();
     assert.equal(actual.status, ref.status, path);
+    const expectedOutput = ref.stdout.replaceAll('\r\n', '\n');
     // The embedded ABI collects both output streams in one buffer.
-    if (!ref.status) assert.equal(actual.output, ref.stdout, path);
-    else assert.ok(actual.output.startsWith(ref.stdout + 'RuntimeError:'), path);
+    if (!ref.status) assert.equal(actual.output, expectedOutput, path);
+    else assert.ok(actual.output.startsWith(expectedOutput + 'RuntimeError:'), path);
     assert.deepEqual(execute(), actual, path);
     console.log('PASS', path);
   }

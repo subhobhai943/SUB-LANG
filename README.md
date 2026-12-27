@@ -146,14 +146,19 @@ MSVC). Platform handling is resolved at build time rather than assumed:
 - Build the compiler itself with a C toolchain. `make CC=clang USE_RUST=0`
   selects Clang and the portable runtime. The Makefile respects `CC` and
   otherwise uses the system `cc`, which can be GCC.
+- In Windows PowerShell or Command Prompt, run `make` with GNU Make and
+  MinGW's `gcc` on `PATH`. The build produces `sub.exe`, `subc.exe`, and
+  `subi.exe`. Use a 64-bit MinGW toolchain for direct Windows x86-64 builds
+  without a target flag.
 - On hosts with a native emitter, a failed compilation returns a diagnostic.
   To build a program requiring dynamic linking (TLS, databases or FFI),
   use the [native object bindings](docs/EMBEDDED.md#optional-host-services)
   or request the host C backend explicitly with `--via-c`.
 - On hosts without a direct emitter, including macOS and BSD, the default
-  host build reports and uses `CC` or Clang. Use `--native` to
+  host build reports and uses `CC`, defaulting to GCC on Windows and Clang
+  elsewhere. Use `--native` to
   require direct output on any host. Explicit `--via-c` honors `CC` and
-  defaults to `clang` on Apple platforms and `cc` elsewhere.
+  defaults to `gcc` on Windows, `clang` on Apple platforms, and `cc` elsewhere.
 
   ```bash
   CC=clang ./subc hello.sb --via-c -o hello

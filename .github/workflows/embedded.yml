@@ -14,7 +14,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y clang llvm-18-dev lld-18
       - run: make -j4 USE_RUST=0 subc subi
       - run: node tests/embedded.mjs
-      - run: PATH=/usr/lib/llvm-18/bin:$PATH CC=clang SUB_LLVM=/usr/lib/llvm-18/lib/libLLVM.so python3 tests/test_objects.py
+      - name: Test native objects with LLVM 18
+        run: |
+          llvm_library=$(dpkg-query -L libllvm18 | awk '/\/libLLVM[^/]*\.so(\.[0-9.]+)?$/ && !found { print; found = 1 }')
+          test -f "$llvm_library"
+          PATH="/usr/lib/llvm-18/bin:$PATH" CC=clang SUB_LLVM="$llvm_library" python3 tests/test_objects.py
 
   ios:
     runs-on: macos-latest
