@@ -1,0 +1,12 @@
+# Reuse two 768-dimensional vectors. Print a checksum to keep all work live.
+let query = [1.0]
+let candidate = [0.5]
+for i in range(767) {
+    push(query, 1.0)
+    push(candidate, 0.5)
+}
+let score = 0.0
+for i in range(100000) {
+    score += vec_dot(query, candidate)
+}
+println(score)

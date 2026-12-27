@@ -87,3 +87,20 @@ A safe-native release needs negative ownership tests, deterministic drop tests,
 allocator overflow/OOM tests, bounds tests, FFI lifetime tests and backend
 conformance. Run both emulator checks and real OS/hardware checks. Only then
 publish specific safety and performance claims for the tested target matrix.
+
+## Vector scoring boundary
+
+The direct x86-64 `vec_dot` emitter evaluates both operands before loading
+their data pointers. It verifies non-null headers and storage, expected
+numeric kinds and counts within capacity. Both inputs remain read-only
+throughout the loop. The common prefix length bounds the four-element
+loads and the scalar remainder. There are no calls or allocations in the
+reduction, so code in the second argument cannot invalidate an already
+borrowed data pointer by growing the first array.
+
+The interpreter keeps the evaluated arrays alive and checks numeric tags
+as it reads pairs. Neither implementation copies the input arrays to
+temporary buffers for the reduction. These checks rely on the runtime
+providing valid array headers, allocation sizes and tags. They do not
+prove alias or lifetime safety elsewhere, validate arbitrary FFI pointers
+or support concurrent mutation. SUB still lacks a general borrow checker.

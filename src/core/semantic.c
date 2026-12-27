@@ -14,6 +14,7 @@ static int g_semantic_error_count = 0;
 // Semantic error reporting wrappers that track error count
 static void semantic_report_error_ex(const char *msg, int line, int col, int span_len, const char *help) {
     g_semantic_error_count++;
+    if (diag_json_error("semantic", line, col, span_len, help, "%s", msg)) return;
     if (col > 0) {
         fprintf(stderr, "[line %d, col %d] Semantic error: %s\n", line, col, msg);
     } else {
@@ -754,7 +755,35 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     node->data_type = TYPE_BOOL;
                     return TYPE_BOOL;
                 }
-                if (fn_name && (strcmp(fn_name, "vec_dot") == 0 || strcmp(fn_name, "gpu_vec_dot") == 0 ||
+                if (fn_name && strcmp(fn_name, "vec_dot") == 0) {
+                    const char *hint = "Use vec_dot(query, candidate) with two numeric arrays.";
+                    if (node->child_count != 2)
+                        semantic_report_error_ex("vec_dot expects two arguments", node->line,
+                                                 node->column, 7, hint);
+                    for (int i = 0; i < node->child_count; i++) {
+                        ASTNode *arg = node->children[i];
+                        DataType type = check_expression_type(arg, table);
+                        if (type != TYPE_ARRAY && type != TYPE_UNKNOWN && type != TYPE_AUTO &&
+                            type != TYPE_GENERIC) {
+                            semantic_report_error_ex("vec_dot expects an array", arg->line,
+                                                     arg->column, 1, hint);
+                        } else if (arg->type == AST_ARRAY_LITERAL) {
+                            for (int j = 0; j < arg->child_count; j++) {
+                                ASTNode *item = arg->children[j];
+                                DataType t = item->data_type;
+                                if (t == TYPE_STRING || t == TYPE_BOOL || t == TYPE_NULL ||
+                                    t == TYPE_ARRAY || t == TYPE_OBJECT) {
+                                    semantic_report_error_ex("vec_dot expects numeric elements",
+                                                             item->line, item->column, 1, hint);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    node->data_type = TYPE_FLOAT;
+                    return TYPE_FLOAT;
+                }
+                if (fn_name && (strcmp(fn_name, "gpu_vec_dot") == 0 ||
                                 strcmp(fn_name, "vec_norm") == 0 ||
                                 strcmp(fn_name, "vec_cosine") == 0)) {
                     for (int i = 0; i < node->child_count; i++)

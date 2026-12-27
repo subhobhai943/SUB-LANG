@@ -193,3 +193,19 @@ Run under ASAN to check for leaks:
 gcc -fsanitize=address -g -o subi_asan ...
 ASAN_OPTIONS=abort_on_error=1:halt_on_error=1 ./subi_asan program.sb
 ```
+
+## Embedding dot product
+
+On x86-64 Linux with a built `subc` and GCC 9 or later, run
+`python3 bench/embedding.py`. The benchmark compares direct native SUB with
+GCC `-O3 -march=x86-64`. Both programs reuse two 768-element double arrays
+for 100,000 dot products with a four-lane reduction. The C control uses
+`noipa` to keep GCC from hoisting the repeated call out of the loop.
+
+Each program must print 38,400,000. After one warm-up per program, the
+script alternates execution order and reports seven user CPU time samples
+and their median. Times include startup and vector construction, exclude
+compilation and kernel time, and can vary on shared hosts. The C control
+uses stack arrays while SUB grows its arrays in the native arena.
+This measures one operation on cache-resident data. It does not measure
+model inference, allocation throughput or end-to-end agent latency.

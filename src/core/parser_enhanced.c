@@ -165,12 +165,6 @@ static void parser_error(ParserState *state, const char *fmt, ...) {
 
     int line = tok ? tok->line : 0;
     int col  = tok ? tok->column : 0;
-    fprintf(stderr, "[line %d, col %d] Parse error", line, col);
-    if (tok && tok->value) {
-        fprintf(stderr, " near '%s'", tok->value);
-    }
-    fprintf(stderr, ": %s\n", msg);
-
     const char *help = NULL;
     if (tok && tok->type == TOKEN_EOF) {
         if (strstr(msg, "'}'")) help = "check for an unclosed '{' block above";
@@ -181,7 +175,14 @@ static void parser_error(ParserState *state, const char *fmt, ...) {
     }
 
     int span = (tok && tok->value && tok->value[0]) ? (int)strlen(tok->value) : 1;
-    diag_print_snippet(line, col, span, help);
+    if (!diag_json_error("parser", line, col, span, help, "%s", msg)) {
+        fprintf(stderr, "[line %d, col %d] Parse error", line, col);
+        if (tok && tok->value) {
+            fprintf(stderr, " near '%s'", tok->value);
+        }
+        fprintf(stderr, ": %s\n", msg);
+        diag_print_snippet(line, col, span, help);
+    }
 
     if (!state->panic_mode) {
         state->panic_mode = 1;
