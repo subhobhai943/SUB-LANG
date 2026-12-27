@@ -7,7 +7,18 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define TokenType SubWin32TokenType
 #include <windows.h>
+#undef TokenType
+#undef ERROR
+#undef CONST
+#undef IN
+#undef OUT
+#undef DELETE
+#undef VOID
+#undef interface
 #define symbol(h, n) GetProcAddress((HMODULE)(h), n)
 #define open_library(n) LoadLibraryA(n)
 #else
