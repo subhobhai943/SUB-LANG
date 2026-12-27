@@ -381,6 +381,7 @@ int  a64_native_compile          (ASTNode *program, const char *out_path, char *
 int  a64_native_compile_android  (ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  arm32_native_compile        (ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  arm32_native_compile_android(ASTNode *program, const char *out_path, char *err, size_t err_size);
+int  rv64_native_compile_android(ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  rv64_native_compile         (ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  rv32_native_compile         (ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  x86_native_compile          (ASTNode *program, const char *out_path, char *err, size_t err_size);

@@ -2,7 +2,7 @@
    SUB Language - x86-64 Assembly Transpiler
    Emits clean, PIE-safe GNU AS Intel-syntax (.intel_syntax noprefix)
    for x86-64 System V ABI (Linux / WSL / BSD), assemble+link with:
-       gcc output.s -o output -lm && ./output
+       cc output.s -o output -lm && ./output
    File: src/codegen/codegen_asm.c
    ======================================== */
 
@@ -1949,7 +1949,7 @@ char* codegen_assembly(ASTNode *ast, const char *source) {
 
     AsmSB *out = asb_new();
     asb_fmt(out, "# Generated x86-64 Assembly (GNU AS Intel Syntax) by SUB Compiler\n");
-    asb_fmt(out, "# Build & run: gcc output.s -o output -lm && ./output\n");
+    asb_fmt(out, "# Build & run: cc output.s -o output -lm && ./output\n");
     asb_fmt(out, ".intel_syntax noprefix\n\n");
     asb_fmt(out, "%s", C->rodata->buf);
     asb_fmt(out, "%s", rt_ro->buf);

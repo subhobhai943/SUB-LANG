@@ -114,7 +114,9 @@ assert_true("js.try_catch", caught_js)
 let c_src = "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdio.h>\nint64_t add_i64(int64_t a, int64_t b) { return a + b; }\ndouble fma_f64(double a, double b, double c) { return a * b + c; }\nstatic char g_buf[128];\nconst char* greet_str(const char* s) { snprintf(g_buf, sizeof(g_buf), \"hello:%s\", s ? s : \"\"); return g_buf; }\nchar* sub_bridge_call(const char* req) {\n  if (req && strstr(req, \"\\\"fn\\\":\\\"dot\\\"\")) {\n    char* out = (char*)malloc(64);\n    strcpy(out, \"{\\\"ok\\\":true,\\\"val\\\":32}\");\n    return out;\n  }\n  char* out = (char*)malloc(64);\n  strcpy(out, \"{\\\"ok\\\":false,\\\"err\\\":\\\"unknown method\\\"}\");\n  return out;\n}\nvoid sub_bridge_free(char* p) { free(p); }\n"
 
 write_file("_sub_ffi_test.c", c_src)
-let cc_res = exec("gcc -shared -fPIC -O2 _sub_ffi_test.c -o _sub_ffi_test.so")
+let compiler = env("CC")
+if len(compiler) == 0 { compiler = "cc" }
+let cc_res = exec_argv([compiler, "-shared", "-fPIC", "-O2", "_sub_ffi_test.c", "-o", "_sub_ffi_test.so"])
 assert_eq("ffi.build_shared_lib", cc_res.code, 0)
 
 import "c:./_sub_ffi_test.so" as nativelib

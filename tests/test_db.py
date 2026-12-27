@@ -59,7 +59,7 @@ def run_subc(code, workdir):
     out_bin = os.path.join(workdir, "prog_bin")
     with open(path, "w", encoding="utf-8") as f:
         f.write(code)
-    comp = subprocess.run([SUBC, path, "-o", out_bin], capture_output=True, text=True, timeout=30, cwd=ROOT)
+    comp = subprocess.run([SUBC, path, "--via-c", "-o", out_bin], capture_output=True, text=True, timeout=30, cwd=ROOT)
     if comp.returncode != 0:
         return comp.returncode, comp.stdout, "COMPILE FAILED:\n" + comp.stderr
     p = subprocess.run([out_bin], capture_output=True, text=True, timeout=20, cwd=ROOT)

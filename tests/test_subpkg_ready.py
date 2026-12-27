@@ -64,7 +64,7 @@ def compile_and_run_subc(code, workdir, bin_name="test_bin", extra_args=None, ru
     out_bin = out_base + EXE_EXT
     with open(src, "w", encoding="utf-8") as f:
         f.write(code)
-    comp = subprocess.run([SUBC, src, "-o", out_base], cwd=ROOT, capture_output=True, text=True,
+    comp = subprocess.run([SUBC, src, "--via-c", "-o", out_base], cwd=ROOT, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=60)
     if comp.returncode != 0:
         return comp, None
@@ -290,7 +290,7 @@ println("rt_msg_has_quote=" + str(contains(json_get_str(reparsed, "msg", ""), "\
         errors="replace", timeout=30
     )
     check(a64.returncode != 0 and "C backend" in (a64.stdout + a64.stderr),
-          "subc --target aarch64-linux declines json stdlib so auto mode falls back to C backend",
+          "subc --target aarch64-linux declines json stdlib",
           f"rc={a64.returncode} out={a64.stdout!r} err={a64.stderr!r}")
 
 

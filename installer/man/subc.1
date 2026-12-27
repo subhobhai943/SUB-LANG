@@ -7,14 +7,10 @@ subc \- compile a SUB program to a native executable
 .RI [ options ]
 .SH DESCRIPTION
 .B subc
-compiles a SUB source file to a native executable. On x86-64 Linux it
-encodes the machine code and writes the ELF itself, so no C compiler,
-assembler or linker is involved and the result is a static binary.
-.PP
-Programs that use a construct the machine-code backend does not implement
-yet are built through a C compiler instead, and
-.B subc
-names the construct that forced the fallback.
+compiles SUB programs directly to Linux and Android ELF or Windows x86-64 PE.
+A failed native build reports an error. To request the host C backend use
+.BR \-\-via\-c .
+Hosts without a direct emitter use CC or Clang by default.
 .SH OPTIONS
 .TP
 .BI \-o " file"
@@ -29,7 +25,16 @@ Emit machine code directly. Fail rather than fall back to a C compiler.
 Generate C and build it with
 .BR $CC ,
 defaulting to
-.BR gcc .
+.B clang
+on Apple platforms and
+.B cc
+elsewhere. This host-only option conflicts with
+.B \-\-native
+and
+.BR \-\-target .
+.TP
+.BI \-\-target " name"
+Select a direct CPU/OS target or an embedded Clang target (WebAssembly or iOS).
 .TP
 .BR \-O0 ", " \-O1 ", " \-O2 ", " \-O3
 Passed through to the C compiler. Only meaningful with

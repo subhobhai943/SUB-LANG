@@ -1,6 +1,7 @@
 # SUB Language Compiler Makefile
 
-CC = gcc
+# Use the system C compiler or respect CC from the environment.
+CC ?= cc
 
 # gnu11 rather than c11: the sources use POSIX (strdup, strcasecmp, getpid)
 # and say so with _GNU_SOURCE. glibc honours that even under -std=c11, but
@@ -240,6 +241,7 @@ rust-test:
 # Run the regression and native subpkg readiness test suites
 test: all
 	@python3 tests/run_tests.py
+	@python3 tests/test_backend_selection.py
 	@python3 tests/test_frontend_validation.py
 	@./subi tests/test_gpu.sb
 	@python3 tests/test_subpkg_ready.py
@@ -252,7 +254,7 @@ compiler: $(COMPILER_TARGET)
 $(COMPILER_TARGET): $(COMPILER_OBJ) $(SUB_FAST_LINK)
 	$(CC) $(LINK_CFLAGS) -o $@ $^ $(LDFLAGS) $(RUST_SYS_LIBS)
 
-# Native compiler (now uses C backend + gcc)
+# Native compiler
 native_compiler: $(NATIVE_COMPILER_TARGET)
 
 $(NATIVE_COMPILER_TARGET): $(NATIVE_COMPILER_OBJ) $(SUB_FAST_LINK)

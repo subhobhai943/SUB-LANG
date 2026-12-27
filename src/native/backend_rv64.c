@@ -448,7 +448,7 @@ static void emit_func_rv64(Rv64Ctx *C, const NirFunc *f, uint64_t rodata_vaddr) 
     free(lfix);
 }
 
-int nir_emit_riscv64(const NirModule *m, const char *out_path, char *err, size_t err_size) {
+static int emit_rv64_os(const NirModule *m, const char *out_path, char *err, size_t err_size, int android) {
     Rv64Ctx C;
     memset(&C, 0, sizeof(C));
     buf_init(&C.code);
@@ -457,7 +457,7 @@ int nir_emit_riscv64(const NirModule *m, const char *out_path, char *err, size_t
     C.rodata_off = 0;
     buf_bytes(&C.code, m->rodata.data, m->rodata.len);
     while (C.code.len & 7u) buf_u8(&C.code, 0);
-    uint64_t rodata_vaddr = (uint64_t)NIR_TEXT_BASE + elf_text_offset_64() + C.rodata_off;
+    uint64_t rodata_vaddr = (uint64_t)NIR_TEXT_BASE + (android ? elf_text_offset_64_android() : elf_text_offset_64()) + C.rodata_off;
 
     size_t entry_off = C.code.len;
     rv_li64(&C, R_BSS, NIR_BSS_BASE);
@@ -488,7 +488,7 @@ int nir_emit_riscv64(const NirModule *m, const char *out_path, char *err, size_t
         patch_u32(&C.code, C.fn_fix[i].pos, enc_j(delta, R_RA));
     }
 
-    int rc = elf_write_64(out_path, &C.code, entry_off,
+    int rc = (android ? elf_write_64_android : elf_write_64)(out_path, &C.code, entry_off,
                           SUB_EM_RISCV, SUB_EF_RISCV_FLOAT_ABI_DBL,
                           NIR_TEXT_BASE, NIR_BSS_BASE, NIR_BSS_SIZE);
     if (rc != 0 && err && err_size)
@@ -500,14 +500,26 @@ int nir_emit_riscv64(const NirModule *m, const char *out_path, char *err, size_t
     return rc;
 }
 
-int rv64_native_compile(ASTNode *program, const char *out_path, char *err, size_t err_size) {
+int nir_emit_riscv64(const NirModule *m, const char *out_path, char *err, size_t err_size) {
+    return emit_rv64_os(m, out_path, err, err_size, 0);
+}
+
+static int compile_rv64_os(ASTNode *program, const char *out_path, char *err, size_t err_size, int android) {
     NirModule m;
     if (nir_lower_program(program, &m, 0) != 0) {
         if (err && err_size) snprintf(err, err_size, "riscv64 backend: %s", m.err);
         nir_module_free(&m);
         return 1;
     }
-    int rc = nir_emit_riscv64(&m, out_path, err, err_size);
+    int rc = emit_rv64_os(&m, out_path, err, err_size, android);
     nir_module_free(&m);
     return rc;
+}
+
+int rv64_native_compile(ASTNode *program, const char *out_path, char *err, size_t err_size) {
+    return compile_rv64_os(program, out_path, err, err_size, 0);
+}
+
+int rv64_native_compile_android(ASTNode *program, const char *out_path, char *err, size_t err_size) {
+    return compile_rv64_os(program, out_path, err, err_size, 1);
 }
