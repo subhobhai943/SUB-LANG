@@ -1,56 +1,98 @@
-(function () {
-  const toggle = document.getElementById('soundToggle');
-  const sound = new Audio('assets/ui-chime.wav');
-  sound.preload = 'auto';
-  let enabled = false;
-
-  if (toggle) {
-    toggle.addEventListener('click', () => {
-      enabled = !enabled;
-      toggle.setAttribute('aria-pressed', String(enabled));
-      toggle.textContent = enabled ? '◖ Sound on' : '◖ Sound off';
-      if (enabled) playSound();
-    });
+(() => {
+  const soundButton = document.querySelector('#soundToggle');
+  const motionButton = document.querySelector('#motionToggle');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const AudioEngine = window.AudioContext || window.webkitAudioContext;
+  function read(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
   }
-
-  function playSound() {
-    if (!enabled) return;
-    sound.currentTime = 0;
-    sound.play().catch(() => {});
+  function save(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* Private browsing */ }
   }
+  let sound = Boolean(AudioEngine) && read('sub-sound') !== 'off';
+  let motion = !reduced.matches && read('sub-motion') !== 'off';
+  let audio, lastHover = 0;
 
-  document.querySelectorAll('.showcase-tab, .os-tab, [data-install-os], [data-target-filter], .target-item').forEach(button => {
-    button.addEventListener('click', playSound);
+  function update() {
+    document.documentElement.dataset.motion = motion ? 'on' : 'off';
+    motionButton.setAttribute('aria-pressed', String(motion));
+    motionButton.title = motion ? 'Pause animation' : 'Play animation';
+    soundButton.setAttribute('aria-pressed', String(sound));
+    soundButton.title = sound ? 'Mute sound effects' : 'Enable sound effects';
+    document.dispatchEvent(new Event('motionchange'));
+  }
+  update();
+  if (!AudioEngine) soundButton.hidden = true;
+  reduced.addEventListener('change', () => {
+    motion = !reduced.matches && read('sub-motion') !== 'off';
+    update();
+  });
+  motionButton.addEventListener('click', () => {
+    motion = !motion;
+    save('sub-motion', motion ? 'on' : 'off');
+    update();
+  });
+  soundButton.addEventListener('click', () => {
+    sound = !sound;
+    if (!sound) {
+      audio?.close();
+      audio = null;
+    }
+    save('sub-sound', sound ? 'on' : 'off');
+    update();
   });
 
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const revealItems = document.querySelectorAll('.section-head, .toolchain-grid article, .lab-grid, .target-matrix, .dl-header, .hub-grid');
-  if (!reduceMotion && 'IntersectionObserver' in window) {
+  // Short frequency sweeps with soft attack and decay, generated locally.
+  function sweep(from, to, length, volume, type = 'sine', delay = 0) {
+    const start = audio.currentTime + delay;
+    const osc = audio.createOscillator(), gain = audio.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, start);
+    osc.frequency.exponentialRampToValueAtTime(to, start + length);
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(volume, start + .005);
+    gain.gain.exponentialRampToValueAtTime(.0001, start + length);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(start);
+    osc.stop(start + length);
+  }
+  document.addEventListener('click', event => {
+    if (!sound || !event.isTrusted) return;
+    audio ??= new AudioEngine();
+    if (audio.state === 'suspended') audio.resume();
+    const control = event.target.closest('button, a');
+    if (!control) return;
+    if (control.id === 'dragon') {
+      sweep(170, 39, .68, .18, 'triangle');
+      sweep(270, 1850, .45, .07);
+      sweep(1450, 340, .48, .04, 'sine', .12);
+    } else if (control.matches('.copy-btn, #soundToggle')) {
+      sweep(510, 1280, .21, .08);
+    } else if (control.matches('[role="tab"], .target-item, .seg-btn')) {
+      sweep(880, 310, .14, .08, 'triangle');
+    } else {
+      sweep(440, 155, .11, .08);
+    }
+  });
+  document.addEventListener('pointerover', event => {
+    if (!sound || audio?.state !== 'running' || event.pointerType !== 'mouse') return;
+    const control = event.target.closest('button, a');
+    if (!control || control.contains(event.relatedTarget) || performance.now() - lastHover < 80) return;
+    lastHover = performance.now();
+    sweep(840, 1150, .06, .022);
+  });
+
+  if ('IntersectionObserver' in window) {
     const observer = new IntersectionObserver(entries => {
-      entries.forEach(entry => {
-        if (!entry.isIntersecting) return;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
         entry.target.classList.add('in-view');
         observer.unobserve(entry.target);
-      });
-    }, { threshold: 0.12 });
-    revealItems.forEach(item => {
+      }
+    });
+    document.querySelectorAll('.section-head, .toolchain-grid article, .lab-grid, .target-matrix, .dl-header, .hub-grid').forEach(item => {
       item.classList.add('reveal');
       observer.observe(item);
-    });
-  }
-
-  const art = document.querySelector('.compiler-art');
-  if (art && !reduceMotion && window.matchMedia('(pointer: fine)').matches) {
-    art.addEventListener('pointermove', event => {
-      const bounds = art.getBoundingClientRect();
-      const x = (event.clientX - bounds.left) / bounds.width - 0.5;
-      const y = (event.clientY - bounds.top) / bounds.height - 0.5;
-      art.style.setProperty('--pointer-x', `${x * 10}px`);
-      art.style.setProperty('--pointer-y', `${y * 10}px`);
-    });
-    art.addEventListener('pointerleave', () => {
-      art.style.setProperty('--pointer-x', '0px');
-      art.style.setProperty('--pointer-y', '0px');
     });
   }
 })();
