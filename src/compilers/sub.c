@@ -178,9 +178,9 @@ static const TargetDescriptor* lookup_target(const char *name) {
         {"android",    TARGET_KIND_PLATFORM, PLATFORM_ANDROID, ".java",  "javac SubProgram.java"},
         {"ios",        TARGET_KIND_PLATFORM, PLATFORM_IOS,     ".swift", "swiftc output.swift -o program && ./program"},
         {"web",        TARGET_KIND_PLATFORM, PLATFORM_WEB,     ".html",  "Open output.html in a web browser"},
-        {"windows",    TARGET_KIND_PLATFORM, PLATFORM_WINDOWS, ".c",     "gcc output.c -o program && program.exe"},
-        {"macos",      TARGET_KIND_PLATFORM, PLATFORM_MACOS,   ".c",     "gcc output.c -o program && ./program"},
-        {"linux",      TARGET_KIND_PLATFORM, PLATFORM_LINUX,   ".c",     "gcc output.c -o program && ./program"},
+        {"windows",    TARGET_KIND_PLATFORM, PLATFORM_WINDOWS, ".c",     "cc output.c -o program && program.exe"},
+        {"macos",      TARGET_KIND_PLATFORM, PLATFORM_MACOS,   ".c",     "cc output.c -o program && ./program"},
+        {"linux",      TARGET_KIND_PLATFORM, PLATFORM_LINUX,   ".c",     "cc output.c -o program && ./program"},
 
         /* ---- Language targets ---- */
         {"python",     TARGET_KIND_LANGUAGE, 0, ".py",    "python3 output.py"},
@@ -190,9 +190,9 @@ static const TargetDescriptor* lookup_target(const char *name) {
         {"typescript", TARGET_KIND_LANGUAGE, 0, ".ts",    "tsc output.ts && node output.js"},
         {"ts",         TARGET_KIND_LANGUAGE, 0, ".ts",    "tsc output.ts && node output.js"},
         {"java",       TARGET_KIND_LANGUAGE, 0, ".java",  "javac SubProgram.java && java SubProgram"},
-        {"c",          TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".c", "gcc output.c -o program && ./program"},
-        {"cpp",        TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".cpp", "g++ output.cpp -o program && ./program"},
-        {"c++",        TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".cpp", "g++ output.cpp -o program && ./program"},
+        {"c",          TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".c", "cc output.c -o program && ./program"},
+        {"cpp",        TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".cpp", "c++ output.cpp -o program && ./program"},
+        {"c++",        TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".cpp", "c++ output.cpp -o program && ./program"},
         {"rust",       TARGET_KIND_LANGUAGE, 0, ".rs",    "rustc output.rs && ./output"},
         {"rs",         TARGET_KIND_LANGUAGE, 0, ".rs",    "rustc output.rs && ./output"},
         {"go",         TARGET_KIND_LANGUAGE, 0, ".go",    "go run output.go"},
@@ -202,8 +202,8 @@ static const TargetDescriptor* lookup_target(const char *name) {
         {"kt",         TARGET_KIND_LANGUAGE, 0, ".kt",    "kotlinc output.kt -include-runtime -d output.jar && java -jar output.jar"},
         {"ruby",       TARGET_KIND_LANGUAGE, 0, ".rb",    "ruby output.rb"},
         {"rb",         TARGET_KIND_LANGUAGE, 0, ".rb",    "ruby output.rb"},
-        {"assembly",   TARGET_KIND_LANGUAGE, 0, ".s",     "gcc output.s -o output -lm && ./output"},
-        {"asm",        TARGET_KIND_LANGUAGE, 0, ".s",     "gcc output.s -o output -lm && ./output"},
+        {"assembly",   TARGET_KIND_LANGUAGE, 0, ".s",     "cc output.s -o output -lm && ./output"},
+        {"asm",        TARGET_KIND_LANGUAGE, 0, ".s",     "cc output.s -o output -lm && ./output"},
         {"css",        TARGET_KIND_LANGUAGE, 0, ".css",   "(link in HTML or open in browser)"},
     };
 

@@ -497,7 +497,7 @@ println("MTLS_OK")
 
 def run_example_and_native_decline_check(pki):
     print("\n=== examples/https_server.sb & subc --native check ===")
-    # 1. Verify subc --native declines TLS clearly (and auto falls back to C backend)
+    # 1. Verify subc --native declines TLS clearly
     with tempfile.TemporaryDirectory() as td:
         ex = os.path.join(ROOT, "examples", "https_server.sb")
         r_x64 = subprocess.run(
@@ -520,13 +520,13 @@ def run_example_and_native_decline_check(pki):
         else:
             fail("subc --target aarch64-linux decline", f"rc={r_a64.returncode} out={out_a64}")
 
-        # 2. Compile examples/https_server.sb with default `subc` (auto fallback to C) and run it!
+        # 2. Compile examples/https_server.sb with `subc --via-c` and run it!
         exe_base = os.path.join(td, "https_example_bin")
-        rc_auto, out_auto = compile_sub(ex, exe_base, "auto")
-        if rc_auto != 0:
-            fail("subc auto compile examples/https_server.sb", out_auto)
+        rc_c, out_c = compile_sub(ex, exe_base, "via-c")
+        if rc_c != 0:
+            fail("subc --via-c compile examples/https_server.sb", out_c)
             return
-        ok("subc auto-compiled examples/https_server.sb")
+        ok("subc --via-c compiled examples/https_server.sb")
 
         # Find a free port and launch the compiled example server
         with socket.socket() as s:

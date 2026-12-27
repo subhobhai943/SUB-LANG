@@ -11,9 +11,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: sudo apt-get update && sudo apt-get install -y clang llvm-18-dev lld-18
       - run: make -j4 USE_RUST=0 subc subi
-      - run: SUB_CLANG=/usr/bin/clang node tests/embedded.mjs
+      - run: node tests/embedded.mjs
+      - run: PATH=/usr/lib/llvm-18/bin:$PATH CC=clang SUB_LLVM=/usr/lib/llvm-18/lib/libLLVM.so python3 tests/test_objects.py
 
   ios:
     runs-on: macos-latest

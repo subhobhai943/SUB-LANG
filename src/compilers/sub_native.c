@@ -1,6 +1,6 @@
 /* ========================================
    SUB Language - Native Compiler Driver
-   Compiles SUB to native binary via C backend + gcc
+   Direct native compilation, embedded targets and optional host C builds
    File: sub_native.c
    ======================================== */
 
@@ -47,7 +47,7 @@ void print_usage_native(const char *prog_name) {
     printf("Output Options:\n");
     printf("  -o <file>          Output filename (default: derived from input)\n\n");
     printf("Backend:\n");
-    printf("  --native           Emit machine code directly (default; no C compiler).\n");
+    printf("  --native           Require direct machine code (default where supported).\n");
     printf("  --via-c            Explicitly generate C and build with $CC.\n");
     printf("  --target <name>    Native CPU/OS target (zero GCC/MinGW/NDK required):\n");
     printf("                       x86_64-linux    (amd64-linux)\n");
@@ -60,13 +60,17 @@ void print_usage_native(const char *prog_name) {
     printf("                       aarch64-android (arm64-v8a)\n");
     printf("                       arm32-android   (armeabi-v7a)\n");
     printf("                       x86_64-android  (amd64-android)\n");
-    printf("                       x86-android     (i386-android)\n\n");
-    printf("  Embedded targets (Clang, plus wasm-ld for WebAssembly):\n");
+    printf("                       x86-android     (i386-android)\n");
+    printf("                       riscv64-android (rv64-android, experimental)\n\n");
+    printf("  Direct WebAssembly and native objects (objects require shared LLVM):\n");
     printf("                       wasm32 (wasm)       standalone .wasm module\n");
     printf("                       arm64-ios (ios)     iOS device .o\n");
     printf("                       arm64-ios-simulator or x86_64-ios-simulator .o\n");
-    printf("Optimization (--via-c and embedded targets):\n");
-    printf("  -O0 -O1 -O2 -O3    Passed through to the C compiler\n\n");
+    printf("                       arm64-macos, x86_64-macos, arm64-windows, x86-windows\n");
+    printf("                       {x86_64,aarch64}-{freebsd,netbsd,openbsd}, x86_64-dragonfly\n");
+    printf("                       <cpu>-linux-object (see docs/EMBEDDED.md)\n");
+    printf("Optimization (--via-c and native objects):\n");
+    printf("  -O0 -O1 -O2 -O3    Optimization level\n\n");
     printf("Debug:\n");
     printf("  -v, --verbose      Verbose output\n\n");
     printf("Examples:\n");
@@ -233,6 +237,30 @@ typedef struct {
 
 static const EmbeddedTarget *embedded_target(const char *name) {
     static const EmbeddedTarget targets[] = {
+        {"arm64-macos", "arm64-apple-macos11", ".o"},
+        {"x86_64-macos", "x86_64-apple-macos11", ".o"},
+        {"arm64-windows", "aarch64-pc-windows-msvc", ".obj"},
+        {"aarch64-windows", "aarch64-pc-windows-msvc", ".obj"},
+        {"x86-windows", "i686-pc-windows-msvc", ".obj"},
+        {"x86_64-freebsd", "x86_64-unknown-freebsd", ".o"},
+        {"aarch64-freebsd", "aarch64-unknown-freebsd", ".o"},
+        {"x86_64-openbsd", "x86_64-unknown-openbsd", ".o"},
+        {"aarch64-openbsd", "aarch64-unknown-openbsd", ".o"},
+        {"x86_64-netbsd", "x86_64-unknown-netbsd", ".o"},
+        {"aarch64-netbsd", "aarch64-unknown-netbsd", ".o"},
+        {"x86_64-dragonfly", "x86_64-unknown-dragonfly", ".o"},
+        {"mips-linux-object", "mips-unknown-linux-gnu", ".o"},
+        {"mipsel-linux-object", "mipsel-unknown-linux-gnu", ".o"},
+        {"mips64-linux-object", "mips64-unknown-linux-gnu", ".o"},
+        {"mips64el-linux-object", "mips64el-unknown-linux-gnu", ".o"},
+        {"powerpc-linux-object", "powerpc-unknown-linux-gnu", ".o"},
+        {"powerpc64-linux-object", "powerpc64-unknown-linux-musl", ".o"},
+        {"powerpc64le-linux-object", "powerpc64le-unknown-linux-gnu", ".o"},
+        {"loongarch64-linux-object", "loongarch64-unknown-linux-gnu", ".o"},
+        {"s390x-linux-object", "s390x-unknown-linux-gnu", ".o"},
+        {"sparc64-linux-object", "sparcv9-unknown-linux-gnu", ".o"},
+        {"x86_64-linux-object", "x86_64-unknown-linux-gnu", ".o"},
+        {"aarch64-linux-object", "aarch64-unknown-linux-gnu", ".o"},
         {"wasm", "wasm32-unknown-unknown", ".wasm"},
         {"wasm32", "wasm32-unknown-unknown", ".wasm"},
         {"ios", "arm64-apple-ios15.0", ".o"},
@@ -249,9 +277,19 @@ static const EmbeddedTarget *embedded_target(const char *name) {
 }
 
 int emit_embedded_c(ASTNode *program, FILE *out);
+int object_available(void);
+int object_compile(ASTNode *, const char *, const char *, int);
+int wasm_compile(ASTNode *program, const char *path);
+
+static bool use_object_backend(const EmbeddedTarget *target) {
+    return !strstr(target->triple, "-ios") || object_available() || getenv("SUB_LLVM");
+}
 
 static int build_embedded(ASTNode *ast, const EmbeddedTarget *target,
                           const char *out, int level) {
+    if (!strcmp(target->suffix, ".wasm")) return wasm_compile(ast,out);
+    if (use_object_backend(target))
+        return object_compile(ast,target->triple,out,level);
     FILE *src = tmpfile();
     if (!src) { perror("Cannot open temporary compiler input"); return 1; }
     if (!emit_embedded_c(ast, src) || fflush(src) || fseek(src, 0, SEEK_SET)) {
@@ -265,14 +303,7 @@ static int build_embedded(ASTNode *ast, const EmbeddedTarget *target,
     const char *argv[22] = {cc,"-target",target->triple,"-std=c11",
         "-ffreestanding","-fno-math-errno","-ffp-contract=off",opts[level]};
     int n = 8;
-    if (!strcmp(target->suffix, ".wasm")) {
-        argv[n++] = "-nostdlib";
-        argv[n++] = "-mbulk-memory";
-        argv[n++] = "-Wl,--no-entry,--export-memory,-z,stack-size=2097152";
-        argv[n++] = "-Wl,--export=sub_run,--export=sub_input,--export=sub_output,--export=sub_output_len";
-    } else {
-        argv[n++] = "-c";
-    }
+    argv[n++] = "-c";
     argv[n++] = "-o"; argv[n++] = out;
     argv[n++] = "-x"; argv[n++] = "c"; argv[n++] = "-";
     int rc = invoke_cc(argv, src);
@@ -282,7 +313,7 @@ static int build_embedded(ASTNode *ast, const EmbeddedTarget *target,
 }
 
 static int build_via_c(ASTNode *ast, const char *out_with_ext,
-                       bool verbose, int opt_level) {
+                       bool verbose, int opt_level, const char *cc) {
     if (verbose) printf("[4/4] Generating C and invoking the host compiler...\n");
     char *c_code = codegen_generate(ast, sub_host_platform());
     if (!c_code) { fprintf(stderr, "Code generation failed.\n"); return 1; }
@@ -307,7 +338,6 @@ static int build_via_c(ASTNode *ast, const char *out_with_ext,
     fputs(c_code, cf); fclose(cf); free(c_code);
 
     const char *opt = opt_level >= 2 ? "-O2" : opt_level == 1 ? "-O1" : "-O0";
-    const char *cc  = sub_host_cc();
     int ret = run_cc(cc, opt, out_with_ext, tmp_c);
     remove(tmp_c);
     if (ret != 0) {
@@ -326,6 +356,10 @@ static bool is_windows_target_name(const char *t) {
     return !strcmp(t, "x86_64-windows") || !strcmp(t, "amd64-windows") ||
            !strcmp(t, "x64-windows")    || !strcmp(t, "win64") ||
            !strcmp(t, "windows")        || !strcmp(t, "x86_64-win64");
+}
+
+static bool needs_host_compiler(Backend backend) {
+    return backend == BACKEND_AUTO && !g_native_target && !native_host_target();
 }
 
 int compile_to_native(const char *input_file, const char *output_name,
@@ -361,44 +395,34 @@ int compile_to_native(const char *input_file, const char *output_name,
     int used_native = 0;
 
     if (embedded) {
-        if (backend != BACKEND_AUTO)
-            fprintf(stderr, "Embedded targets select their own backend. Omit --native and --via-c.\n");
-        else
-            rc = build_embedded(ast, embedded, out_with_ext, opt_level);
-    } else if (backend == BACKEND_VIA_C) {
-        rc = build_via_c(ast, out_with_ext, verbose, opt_level);
-    } else if (g_native_target != NULL || backend == BACKEND_NATIVE) {
-        /* Explicit --target or --native: never invoke a C compiler. */
-        if (verbose) printf("[4/4] Emitting native machine code...\n");
-        char why[256] = "";
-        if (native_compile_target(ast, out_with_ext, why, sizeof(why), g_native_target) == 0) {
-            rc = 0;
-            used_native = 1;
+        if (backend == BACKEND_NATIVE && strcmp(embedded->suffix, ".wasm") &&
+            !use_object_backend(embedded)) {
+            fprintf(stderr, "--native requires shared LLVM for iOS. Set SUB_LLVM.\n");
         } else {
+            rc = build_embedded(ast, embedded, out_with_ext, opt_level);
+        }
+    } else if (backend == BACKEND_VIA_C) {
+        rc = build_via_c(ast, out_with_ext, verbose, opt_level, sub_host_cc());
+    } else if (needs_host_compiler(backend)) {
+        /* A host without an emitter can use Clang. Do not silently select
+           a system cc that may be GCC, or retry failed direct builds. */
+        const char *cc = getenv("CC");
+        if (!cc || !*cc) cc = "clang";
+        fprintf(stderr, "No native host emitter. Building via C with %s. "
+                        "Use --native to require direct output.\n", cc);
+        rc = build_via_c(ast, out_with_ext, verbose, opt_level, cc);
+    } else {
+        const char *target = g_native_target ? g_native_target : native_host_target();
+        if (verbose) printf("[4/4] Emitting native machine code (%s)...\n", target ? target : "host");
+        char why[256] = "";
+        rc = native_compile_target(ast, out_with_ext, why, sizeof(why), target);
+        used_native = rc == 0;
+        if (rc != 0) {
             fprintf(stderr, "%s\n", why);
             if (g_native_target)
                 fprintf(stderr, "Cross-compiling to %s failed.\n", g_native_target);
-            parser_free_ast(ast); lexer_free_tokens(tokens, ntok); free(source);
-            return 1;
-        }
-    } else {
-        /* BACKEND_AUTO: emit native machine code directly on Linux hosts with
-           zero GCC; automatically fall back to C on non-Linux hosts or when a
-           program uses a construct not handled by the native emitter (e.g.
-           net_fetch on aarch64). */
-        const char *host_target = native_host_target();
-        if (host_target != NULL) {
-            if (verbose) printf("[4/4] Emitting native machine code (%s)...\n", host_target);
-            char why[256] = "";
-            if (native_compile_target(ast, out_with_ext, why, sizeof(why), host_target) == 0) {
-                rc = 0;
-                used_native = 1;
-            } else {
-                if (verbose) fprintf(stderr, "Native backend declined (%s); falling back to C.\n", why);
-                rc = build_via_c(ast, out_with_ext, verbose, opt_level);
-            }
-        } else {
-            rc = build_via_c(ast, out_with_ext, verbose, opt_level);
+            else if (target)
+                fprintf(stderr, "For a host build with a C compiler, explicitly pass --via-c.\n");
         }
     }
 
@@ -433,9 +457,9 @@ static const TargetDescriptor* lookup_target_native(const char *name) {
         {"android",    TARGET_KIND_PLATFORM, PLATFORM_ANDROID, ".java",  "javac SubProgram.java"},
         {"ios",        TARGET_KIND_PLATFORM, PLATFORM_IOS,     ".swift", "swiftc output.swift -o program && ./program"},
         {"web",        TARGET_KIND_PLATFORM, PLATFORM_WEB,     ".html",  "Open output.html in a web browser"},
-        {"windows",    TARGET_KIND_PLATFORM, PLATFORM_WINDOWS, ".c",     "gcc output.c -o program && program.exe"},
-        {"macos",      TARGET_KIND_PLATFORM, PLATFORM_MACOS,   ".c",     "gcc output.c -o program && ./program"},
-        {"linux",      TARGET_KIND_PLATFORM, PLATFORM_LINUX,   ".c",     "gcc output.c -o program && ./program"},
+        {"windows",    TARGET_KIND_PLATFORM, PLATFORM_WINDOWS, ".c",     "cc output.c -o program && program.exe"},
+        {"macos",      TARGET_KIND_PLATFORM, PLATFORM_MACOS,   ".c",     "cc output.c -o program && ./program"},
+        {"linux",      TARGET_KIND_PLATFORM, PLATFORM_LINUX,   ".c",     "cc output.c -o program && ./program"},
         {"python",     TARGET_KIND_LANGUAGE, 0, ".py",    "python3 output.py"},
         {"py",         TARGET_KIND_LANGUAGE, 0, ".py",    "python3 output.py"},
         {"javascript", TARGET_KIND_LANGUAGE, 0, ".js",    "node output.js"},
@@ -443,9 +467,9 @@ static const TargetDescriptor* lookup_target_native(const char *name) {
         {"typescript", TARGET_KIND_LANGUAGE, 0, ".ts",    "tsc output.ts && node output.js"},
         {"ts",         TARGET_KIND_LANGUAGE, 0, ".ts",    "tsc output.ts && node output.js"},
         {"java",       TARGET_KIND_LANGUAGE, 0, ".java",  "javac SubProgram.java && java SubProgram"},
-        {"c",          TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".c", "gcc output.c -o program && ./program"},
-        {"cpp",        TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".cpp", "g++ output.cpp -o program && ./program"},
-        {"c++",        TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".cpp", "g++ output.cpp -o program && ./program"},
+        {"c",          TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".c", "cc output.c -o program && ./program"},
+        {"cpp",        TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".cpp", "c++ output.cpp -o program && ./program"},
+        {"c++",        TARGET_KIND_LANGUAGE, PLATFORM_LINUX, ".cpp", "c++ output.cpp -o program && ./program"},
         {"rust",       TARGET_KIND_LANGUAGE, 0, ".rs",    "rustc output.rs && ./output"},
         {"rs",         TARGET_KIND_LANGUAGE, 0, ".rs",    "rustc output.rs && ./output"},
         {"go",         TARGET_KIND_LANGUAGE, 0, ".go",    "go run output.go"},
@@ -455,8 +479,8 @@ static const TargetDescriptor* lookup_target_native(const char *name) {
         {"kt",         TARGET_KIND_LANGUAGE, 0, ".kt",    "kotlinc output.kt -include-runtime -d output.jar && java -jar output.jar"},
         {"ruby",       TARGET_KIND_LANGUAGE, 0, ".rb",    "ruby output.rb"},
         {"rb",         TARGET_KIND_LANGUAGE, 0, ".rb",    "ruby output.rb"},
-        {"assembly",   TARGET_KIND_LANGUAGE, 0, ".s",     "gcc output.s -o output -lm && ./output"},
-        {"asm",        TARGET_KIND_LANGUAGE, 0, ".s",     "gcc output.s -o output -lm && ./output"},
+        {"assembly",   TARGET_KIND_LANGUAGE, 0, ".s",     "cc output.s -o output -lm && ./output"},
+        {"asm",        TARGET_KIND_LANGUAGE, 0, ".s",     "cc output.s -o output -lm && ./output"},
         {"css",        TARGET_KIND_LANGUAGE, 0, ".css",   "(link in HTML or open in browser)"},
     };
     static const int target_count = sizeof(targets) / sizeof(targets[0]);
@@ -719,8 +743,16 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "-O3") == 0) {
             opt_level = 3;
         } else if (strcmp(argv[i], "--native") == 0) {
+            if (backend == BACKEND_VIA_C) {
+                fprintf(stderr, "--native and --via-c are mutually exclusive.\n");
+                return 1;
+            }
             backend = BACKEND_NATIVE;
         } else if (strcmp(argv[i], "--via-c") == 0) {
+            if (backend == BACKEND_NATIVE) {
+                fprintf(stderr, "--native and --via-c are mutually exclusive.\n");
+                return 1;
+            }
             backend = BACKEND_VIA_C;
         } else if (strcmp(argv[i], "--target") == 0) {
             if (i + 1 >= argc || argv[i + 1][0] == '-') {
@@ -734,16 +766,22 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    if (backend == BACKEND_VIA_C && g_native_target) {
+        fprintf(stderr, "--via-c builds for the host only. Omit --target.\n");
+        return 1;
+    }
     char output_name[512];
     derive_output_name(input_file, user_out, output_name, sizeof(output_name));
 
     if (verbose) {
+        const EmbeddedTarget *t = embedded_target(g_native_target);
         printf("[Input]   %s\n", input_file);
         printf("[Mode]    %s\n",
-               embedded_target(g_native_target) ? "embedded module via Clang" :
-               backend == BACKEND_VIA_C ? "C backend + host compiler" :
-               SUB_NATIVE_BACKEND       ? "direct machine code" :
-                                          "C backend + host compiler");
+               t && !strcmp(t->suffix, ".wasm") ? "direct WebAssembly" :
+               t ? (use_object_backend(t) ? "native object via LLVM" : "iOS compatibility via Clang") :
+               (backend == BACKEND_VIA_C || needs_host_compiler(backend))
+                   ? "C backend + host compiler" :
+               "direct machine code");
         printf("[Output]  %s\n\n", output_name);
     }
     

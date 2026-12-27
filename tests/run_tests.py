@@ -275,10 +275,10 @@ def run_net_checks():
         # interpreter
         rc, out = run([SUBI, sb_path], cwd=workdir)
         results.append(("subi: test_net.sb", rc == 0 and out.rstrip("\n").endswith(expected), f"exit {rc}: {out[:400]}"))
-        # subc (default: machine code, auto-falls back to C for net builtins)
+        # Exercise the portable network runtime explicitly.
         if CC_BIN:
             exe = os.path.join(workdir, "net_compiled")
-            rc, out = run([SUBC, sb_path, "-o", exe], cwd=workdir)
+            rc, out = run([SUBC, sb_path, "--via-c", "-o", exe], cwd=workdir)
             if rc != 0:
                 results.append(("subc: test_net.sb", False, f"compile exit {rc}: {out[:400]}"))
             else:

@@ -15,7 +15,7 @@ int x64_native_compile_android(ASTNode *program, const char *out_path, char *err
 
 const char *native_host_target(void) {
 #if defined(_WIN32)
-#  if defined(__x86_64__) || defined(_M_X64) || defined(_WIN64)
+#  if defined(__x86_64__) || defined(_M_X64)
     return "x86_64-windows";
 #  else
     return NULL;
@@ -29,6 +29,8 @@ const char *native_host_target(void) {
     return "x86_64-android";
 #  elif defined(__i386__)
     return "x86-android";
+#  elif defined(__riscv) && (__riscv_xlen == 64)
+    return "riscv64-android";
 #  else
     return NULL;
 #  endif
@@ -50,7 +52,7 @@ const char *native_host_target(void) {
 #  endif
 #else
     /* Cross-compilation via --target <arch>-<os> works on every host OS;
-       host execution on macOS/BSD falls back to --via-c automatically. */
+       there is no direct host emitter here. */
     return NULL;
 #endif
 }
@@ -61,7 +63,7 @@ int native_compile_target(ASTNode *p, const char *out, char *err, size_t n, cons
         if (err && n)
             snprintf(err, n,
                      "native backend is not available for this host "
-                     "(use --target <arch>-linux|x86_64-windows|<arch>-android to cross-compile, or omit --native)");
+                     "(use --target <arch>-linux|x86_64-windows|<arch>-android to cross-compile, or --via-c for host builds)");
         return 1;
     }
 
@@ -90,6 +92,10 @@ int native_compile_target(ASTNode *p, const char *out, char *err, size_t n, cons
         !strcmp(t, "android-x86"))
         return x86_native_compile_android(p, out, err, n);
 
+    if (!strcmp(t, "riscv64-android") || !strcmp(t, "rv64-android") ||
+        !strcmp(t, "android-riscv64"))
+        return rv64_native_compile_android(p, out, err, n);
+
     /* Linux static ELF */
     if (!strcmp(t, "x86_64-linux") || !strcmp(t, "amd64-linux") || !strcmp(t, "x64-linux"))
         return x64_native_compile(p, out, err, n);
@@ -115,7 +121,7 @@ int native_compile_target(ASTNode *p, const char *out, char *err, size_t n, cons
         snprintf(err, n,
                  "unknown native target '%s' (supported: x86_64-linux, aarch64-linux, "
                  "arm32-linux, riscv64-linux, riscv32-linux, x86-linux, "
-                 "x86_64-windows, aarch64-android, arm32-android, x86_64-android, x86-android)", t);
+                 "x86_64-windows, aarch64-android, arm32-android, x86_64-android, x86-android, riscv64-android)", t);
     return 1;
 }
 

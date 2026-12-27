@@ -782,11 +782,11 @@ const char* platform_get_compiler(Platform platform, bool use_cpp) {
         case PLATFORM_MACOS:
             return use_cpp ? "clang++" : "clang";
         case PLATFORM_LINUX:
-            return use_cpp ? "g++" : "gcc";
+            return use_cpp ? "c++" : sub_host_cc();
         case PLATFORM_WEB:
         case PLATFORM_WASM:
         default:
-            return "gcc";
+            return "cc";
     }
 }
 
@@ -817,10 +817,8 @@ const char* sub_host_cc(void) {
     if (env && *env) return env;
 #if defined(__APPLE__)
     return "clang";
-#elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
-    return "cc";
 #else
-    return "gcc";
+    return "cc";
 #endif
 }
 

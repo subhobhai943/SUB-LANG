@@ -13,6 +13,7 @@ End-to-end verification suite for:
      - arm32-android (armeabi-v7a)
      - x86_64-android (amd64-android)
      - x86-android (i386-android)
+     - riscv64-android (experimental)
      Verifies Android 15+ 16 KB PT_LOAD alignment (p_align == 0x4000),
      non-executable PT_GNU_STACK (PF_R|PF_W), zero PT_INTERP, and actually executes
      x86_64-android binaries natively and aarch64-android binaries under our AArch64 CPU emulator.
@@ -415,7 +416,7 @@ def main():
         runner_bin = os.path.join(tmp, "pe_runner")
         with open(runner_src, "w") as f:
             f.write(PE_RUNNER_C)
-        r = subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", runner_src, "-o", runner_bin],
+        r = subprocess.run([os.environ.get("CC") or "cc", "-O2", "-Wall", "-Wextra", "-Werror", runner_src, "-o", runner_bin],
                            capture_output=True, text=True)
         if r.returncode != 0:
             fail(f"Failed to compile pe_runner:\n{r.stderr}")
@@ -546,6 +547,7 @@ println(gpu_vec_dot([2, 3], [4, 5]))
             ("arm32-android",   "arm32-linux",   1, 40),
             ("x86_64-android",  "x86_64-linux",  2, 62),
             ("x86-android",     "x86-linux",     1, 3),
+            ("riscv64-android", "riscv64-linux", 2, 243),
         ]
         for tgt, emu_key, e_class, e_mach in android_targets:
             out_bin = os.path.join(tmp, f"prog_{tgt}")

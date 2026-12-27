@@ -174,6 +174,10 @@ typedef struct {
     int      nlocals;        /* includes params 0..nparams-1 */
     int      max_call_args;  /* max args passed to any CALL or SYSCALL */
     int      nlabels;
+    /* Link-time imports for object modules only. First byte is result,
+       then up to 16 arguments. i=64-bit, d=double, s=string, b/C=C int. */
+    char     signature[18];
+    const char *link_name;
     int      used;           /* marked 1 by nir_optimize reachability pass */
     NirInst *code;
     size_t   len;
@@ -361,8 +365,10 @@ static inline void nir_sys(NirFunc *f, uint8_t dst, NirSyscallId id, int nargs) 
 
 /* Emit all freestanding runtime routines into module `m` */
 void nir_emit_runtime(NirModule *m);
+void nir_build_obj_get(NirModule *m, int id, int format);
 
 /* Lower a parsed & type-inferred SUB AST to a complete NIR module */
+int  nir_lower_object(ASTNode *program, NirModule *m);
 int  nir_lower_program(ASTNode *program, NirModule *m, int packed_f64);
 
 /* Run target-independent NIR optimizations (tree-shaking, constant folding,
@@ -381,6 +387,7 @@ int  a64_native_compile          (ASTNode *program, const char *out_path, char *
 int  a64_native_compile_android  (ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  arm32_native_compile        (ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  arm32_native_compile_android(ASTNode *program, const char *out_path, char *err, size_t err_size);
+int  rv64_native_compile_android(ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  rv64_native_compile         (ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  rv32_native_compile         (ASTNode *program, const char *out_path, char *err, size_t err_size);
 int  x86_native_compile          (ASTNode *program, const char *out_path, char *err, size_t err_size);

@@ -143,13 +143,17 @@ This builds the three primary CLI tools:
 The toolchain builds and runs on Linux, macOS and Windows (MinGW/MSYS2 or
 MSVC). Platform handling is resolved at build time rather than assumed:
 
-- On **x86-64 Linux**, `subc` emits machine code directly and needs no other
-  tool. Everywhere else it falls back to generating C and building it with a
-  host compiler, and says so when it does.
-- `subc` generates code for the **host** platform and appends `.exe`
-  automatically on Windows.
-- On the fallback path the C compiler defaults to `clang` on macOS and `gcc`
-  elsewhere. Set `CC` to override it:
+- Build the compiler itself with a C toolchain. `make CC=clang USE_RUST=0`
+  selects Clang and the portable runtime. The Makefile respects `CC` and
+  otherwise uses the system `cc`, which can be GCC.
+- On hosts with a native emitter, a failed compilation returns a diagnostic.
+  To build a program requiring dynamic linking (TLS, databases or FFI),
+  use the [native object bindings](docs/EMBEDDED.md#optional-host-services)
+  or request the host C backend explicitly with `--via-c`.
+- On hosts without a direct emitter, including macOS and BSD, the default
+  host build reports and uses `CC` or Clang. Use `--native` to
+  require direct output on any host. Explicit `--via-c` honors `CC` and
+  defaults to `clang` on Apple platforms and `cc` elsewhere.
 
   ```bash
   CC=clang ./subc hello.sb --via-c -o hello
@@ -192,7 +196,7 @@ prefix. Check lengths explicitly when embeddings must have equal dimensions.
 
 ### WebAssembly and iOS
 
-Compile a callable WebAssembly module with `./subc examples/embedded_router.sb --target wasm32 -o router.wasm` or create a static iPhone and simulator XCFramework with `python3 tools/embedded/ios.py examples/embedded_router.sb`. These targets require Clang. See [embedding SUB](docs/EMBEDDED.md) for JavaScript and Swift examples, tooling and runtime limits.
+Compile a callable WebAssembly module with `./subc examples/embedded_router.sb --target wasm32 -o router.wasm` or create a static iPhone and simulator XCFramework with `python3 tools/embedded/ios.py examples/embedded_router.sb`. Wasm is emitted directly. Object targets use shared LLVM, with a Clang compatibility path for iOS. See [embedding SUB](docs/EMBEDDED.md) for JavaScript and Swift examples, tooling and runtime limits.
 
 ### CPU and GPU vector scoring
 
@@ -245,14 +249,23 @@ Compiles SUB source code to a standalone native executable:
 ./calc
 ```
 
-**Two backends.** On x86-64 Linux the default is the built-in machine-code
-backend: `subc` encodes x86-64 instructions, emits its own runtime, and
-writes a static ELF64 executable, all in-process. On other hosts, and for
-programs using something the machine-code backend does not implement yet, it
-generates C and hands that to a host compiler instead - printing a note
-saying which construct forced the fallback.
+**Direct targets.** These targets generate machine code and write the
+executable inside `subc`. Cross-compilation needs no external assembler,
+linker or C compiler.
+
+| OS | Direct targets |
+|---|---|
+| Linux | `x86_64-linux`, `x86-linux`, `aarch64-linux`, `arm32-linux`, `riscv64-linux`, `riscv32-linux` |
+| Windows | `x86_64-windows` |
+| Android | `x86_64-android`, `x86-android`, `aarch64-android`, `arm32-android`, experimental `riscv64-android` |
+
+Android output is a static command-line ELF executable. The experimental
+RISC-V target has been tested under CPU emulation only. See
+[embedded targets](docs/EMBEDDED.md) for direct WebAssembly, native Mach-O, COFF and BSD/Linux ELF objects, Windows console linking and optional TLS, database and FFI bindings.
+`--via-c` is host-only and cannot be combined with `--target` or `--native`.
 
 ```bash
+./subc hello.sb --target riscv64-android -o hello-rv64
 ./subc hello.sb --native     # require the machine-code backend; fail rather than fall back
 ./subc hello.sb --via-c      # generate C and build it with $CC
 ```
@@ -271,12 +284,7 @@ through memory - so it gives up roughly 4x against `gcc -O2` while still
 running about 90x faster than the interpreter. What it buys is that nothing
 else has to be installed.
 
-**Not yet in the machine-code backend:** `input()`, `try`/`catch`,
-iterating a string, and functions of more than six parameters. Programs using
-these compile through the C backend automatically, and `subc` names the
-construct that forced the fallback rather than failing silently.
-
-Everything else compiles to machine code, including arrays (literals,
+The x86-64 Linux backend supports arrays (literals,
 indexing, indexed assignment, `len`, `push`/`append`, `pop`, `for x in a`),
 objects and classes (key/value objects with tagged slots, `obj.k` and
 `obj["k"]` reads and writes, `o.length`, `ClassName.new` seeded with the
@@ -779,7 +787,7 @@ is written as `SubProgram.java`.
 Notes on the two specialised targets:
 
 - **Assembly** emits PIE-safe x86-64 GNU AS Intel-syntax assembly (`.s`,
-  built and linked with `gcc output.s -o output -lm && ./output`). It lowers
+  built and linked with `cc output.s -o output -lm && ./output`). It lowers
   scoped locals/globals/shadowing, integers, IEEE-754 floats, strings,
   booleans, `null`, `if`/`elif`/`else`, `while`, `do`-`while`, `for` ranges
   and string iteration, `break`/`continue`, `switch`/`case`/`default`,
@@ -935,10 +943,10 @@ source.sb
              │   backends emit consistent signatures instead of each guessing.
              │
              ├── subc  ─ Native Compiler (src/compilers/sub_native.c)
-             │         ├── src/native/  x86-64 machine code -> static ELF64
-             │         │                (default on x86-64 Linux; no external tools)
+             │         ├── src/native/  direct CPU emitters -> ELF or PE
+             │         │                (no external tools)
              │         └── src/codegen/codegen.c  C99 + runtime -> $CC -> binary
-             │                          (fallback, and the path on other hosts)
+             │                          (--via-c or hosts without a native emitter)
              │
              └── sub   ─ Multi-Target Transpiler (src/compilers/sub.c + src/codegen/)
                        └── Codegen modules for Python, JS, TS, C, C++, Rust,

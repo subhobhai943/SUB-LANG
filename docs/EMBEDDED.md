@@ -1,15 +1,18 @@
-# Embedding SUB in a browser or iOS app
+# WebAssembly and native objects
 
-`subc` can compile a SUB program into a callable module. The embedded
-targets reuse SUB's native intermediate representation and lower the
-reachable functions to freestanding C. Clang compiles this code from
-standard input. No generated C source or SUB interpreter ships in the app.
+Build the compiler once with `make CC=clang USE_RUST=0`. All targets here
+share the SUB native IR and a four-function host interface.
 
-Build `subc` with `make subc`. Install Clang with support for the requested
-architecture and, for WebAssembly, `wasm-ld`. On Ubuntu the packages are
-`clang` and `lld`. Set `SUB_CLANG` to the compiler executable if needed.
-The existing direct native targets retain their toolchain-free emitters.
-Omit `--native` and `--via-c` for embedded targets.
+- WebAssembly is encoded directly in `subc`. There is no Clang, LLVM, WASI
+  or linker dependency when compiling a SUB program to Wasm.
+- Native objects use the LLVM shared library in the compiler process.
+  Use LLVM 17 or later with the requested CPU backend. Testing used LLVM 19.
+  Set `SUB_LLVM` to the absolute library path if auto-discovery fails.
+  No LLVM headers are needed. Link each object into a host for its target.
+- Use `--native` to prohibit any external compiler invocation. Without
+  this flag, iOS alone retains a compatibility path through `SUB_CLANG`
+  or `clang` when no LLVM library is found and `SUB_LLVM` is unset.
+  `--via-c` is only for host builds and cannot accompany `--target`.
 
 ## WebAssembly
 
@@ -40,8 +43,9 @@ that the host can terminate.
 
 ## iOS 15 and later
 
-Build the static framework on macOS with Xcode or on Linux with Clang,
-`llvm-ar` and `llvm-lipo`. The output directory must be new.
+Build the static framework on macOS with Xcode or on Linux with shared LLVM,
+`llvm-ar` and `llvm-lipo`. If LLVM is unavailable, the iOS compatibility
+path can use Clang. The output directory must be new.
 
 ```sh
 python3 tools/embedded/ios.py examples/embedded_router.sb
@@ -63,6 +67,89 @@ The positional command `subc source.sb ios` continues to generate Swift.
 Link one compiled SUB program per app because each exports the same names.
 Build and sign the host app in Xcode.
 
+## Object targets
+
+| Format | Targets |
+|---|---|
+| Mach-O | `arm64-macos`, `x86_64-macos` and the iOS targets above |
+| COFF | `arm64-windows` (alias `aarch64-windows`), `x86-windows` |
+| BSD ELF | `x86_64-` and `aarch64-` followed by `freebsd`, `netbsd` or `openbsd`, plus `x86_64-dragonfly` |
+| Linux ELF | Append `-linux-object` to `mips`, `mipsel`, `mips64`, `mips64el`, `powerpc`, `powerpc64`, `powerpc64le`, `sparc64`, `s390x`, `loongarch64`, `aarch64` or `x86_64` |
+
+Use `tools/embedded/console.c` on a matching host. The host reads a single
+UTF-8 request through EOF. It returns 74 for an I/O failure. For example,
+on Apple Silicon with command-line tools and shared LLVM installed, run
+
+```sh
+./subc examples/embedded_router.sb --native --target arm64-macos -o router.o
+clang tools/embedded/console.c router.o -lm -o router
+printf 'find document' | ./router
+```
+
+The host link can require system libraries, compiler runtime functions or a
+target SDK. The object files alone cannot be launched. In particular,
+generating the right object header does not verify a target's complete ABI.
+
+For 32-bit x86 or ARM64 Windows, the console packaging helper uses `llc`,
+`llvm-dlltool` and `lld-link` on PATH. It links against kernel32 with no
+Windows SDK. Input comes from redirected stdin and ends at EOF. The helper
+only handles programs without external service or FFI symbols.
+
+```sh
+python3 tools/embedded/windows.py examples/embedded_router.sb --target arm64-windows -o router.exe
+```
+
+## Cross-linking a Linux executable
+
+The optional `tools/embedded/linux.zig` console host uses Linux system calls.
+Zig 0.14.1 supplies the startup code, compiler runtime and linker. It takes
+a compiled SUB object as input. Keep the object basename distinct from the
+executable basename because Zig also writes its own intermediate object.
+
+```sh
+./subc examples/embedded_router.sb --native --target mips-linux-object -o program.o
+zig build-exe tools/embedded/linux.zig program.o -O ReleaseSmall -target mips-linux-musl -femit-bin=router
+printf 'calculate total' | qemu-mips ./router
+```
+
+Router tests under QEMU user mode covered `mips`, `mipsel`, `mips64`,
+`mips64el`, `powerpc`, `powerpc64`, `powerpc64le`, `aarch64`, `s390x`,
+`loongarch64` and `sparc64`. Use the matching CPU in both target names.
+Big-endian PowerPC64 uses ELFv2 for the musl host. LoongArch64 uses the
+double-precision floating-point ABI. Link service programs on a host with
+the matching runtime libraries instead of using the freestanding host.
+
+## Optional host services
+
+Native objects can call the SUB TLS and database libraries. Build the
+runtime objects for the same architecture as the program. On x86-64 Linux
+with the repository built, use
+
+```sh
+./subc examples/object_services.sb --target x86_64-linux-object --native -o services.o
+clang -Isrc/native -Isrc/include tools/embedded/console.c tools/embedded/services.c \
+  services.o src/core/sub_tls.o src/core/sub_db.o -lm -ldl -o services
+./services </dev/null
+```
+
+- TLS supports availability, version, last error, listen, port, accept,
+  connect, read, write and close. Certificate verification defaults to on.
+  The host needs compatible OpenSSL libraries.
+- Database calls support availability and version for SQLite, the last
+  error, driver, open, SQLite open, PostgreSQL connect, transactions, close,
+  and two-argument `db_exec` and `db_query`. SQLite requires the shared
+  library. Parameter arrays and arbitrary dynamic result typing are still
+  incomplete. Use fixed SQL in these calls. Never interpolate user input.
+  A failed query or result allocation returns status 70 from the module.
+- Close connections before returning. The native libraries own the
+  handles and do not reset them between calls.
+- Link-time FFI accepts declarations such as `ffi { fn mix(a: int, b: float): float }`.
+  Link the implementation with the host. Integers use signed 64-bit values
+  and floats use doubles. String parameters borrow a read-only NUL-terminated
+  buffer until the call returns. Return a numeric scalar. Library paths,
+  raw pointer declarations, runtime lookup and string returns are unsupported.
+  The host is responsible for matching the declared ABI.
+
 ## Input, output and limits
 
 The C interface is in `tools/embedded/include/SubProgram.h`. Copy up to
@@ -79,12 +166,15 @@ allows 128 active function frames including runtime calls, and limits
 each frame to 1,024 local slots. These limits do not bound execution time.
 
 Programs can use arithmetic, strings, functions, loops, arrays and CPU vector
-scoring. Both dot-product names use the CPU. No GPU driver, filesystem,
-network, shell or process services are linked. Reachable unsupported OS
-calls fail compilation. The host environment is empty. The iOS module
-runs inside the host process, so only compile trusted programs for iOS.
-These targets do not establish language-wide memory safety.
+scoring. Both dot-product names use the CPU. General filesystem, shell and
+process calls are unavailable. Native networking requires explicitly linked
+host services. Wasm has no host imports. Native objects run in the host
+process, so use only trusted code and linked libraries. These checks do not
+establish language-wide memory safety.
 
-Run `node tests/embedded.mjs` after building `subc` and `subi` to check
-WebAssembly against the interpreter. The manually triggered embedded CI workflow also builds
-an XCFramework and links the Swift wrapper for iPhone and simulator.
+Run `node tests/embedded.mjs` to compare WebAssembly to the interpreter.
+Run `python3 tests/test_objects.py` with shared LLVM and a full build
+to check object formats. On x86-64 Linux it also exercises the host
+bindings with a local TLS server, in-memory SQLite database and linked
+foreign function. The manually triggered embedded workflow checks the
+Swift wrapper and framework link on macOS.

@@ -249,7 +249,7 @@ typedef enum {
 void        lexer_reset_deprecation_warnings(void);
 
 Platform    sub_host_platform(void);
-const char* sub_host_cc(void);        /* honours $CC, else clang/gcc */
+const char* sub_host_cc(void);        /* honours $CC, else clang/cc */
 const char* sub_host_exe_suffix(void);/* ".exe" on Windows, "" elsewhere */
 
 /* Compilation Options */

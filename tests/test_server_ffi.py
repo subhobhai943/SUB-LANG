@@ -495,18 +495,13 @@ println(str(add64(15, 27)) + "|" + str(mix_calc(3, 2.5, 2, 1.5)) + "|" + greet_c
             else:
                 fail(f"subi: {label}", f"rc={ri.returncode} out={ri.stdout!r} err={ri.stderr!r}")
 
-            # subc default (auto-fallback to C with -ldl)
-            exe1 = os.path.join(td, f"{label}_auto")
-            rc1, out1 = compile_sub(sb, exe1, "auto")
-            if rc1 != 0:
-                fail(f"subc auto compile: {label}", out1)
-            else:
-                rr1 = subprocess.run([exe1 + EXE_EXT], capture_output=True, text=True,
-                                     encoding="utf-8", errors="replace", timeout=15)
-                if rr1.returncode == 0 and rr1.stdout.strip().endswith(exp):
-                    ok(f"subc auto: {label}")
+            # Dynamic loading requires the explicit host C backend.
+            if platform.system() == "Linux" and platform.machine() in ("x86_64", "amd64"):
+                rc1, out1 = compile_sub(sb, os.path.join(td, label + "_default"), "auto")
+                if rc1 == 0 or "--via-c" not in out1:
+                    fail(f"subc should require --via-c for {label}", out1)
                 else:
-                    fail(f"subc auto run: {label}", f"rc={rr1.returncode} out={rr1.stdout!r} err={rr1.stderr!r}")
+                    ok(f"subc requires explicit --via-c for {label}")
 
             # subc --via-c
             exe2 = os.path.join(td, f"{label}_c")
@@ -589,7 +584,7 @@ if h_null >= 0 {{ cn = ffi_close(h_null) }}
 println(str(add64(3, 4)) + "|" + str(magic42()) + "|" + str(add_d(2, 3)) + "|" + str(strlen("hello")) + "|" + empty_s + "|" + str(g_i) + "|" + str(g_b) + "|" + str(g_b2 == true) + "|" + g_s + "|" + str(g_0) + "|" + r_v + "|" + str(bw) + "|" + r_arr + "|" + str(c1) + "|" + str(c2) + "|" + str(h_self >= 0) + "|" + str(h_null >= 0) + "|" + str(cs) + "|" + str(cn))
 ''')
         exp_edge = "7|42|5|5||42|false|true|hi,gen|42|v=7|4|ABC|true|false|true|true|true|true"
-        for mode in ("subi", "auto", "via-c"):
+        for mode in ("subi", "via-c"):
             if mode == "subi":
                 r = subprocess.run([SUBI, edge_sb], capture_output=True, text=True,
                                    encoding="utf-8", errors="replace", timeout=15)

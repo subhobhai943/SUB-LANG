@@ -49,6 +49,9 @@ typedef struct {
 typedef struct {
     NirModule  *M;
     int         packed_f64;
+    int         object;
+    int         format_field;
+    ASTNode    *print_arg;
     NirFunc    *F;
     DataType    ret_type;
 
@@ -731,7 +734,10 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
                 call_rt1(L, NRT_PUTS, V0, V0);
             }
             ASTNode *a = n->children[i];
+            ASTNode *prev = L->print_arg;
+            if (L->object) L->print_arg = a;
             DataType at = gen_expr(L, a);
+            L->print_arg = prev;
             if (at == TYPE_ARRAY) {
                 nir_imm(L->F, V1, tag_for_type(elem_type_of(L, a)));
                 call_rt2(L, NRT_ARR_STR, V0, V0, V1);
@@ -1360,6 +1366,12 @@ static DataType gen_expr(LowerCtx *L, ASTNode *n) {
         if (bt == TYPE_OBJECT) {
             gen_as(L, n->right, TYPE_STRING);
             nir_ld_loc(L->F, V1, s_base);
+            if (L->print_arg == n && infer_node_type(L, n) != TYPE_ARRAY) {
+                nir_arg(L->F, 0, V1);
+                nir_arg(L->F, 1, V0);
+                nir_call(L->F, V0, L->format_field, 2);
+                return TYPE_STRING;
+            }
             call_rt2(L, NRT_OBJ_GET, V0, V1, V0);
             return infer_node_type(L, n);
         }
@@ -1407,6 +1419,12 @@ static DataType gen_expr(LowerCtx *L, ASTNode *n) {
         }
         gen_expr(L, n->left);
         nir_rodata(L->F, V1, nir_intern_str(L->M, m));
+        if (L->print_arg == n && infer_node_type(L, n) != TYPE_ARRAY) {
+            nir_arg(L->F, 0, V0);
+            nir_arg(L->F, 1, V1);
+            nir_call(L->F, V0, L->format_field, 2);
+            return TYPE_STRING;
+        }
         call_rt2(L, NRT_OBJ_GET, V0, V0, V1);
         return infer_node_type(L, n);
     }
@@ -1414,12 +1432,24 @@ static DataType gen_expr(LowerCtx *L, ASTNode *n) {
     case AST_CALL_EXPR: {
         DataType mt = TYPE_INT;
         if (try_gen_method_call(L, n, &mt)) return mt;
-        if (is_c_backend_only_fn(n->value)) {
+        NFn *fn = fn_find(L, n->value);
+        NirFunc *import = fn ? &L->M->funcs[fn->fn_id] : NULL;
+        int required = fn ? fn->nparams : 0;
+        if (import && import->link_name) {
+            if (!strcmp(import->link_name, "sub_tls_connect")) required = 2;
+            if (!strcmp(import->link_name, "sub_tls_listen")) required = 4;
+            if (!strcmp(import->link_name, "sub_object_read")) required = 1;
+            if (!strcmp(import->link_name, "sub_db_sqlite_open")) required = 0;
+        }
+        if (import && import->link_name && (n->child_count < required || n->child_count > fn->nparams)) {
+            l_fail(L, "%s requires %d to %d arguments in object builds", n->value, required, fn->nparams);
+            return TYPE_INT;
+        }
+        if (is_c_backend_only_fn(n->value) && !(import && import->link_name)) {
             l_fail(L, "%s requires dynamic linking (C backend) (line %d)", n->value, n->line);
             return TYPE_INT;
         }
-        /* User-defined function takes precedence if defined; else builtin */
-        NFn *fn = fn_find(L, n->value);
+
         if (!fn) {
             if (try_gen_builtin(L, n, &mt)) return mt;
             l_fail(L, "undefined function '%s' (line %d)", n->value ? n->value : "?", n->line);
@@ -1476,7 +1506,14 @@ static DataType gen_expr(LowerCtx *L, ASTNode *n) {
         }
         for (int i = 0; i < fn->nparams; i++) {
             if (i < nargs) nir_ld_loc(L->F, V0, arg_slots[i]);
-            else           nir_imm(L->F, V0, 0);
+            else if (import->link_name && fn->param_types[i] == TYPE_STRING) {
+                const char *fallback = !strcmp(n->value, "sqlite_open") ? ":memory:" : "";
+                nir_rodata(L->F, V0, nir_intern_str(L->M, fallback));
+            } else if (import->link_name && !strcmp(n->value, "tls_connect") && i == 2)
+                nir_imm(L->F, V0, 1); /* verify by default */
+            else if (import->link_name && !strcmp(n->value, "tls_read"))
+                nir_imm(L->F, V0, 65536);
+            else nir_imm(L->F, V0, 0);
             nir_arg(L->F, i, V0);
         }
         nir_call(L->F, V0, fn->fn_id, fn->nparams);
@@ -1554,6 +1591,7 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         break;
 
     case AST_FFI_DECL:
+        if (L->object) break;
         l_fail(L, "declarative FFI requires dynamic linking and is not supported on native NIR targets; use --via-c (line %d)", n->line);
         break;
 
@@ -2025,8 +2063,100 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
    Top-level program collection & lowering
    ------------------------------------------------------------------------ */
 
+/* Only statically resolved scalar signatures are valid here. Guest
+   strings are translated and bounded before crossing the host ABI. */
+static void add_import(LowerCtx *L, const char *name, const char *symbol, const char *sig) {
+    int argc = (int)strlen(sig) - 1;
+    NFn *fn = fn_add(L, name, argc, NULL);
+    fn->ret_type = sig[0] == 'd' ? TYPE_FLOAT : sig[0] == 'b' ? TYPE_BOOL : TYPE_INT;
+    if (sig[0] == 'S')
+        fn->ret_type = TYPE_STRING;
+    if (sig[0] == 'O')
+        fn->ret_type = TYPE_OBJECT;
+    if (sig[0] == 'A') {
+        fn->ret_type = TYPE_ARRAY;
+        fn->ret_elem = TYPE_OBJECT;
+    }
+    for (int i = 0; i < argc; i++)
+        fn->param_types[i] = sig[i + 1] == 'd' ? TYPE_FLOAT : sig[i + 1] == 's' ? TYPE_STRING : TYPE_INT;
+    NirFunc *f = &L->M->funcs[fn->fn_id];
+    f->link_name = symbol;
+    memcpy(f->signature, sig, argc + 2);
+}
+
+static void object_services(LowerCtx *L) {
+    static const struct {
+        const char *name, *symbol, *sig;
+    } services[] = {
+        {"tls_available", "sub_tls_available", "b"},
+        {"tls_version", "sub_object_tls_version", "S"},
+        {"tls_last_error", "sub_object_tls_error", "S"},
+        {"tls_write", "sub_object_write", "iCs"},
+        {"tls_read", "sub_object_read", "SCi"},
+        {"db_sqlite_version", "sub_object_db_version", "S"},
+        {"db_last_error", "sub_object_db_error", "S"},
+        {"db_driver", "sub_object_db_driver", "SC"},
+        {"db_exec", "sub_object_exec", "OCs"},
+        {"db_query", "sub_object_query", "ACs"},
+        {"tls_connect", "sub_tls_connect", "CsCCs"},
+        {"tls_listen", "sub_tls_listen", "CsCsss"},
+        {"tls_accept", "sub_tls_accept", "CC"},
+        {"tls_close", "sub_tls_close", "bC"},
+        {"tls_port", "sub_tls_port", "CC"},
+        {"db_sqlite_available", "sub_db_sqlite_available", "b"},
+        {"sqlite_open", "sub_db_sqlite_open", "Cs"},
+        {"db_open", "sub_db_open", "Cs"},
+        {"pg_connect", "sub_db_pg_connect", "Cs"},
+        {"db_close", "sub_db_close", "bC"},
+        {"db_begin", "sub_db_begin", "bC"},
+        {"db_commit", "sub_db_commit", "bC"},
+        {"db_rollback", "sub_db_rollback", "bC"},
+    };
+    for (size_t i = 0; i < sizeof services / sizeof services[0]; i++)
+        if (!fn_find(L, services[i].name))
+            add_import(L, services[i].name, services[i].symbol, services[i].sig);
+}
+
+static void collect_ffi(LowerCtx *L, ASTNode *n) {
+    if (n->value && *n->value) {
+        l_fail(L, "Object FFI uses link-time symbols. Omit the library path and link the library with "
+                  "the host.");
+        return;
+    }
+    for (int i = 0; i < n->child_count; i++) {
+        ASTNode *fn = n->children[i];
+        const char *name = fn->value;
+        if (!name || !*name || strlen(name) > 255 ||
+            strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") !=
+                strlen(name) ||
+            fn_find(L, name) || fn->child_count > 16) {
+            l_fail(L, "Invalid or duplicate object FFI declaration at line %d", fn->line);
+            return;
+        }
+        char sig[18] = {0};
+        for (int j = 0; j <= fn->child_count; j++) {
+            ASTNode *v = j ? fn->children[j - 1] : fn;
+            if (!v->metadata && v->data_type == TYPE_INT)
+                sig[j] = 'i';
+            else if (!v->metadata && v->data_type == TYPE_FLOAT)
+                sig[j] = 'd';
+            else if (j && v->data_type == TYPE_STRING)
+                sig[j] = 's';
+            else {
+                l_fail(L, "Object FFI supports int, float and input strings only (%s)", name);
+                return;
+            }
+        }
+        add_import(L, name, name, sig);
+    }
+}
+
 static void collect_decls(LowerCtx *L, ASTNode *n) {
     if (!n) return;
+    if (L->object && n->type == AST_FFI_DECL) {
+        collect_ffi(L,n);
+        return;
+    }
     if (n->type == AST_CLASS_DECL) {
         if (L->nclasses == L->cclasses) {
             L->cclasses = L->cclasses ? L->cclasses * 2 : 8;
@@ -2231,7 +2361,7 @@ static void lower_user_func(LowerCtx *L, NFn *fn) {
     infer_enter_function(prev_fn);
 }
 
-int nir_lower_program(ASTNode *program, NirModule *m, int packed_f64) {
+static int lower_program(ASTNode *program, NirModule *m, int packed_f64, int object) {
     infer_function_signatures(program);
     nir_module_init(m);
     nir_emit_runtime(m);
@@ -2241,7 +2371,13 @@ int nir_lower_program(ASTNode *program, NirModule *m, int packed_f64) {
     L.M = m;
     L.packed_f64 = packed_f64;
 
+    L.object = object;
     collect_decls(&L, program);
+    if (object) {
+        object_services(&L);
+        L.format_field = nir_add_func(m, "__rt_format_field", 2);
+        nir_build_obj_get(m, L.format_field, 1);
+    }
     collect_top_globals(&L, program);
 
     if (fn_find(&L, "_json_parse_value") &&
@@ -2256,7 +2392,7 @@ int nir_lower_program(ASTNode *program, NirModule *m, int packed_f64) {
 
     /* Lower all user functions */
     for (int i = 0; i < L.nfns && !m->failed; i++)
-        lower_user_func(&L, &L.fns[i]);
+        if (L.fns[i].node) lower_user_func(&L, &L.fns[i]);
 
     /* Lower top-level statements into `_sub_main` */
     if (!m->failed) {
@@ -2285,4 +2421,12 @@ int nir_lower_program(ASTNode *program, NirModule *m, int packed_f64) {
     free(L.glbs);
     free(L.locs);
     return m->failed ? 1 : 0;
+}
+
+int nir_lower_program(ASTNode *program, NirModule *m, int packed_f64) {
+    return lower_program(program,m,packed_f64,0);
+}
+
+int nir_lower_object(ASTNode *program, NirModule *m) {
+    return lower_program(program,m,0,1);
 }

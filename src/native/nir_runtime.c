@@ -1407,6 +1407,42 @@ static void build_split_join(NirModule *m) {
 /* ------------------------------------------------------------------------
    Objects (key -> (val, tag) entries)
    ------------------------------------------------------------------------ */
+/* Preserve the runtime value tag when formatting a dynamic field. */
+void nir_build_obj_get(NirModule *m, int id, int format) {
+    NirFunc *f = &m->funcs[id];
+    int s_i = nir_new_local(f), s_ent = nir_new_local(f);
+    int L_loop = nir_new_label(f), L_miss = nir_new_label(f);
+    nir_imm(f, V0, 0); nir_st_loc(f, s_i, V0);
+    nir_label(f, L_loop);
+    nir_ld_loc(f, V0, 0); nir_jz(f, V0, L_miss);
+    nir_ld64(f, V1, V0, NIR_OBJ_COUNT);
+    nir_ld_loc(f, V2, s_i);
+    nir_bin(f, NIR_LT, V3, V2, V1); nir_jz(f, V3, L_miss);
+    nir_ld64(f, V4, V0, NIR_OBJ_DATA);
+    nir_imm(f, V5, NIR_OBJ_ENT_SIZE); nir_bin(f, NIR_MUL, V5, V2, V5);
+    nir_bin(f, NIR_ADD, V4, V4, V5); nir_st_loc(f, s_ent, V4);
+    nir_ld64(f, V0, V4, NIR_OBJ_ENT_KEY); nir_ld_loc(f, V1, 1);
+    int L_hit = nir_new_label(f), L_next = nir_new_label(f);
+    nir_bin(f, NIR_EQ, V2, V0, V1);
+    nir_jnz(f, V2, L_hit);
+    rt_call2(f, m, NRT_STRCMP, V0, V0, V1);
+    nir_jnz(f, V0, L_next);
+    nir_label(f, L_hit);
+    nir_ld_loc(f, V4, s_ent); nir_ld64(f, V0, V4, NIR_OBJ_ENT_VAL);
+    if (format) {
+        nir_ld64(f, V1, V4, NIR_OBJ_ENT_TAG);
+        rt_call2(f, m, NRT_VAL_STR, V0, V0, V1);
+    }
+    nir_ret(f, V0);
+    nir_label(f, L_next);
+    nir_ld_loc(f, V2, s_i); nir_imm(f, V3, 1); nir_bin(f, NIR_ADD, V2, V2, V3); nir_st_loc(f, s_i, V2);
+    nir_jmp(f, L_loop);
+    nir_label(f, L_miss);
+    if (format) nir_rodata(f, V0, nir_intern_str(m, "null"));
+    else nir_imm(f, V0, 0);
+    nir_ret(f, V0);
+}
+
 static void build_objects(NirModule *m) {
     /* OBJ_NEW() -> Obj* */
     {
@@ -1480,35 +1516,7 @@ static void build_objects(NirModule *m) {
         nir_st64(f, V0, NIR_OBJ_COUNT, V1);
         nir_ret(f, V2);
     }
-    /* OBJ_GET(obj, key) -> val (or 0 if missing) */
-    {
-        NirFunc *f = &m->funcs[m->rt_id[NRT_OBJ_GET]];
-        int s_i = nir_new_local(f), s_ent = nir_new_local(f);
-        int L_loop = nir_new_label(f), L_miss = nir_new_label(f);
-        nir_imm(f, V0, 0); nir_st_loc(f, s_i, V0);
-        nir_label(f, L_loop);
-        nir_ld_loc(f, V0, 0); nir_jz(f, V0, L_miss);
-        nir_ld64(f, V1, V0, NIR_OBJ_COUNT);
-        nir_ld_loc(f, V2, s_i);
-        nir_bin(f, NIR_LT, V3, V2, V1); nir_jz(f, V3, L_miss);
-        nir_ld64(f, V4, V0, NIR_OBJ_DATA);
-        nir_imm(f, V5, NIR_OBJ_ENT_SIZE); nir_bin(f, NIR_MUL, V5, V2, V5);
-        nir_bin(f, NIR_ADD, V4, V4, V5); nir_st_loc(f, s_ent, V4);
-        nir_ld64(f, V0, V4, NIR_OBJ_ENT_KEY); nir_ld_loc(f, V1, 1);
-        int L_hit = nir_new_label(f), L_next = nir_new_label(f);
-        nir_bin(f, NIR_EQ, V2, V0, V1);
-        nir_jnz(f, V2, L_hit);
-        rt_call2(f, m, NRT_STRCMP, V0, V0, V1);
-        nir_jnz(f, V0, L_next);
-        nir_label(f, L_hit);
-        nir_ld_loc(f, V4, s_ent); nir_ld64(f, V0, V4, NIR_OBJ_ENT_VAL);
-        nir_ret(f, V0);
-        nir_label(f, L_next);
-        nir_ld_loc(f, V2, s_i); nir_imm(f, V3, 1); nir_bin(f, NIR_ADD, V2, V2, V3); nir_st_loc(f, s_i, V2);
-        nir_jmp(f, L_loop);
-        nir_label(f, L_miss);
-        nir_imm(f, V0, 0); nir_ret(f, V0);
-    }
+    nir_build_obj_get(m, m->rt_id[NRT_OBJ_GET], 0);
     /* OBJ_HAS(obj, key) -> 0|1 */
     {
         NirFunc *f = &m->funcs[m->rt_id[NRT_OBJ_HAS]];
