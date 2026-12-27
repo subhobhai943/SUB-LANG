@@ -109,3 +109,53 @@
   .quick-install-row { align-items: baseline; padding: 14px 12px; gap: 8px; }
   #installCmd { word-break: break-all; }
 }
+
+.effects { display: flex; gap: 4px; }
+.effects button, #dragon {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  color: var(--ink-muted);
+}
+.effects button { width: 36px; height: 36px; border-radius: 8px; }
+.effects button:hover { background: var(--surface-subtle); color: white; }
+.effects svg { width: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.effects [aria-pressed=true] { color: var(--accent); }
+.effects [aria-pressed=true] .off, .effects [aria-pressed=false] .on, .effects button[hidden] { display: none; }
+#dragon { margin: auto; padding: 0; position: relative; border-radius: 50%; }
+#dragon::before {
+  content: "";
+  position: absolute;
+  inset: -9px;
+  border-radius: 50%;
+  background: conic-gradient(transparent 30%, #34bbff, transparent 49% 80%, #8debff, transparent);
+  mask: radial-gradient(closest-side, transparent 97%, black 98%);
+  opacity: .65;
+}
+[data-motion=on] #dragon::before { animation: spin-dragon 5s linear infinite; }
+[data-motion=on] #dragon img { animation: dragon-glow 3s ease-in-out infinite; }
+[data-motion=on] #dragon:hover::before { animation-duration: 1.6s; }
+[data-motion=on] .intro-content > * { animation: arrive .65s cubic-bezier(.2,.72,.24,1) backwards; }
+[data-motion=on] .intro-content > .summary { animation-delay: .1s; }
+[data-motion=on] .install-box { animation-delay: .17s; }
+[data-motion=on] .actions { animation-delay: .23s; }
+[data-motion=on] .actions a, [data-motion=on] button { transition: transform .2s ease, background .2s, box-shadow .2s; }
+[data-motion=on] .actions a:hover { transform: translateY(-3px); box-shadow: 0 4px 25px #149cff44; }
+[data-motion=on] button:active, [data-motion=on] .actions a:active { transform: scale(.95); }
+[data-motion=off] { scroll-behavior: auto; }
+[data-motion=off] *, [data-motion=off] *::before { animation: none !important; transition: none !important; }
+[data-motion=off] .reveal { opacity: 1; transform: none; }
+@keyframes spin-dragon { to { transform: rotate(360deg); } }
+@keyframes dragon-glow { 50% { filter: drop-shadow(0 0 20px #019cff88) brightness(1.12); } }
+@media(max-width: 800px) {
+  .effects { margin-left: auto; }
+  .repo { margin-left: 0; }
+}
+@media(max-width: 500px) {
+  .header-inner { gap: 8px; }
+  .repo { font-size: 0; gap: 0; padding: 8px; }
+  .repo span { display: none; }
+  .effects { gap: 0; }
+}
