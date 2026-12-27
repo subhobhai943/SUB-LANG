@@ -21,10 +21,18 @@
 #undef interface
 #define symbol(h, n) GetProcAddress((HMODULE)(h), n)
 #define open_library(n) LoadLibraryA(n)
+#define LOAD_SYMBOL(dst, h, n)                                                                         \
+    do {                                                                                                \
+        FARPROC proc = symbol(h, n);                                                                    \
+        _Static_assert(sizeof(dst) == sizeof(proc), "Windows function pointer sizes differ");          \
+        if (proc)                                                                                       \
+            memcpy(&(dst), &proc, sizeof(dst));                                                          \
+    } while (0)
 #else
 #include <dlfcn.h>
 #define symbol(h, n) dlsym(h, n)
 #define open_library(n) dlopen(n, RTLD_NOW | RTLD_LOCAL)
+#define LOAD_SYMBOL(dst, h, n) ((dst) = (__typeof__(dst))symbol(h, n))
 #endif
 
 static void *library(void) {
@@ -46,7 +54,8 @@ static void *library(void) {
 /* Avoid a build or startup dependency on LLVM. Only load the stable C
    interface when the user requests an object. */
 #define API(ret, name, ...)                                                                             \
-    ret (*name)(__VA_ARGS__) = (ret (*)(__VA_ARGS__))symbol(h, #name);                                  \
+    ret (*name)(__VA_ARGS__) = NULL;                                                                    \
+    LOAD_SYMBOL(name, h, #name);                                                                        \
     if (!name) {                                                                                        \
         fprintf(stderr, "Missing LLVM API: %s\n", #name);                                               \
         return 1;                                                                                       \
@@ -62,7 +71,8 @@ static int compile_ir(Buf *ir, const char *arch, const char *triple, const char 
     for (int i = 0; i < 4; i++) {
         char name[96];
         snprintf(name, sizeof name, "LLVMInitialize%s%s", arch, parts[i]);
-        void (*init)(void) = (void (*)(void))symbol(h, name);
+        void (*init)(void) = NULL;
+        LOAD_SYMBOL(init, h, name);
         if (!init) {
             fprintf(stderr, "LLVM lacks %s\n", name);
             return 1;
@@ -549,8 +559,8 @@ static int generate(Buf *out, const NirModule *m, const char *triple, int be) {
         return 0;
     line("target triple = \"%s\"\n", triple);
     line("@arena = internal global [%u x i8] zeroinitializer,align 8\n", NIR_BSS_SIZE);
-    line("@romsize=internal constant i64 %zu\n@data=internal constant [%zu x i8] c\"", m->rodata.len + 1,
-         m->rodata.len + 1);
+    line("@romsize=internal constant i64 %" PRIu64 "\n@data=internal constant [%" PRIu64 " x i8] c\"",
+         (uint64_t)(m->rodata.len + 1), (uint64_t)(m->rodata.len + 1));
     for (size_t i = 0; i < m->rodata.len; i++)
         line("\\%02X", m->rodata.data[i]);
     line("\\00\"\n");
