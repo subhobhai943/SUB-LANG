@@ -28,7 +28,7 @@
   --container-max: 1170px;
 }
 .site-header { background: #05080df5; }
-.brand img { width: 78px; height: auto; }
+.brand img { width: 35px; height: auto; }
 .repo, .actions a, .version {
   display: inline-flex;
   align-items: center;
@@ -47,7 +47,7 @@
   position: relative;
   background: radial-gradient(ellipse 49% 52% at 50% 30%, #06213c80, transparent);
   text-align: center;
-  padding: 56px 18px 65px;
+  padding: 36px 18px 52px;
 }
 #waves { position: absolute; inset: 0; width: 100%; height: 100%; mask-image: linear-gradient(transparent, black 14%,black 74%,transparent); }
 .intro-content { position: relative; }
@@ -61,8 +61,8 @@
   gap: 6px;
 }
 .version::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #46caff; box-shadow: 0 0 10px #009dff; }
-.intro h1 { margin: 28px 0 18px; }
-.intro h1 img { display: block; margin: auto; width: min(430px, 76vw); height: auto; filter: drop-shadow(0 0 23px #0095ff33); }
+.intro h1 { margin: 18px 0 16px; }
+.intro h1 img { display: block; margin: auto; width: min(194px, 44vw); height: auto; filter: drop-shadow(0 0 23px #0095ff33); }
 .expansion { font: 500 14px var(--mono); letter-spacing: .24em; text-transform: uppercase; color: #90d8ff; }
 .summary { max-width: 590px; margin: 24px auto 30px; font-size: 21px; line-height: 1.55; letter-spacing: -.02em; color: var(--ink-secondary); text-wrap: balance; }
 .summary b { font-weight: 550; color: var(--ink); }
@@ -95,7 +95,7 @@
   .toolchain-grid { grid-template-columns: 1fr; }
   .toolchain-grid article + article { border-left: none; border-top: 1px solid var(--border-soft); }
   .toolchain-grid article { padding: 32px 8px; }
-  .intro { padding-block: 44px; }
+  .intro { padding-block: 30px; }
   .summary { font-size: 18px; max-width: 460px; }
   .expansion { font-size: clamp(10px, 3vw, 14px); letter-spacing: .16em; }
   #waves { opacity: .55; }
