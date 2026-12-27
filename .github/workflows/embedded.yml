@@ -1,0 +1,36 @@
+name: Embedded targets
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: make -j4 USE_RUST=0 subc subi
+      - run: SUB_CLANG=/usr/bin/clang node tests/embedded.mjs
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: make -j4 USE_RUST=0 subc
+      - run: python3 tools/embedded/ios.py examples/embedded_router.sb
+      - name: Check device and simulator libraries with Swift
+        run: |
+          for sdk in iphoneos iphonesimulator; do
+            target=arm64-apple-ios15.0
+            folder=SubProgram.xcframework/ios-arm64
+            if [ "$sdk" = iphonesimulator ]; then
+              target=$target-simulator
+              folder=${folder}_x86_64-simulator
+            fi
+            xcrun --sdk "$sdk" swiftc -target "$target" -sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" \
+              -I "$folder/Headers" -emit-library tools/embedded/SubRunner.swift \
+              "$folder/libSubProgram.a" -o "$sdk.dylib"
+          done

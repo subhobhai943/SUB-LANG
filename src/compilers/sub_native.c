@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #ifdef _WIN32
 #include <process.h>
+#include <io.h>
 #else
 #include <unistd.h>
 #include <sys/wait.h>
@@ -60,7 +61,11 @@ void print_usage_native(const char *prog_name) {
     printf("                       arm32-android   (armeabi-v7a)\n");
     printf("                       x86_64-android  (amd64-android)\n");
     printf("                       x86-android     (i386-android)\n\n");
-    printf("Optimization (--via-c only):\n");
+    printf("  Embedded targets (Clang, plus wasm-ld for WebAssembly):\n");
+    printf("                       wasm32 (wasm)       standalone .wasm module\n");
+    printf("                       arm64-ios (ios)     iOS device .o\n");
+    printf("                       arm64-ios-simulator or x86_64-ios-simulator .o\n");
+    printf("Optimization (--via-c and embedded targets):\n");
     printf("  -O0 -O1 -O2 -O3    Passed through to the C compiler\n\n");
     printf("Debug:\n");
     printf("  -v, --verbose      Verbose output\n\n");
@@ -159,21 +164,14 @@ static void with_exe_suffix(const char *name, char *out, size_t n) {
    every absolute Windows path, because "D:/..." contains a colon. Spawning
    the compiler directly removes the quoting and the need to filter at all:
    there is no shell to inject into. */
-static int run_cc(const char *cc, const char *opt,
-                  const char *out, const char *src) {
-#ifdef __linux__
-    const char *argv[] = { cc, opt, "-o", out, src, "-lm", "-ldl", NULL };
-#elif defined(_WIN32)
-    const char *argv[] = { cc, opt, "-o", out, src, "-lm", "-lws2_32", NULL };
-#else
-    const char *argv[] = { cc, opt, "-o", out, src, "-lm", NULL };
-#endif
+static int invoke_cc(const char **argv, FILE *src) {
+    const char *cc = argv[0];
 #ifdef _WIN32
     /* Quote arguments containing whitespace or quotes for Windows _spawnvp. */
-    const char *qargv[16];
-    char *owned[16];
+    const char *qargv[24];
+    char *owned[24];
     int n = 0;
-    for (; argv[n] && n < 15; n++) {
+    for (; argv[n] && n < 23; n++) {
         const char *a = argv[n];
         int need_q = (!*a || strchr(a, ' ') || strchr(a, '\t') || strchr(a, '"'));
         if (!need_q) {
@@ -196,13 +194,18 @@ static int run_cc(const char *cc, const char *opt,
         }
     }
     qargv[n] = NULL;
-    intptr_t rc = _spawnvp(_P_WAIT, cc, qargv);
+    int saved = src ? _dup(0) : -1;
+    intptr_t rc = -1;
+    if (!src || (saved >= 0 && _dup2(_fileno(src), 0) == 0))
+        rc = _spawnvp(_P_WAIT, cc, qargv);
+    if (saved >= 0) { _dup2(saved, 0); _close(saved); }
     for (int i = 0; i < n; i++) free(owned[i]);
     return rc < 0 ? 127 : (int)rc;
 #else
     pid_t pid = fork();
     if (pid < 0) return 127;
     if (pid == 0) {
+        if (src && dup2(fileno(src), STDIN_FILENO) < 0) _exit(127);
         execvp(cc, (char *const *)argv);
         _exit(127);              /* only reached when cc is not on PATH */
     }
@@ -210,6 +213,72 @@ static int run_cc(const char *cc, const char *opt,
     if (waitpid(pid, &status, 0) < 0) return 127;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 127;
 #endif
+}
+
+static int run_cc(const char *cc, const char *opt,
+                  const char *out, const char *src) {
+#ifdef __linux__
+    const char *argv[] = { cc, opt, "-o", out, src, "-lm", "-ldl", NULL };
+#elif defined(_WIN32)
+    const char *argv[] = { cc, opt, "-o", out, src, "-lm", "-lws2_32", NULL };
+#else
+    const char *argv[] = { cc, opt, "-o", out, src, "-lm", NULL };
+#endif
+    return invoke_cc(argv, NULL);
+}
+
+typedef struct {
+    const char *name, *triple, *suffix;
+} EmbeddedTarget;
+
+static const EmbeddedTarget *embedded_target(const char *name) {
+    static const EmbeddedTarget targets[] = {
+        {"wasm", "wasm32-unknown-unknown", ".wasm"},
+        {"wasm32", "wasm32-unknown-unknown", ".wasm"},
+        {"ios", "arm64-apple-ios15.0", ".o"},
+        {"arm64-ios", "arm64-apple-ios15.0", ".o"},
+        {"aarch64-ios", "arm64-apple-ios15.0", ".o"},
+        {"ios-simulator", "arm64-apple-ios15.0-simulator", ".o"},
+        {"arm64-ios-simulator", "arm64-apple-ios15.0-simulator", ".o"},
+        {"x86_64-ios-simulator", "x86_64-apple-ios15.0-simulator", ".o"}
+    };
+    if (name)
+        for (size_t i = 0; i < sizeof(targets)/sizeof(targets[0]); i++)
+            if (!strcmp(name, targets[i].name)) return &targets[i];
+    return NULL;
+}
+
+int emit_embedded_c(ASTNode *program, FILE *out);
+
+static int build_embedded(ASTNode *ast, const EmbeddedTarget *target,
+                          const char *out, int level) {
+    FILE *src = tmpfile();
+    if (!src) { perror("Cannot open temporary compiler input"); return 1; }
+    if (!emit_embedded_c(ast, src) || fflush(src) || fseek(src, 0, SEEK_SET)) {
+        fclose(src);
+        fprintf(stderr, "Failed to generate embedded module.\n");
+        return 1;
+    }
+    const char *cc = getenv("SUB_CLANG");
+    if (!cc || !*cc) cc = "clang";
+    const char *opts[] = {"-O0","-O1","-O2","-O3"};
+    const char *argv[22] = {cc,"-target",target->triple,"-std=c11",
+        "-ffreestanding","-fno-math-errno","-ffp-contract=off",opts[level]};
+    int n = 8;
+    if (!strcmp(target->suffix, ".wasm")) {
+        argv[n++] = "-nostdlib";
+        argv[n++] = "-mbulk-memory";
+        argv[n++] = "-Wl,--no-entry,--export-memory,-z,stack-size=2097152";
+        argv[n++] = "-Wl,--export=sub_run,--export=sub_input,--export=sub_output,--export=sub_output_len";
+    } else {
+        argv[n++] = "-c";
+    }
+    argv[n++] = "-o"; argv[n++] = out;
+    argv[n++] = "-x"; argv[n++] = "c"; argv[n++] = "-";
+    int rc = invoke_cc(argv, src);
+    fclose(src);
+    if (rc) fprintf(stderr, "Cannot build %s. Check SUB_CLANG and the Clang target toolchain.\n", target->name);
+    return rc;
 }
 
 static int build_via_c(ASTNode *ast, const char *out_with_ext,
@@ -270,8 +339,11 @@ int compile_to_native(const char *input_file, const char *output_name,
     ASTNode *ast = front_end(input_file, verbose, &tokens, &ntok, &source);
     if (!ast) return 1;
 
+    const EmbeddedTarget *embedded = embedded_target(g_native_target);
     char out_with_ext[512];
-    if (g_native_target) {
+    if (embedded && !g_user_specified_out) {
+        snprintf(out_with_ext, sizeof(out_with_ext), "%s%s", output_name, embedded->suffix);
+    } else if (g_native_target) {
         if (is_windows_target_name(g_native_target) && !g_user_specified_out) {
             size_t len = strlen(output_name);
             int has_exe = (len >= 4 && strcasecmp(output_name + len - 4, ".exe") == 0);
@@ -288,7 +360,12 @@ int compile_to_native(const char *input_file, const char *output_name,
     int rc = 1;
     int used_native = 0;
 
-    if (backend == BACKEND_VIA_C) {
+    if (embedded) {
+        if (backend != BACKEND_AUTO)
+            fprintf(stderr, "Embedded targets select their own backend. Omit --native and --via-c.\n");
+        else
+            rc = build_embedded(ast, embedded, out_with_ext, opt_level);
+    } else if (backend == BACKEND_VIA_C) {
         rc = build_via_c(ast, out_with_ext, verbose, opt_level);
     } else if (g_native_target != NULL || backend == BACKEND_NATIVE) {
         /* Explicit --target or --native: never invoke a C compiler. */
@@ -663,6 +740,7 @@ int main(int argc, char *argv[]) {
     if (verbose) {
         printf("[Input]   %s\n", input_file);
         printf("[Mode]    %s\n",
+               embedded_target(g_native_target) ? "embedded module via Clang" :
                backend == BACKEND_VIA_C ? "C backend + host compiler" :
                SUB_NATIVE_BACKEND       ? "direct machine code" :
                                           "C backend + host compiler");

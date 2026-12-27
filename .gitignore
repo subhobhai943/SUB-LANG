@@ -120,3 +120,7 @@ dev-server.mjs
 !tools/dev-server.mjs
 !tests/test_web_site.test.mjs
 
+!tests/embedded.mjs
+!tools/embedded/sub.mjs
+!tools/embedded/SubRunner.swift
+*.xcframework/

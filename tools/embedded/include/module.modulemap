@@ -1,0 +1,4 @@
+module SubProgram {
+    header "SubProgram.h"
+    export *
+}

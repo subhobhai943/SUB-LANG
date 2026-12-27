@@ -1,0 +1,23 @@
+# The host passes one UTF-8 request. Use explicit features for this small
+# example so it runs offline with no model downloads or external services.
+let inputs = args()
+if len(inputs) == 0 {
+    println("missing request")
+    exit(64)
+}
+let request = inputs[0]
+let features = [0.0, 0.0, 0.0, 0.0]
+if contains(request, "find") { features[0] = 1.0 }
+if contains(request, "document") { features[1] = 1.0 }
+if contains(request, "calculate") { features[2] = 1.0 }
+if contains(request, "total") { features[3] = 1.0 }
+
+let search = vec_dot(features, [0.9, 0.6, 0.0, 0.0])
+let calculator = vec_dot(features, [0.0, 0.0, 0.9, 0.6])
+if search > calculator {
+    println("search")
+} else if calculator > search {
+    println("calculator")
+} else {
+    println("clarify")
+}
