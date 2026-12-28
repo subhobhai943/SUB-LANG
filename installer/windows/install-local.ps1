@@ -14,6 +14,9 @@ $manPages = @("sub.1", "subc.1", "subi.1", "subpkg.1")
 
 switch ($Action) {
     "tools" {
+        if (-not (Test-Path -LiteralPath "subpkg/subpkg.sb" -PathType Leaf)) {
+            throw "The subpkg sources are missing. Run git submodule update --init subpkg before installing."
+        }
         $stdlibDir = Join-Path $LibDir "stdlib"
         $subpkgDir = Join-Path $LibDir "subpkg"
         $subpkgSrcDir = Join-Path $subpkgDir "src"

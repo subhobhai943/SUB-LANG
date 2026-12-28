@@ -152,7 +152,8 @@ MSVC). Platform handling is resolved at build time rather than assumed:
   without a target flag. `make test` uses Windows Python 3 and `tar` for
   package tests. Set `PYTHON` to override the Python launcher. `make clean`
   removes build artifacts, and `make install` installs under
-  `%LOCALAPPDATA%/sub-lang` by default.
+  `%LOCALAPPDATA%/sub-lang` by default. Run `git submodule update --init subpkg`
+  before installing from a Git checkout.
   Pass `PREFIX=...` to `make install` and `make uninstall` for a custom location.
 - On hosts with a native emitter, a failed compilation returns a diagnostic.
   To build a program requiring dynamic linking (TLS, databases or FFI),
