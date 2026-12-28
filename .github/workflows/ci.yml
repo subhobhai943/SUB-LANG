@@ -79,6 +79,11 @@ jobs:
       - name: Regression tests
         run: python3 tests/run_tests.py
 
+      - name: Verify GPU discovery and dot product CPU fallback
+        run: |
+          ./subi tests/test_gpu.sb
+          python3 tests/test_dot_devices.py
+
       - name: HTTP server, TCP socket, and FFI tests
         run: CC=${{ matrix.cc }} python3 tests/test_server_ffi.py
 
@@ -189,6 +194,9 @@ jobs:
       - name: Regression tests with native Windows Make
         run: ./ci-run.sh mingw32-make test
 
+      - name: Verify GPU dot product CPU fallback
+        run: ./ci-run.sh python3 tests/test_dot_devices.py
+
       - name: HTTP server, TCP socket, and FFI tests
         run: ./ci-run.sh python3 tests/test_server_ffi.py
 
@@ -239,6 +247,8 @@ jobs:
             env -u CC ./subc examples/fibonacci.sb -o /tmp/fib_bsd
             /tmp/fib_bsd
             python3 tests/run_tests.py
+            ./subi tests/test_gpu.sb
+            python3 tests/test_dot_devices.py
             python3 tests/test_server_ffi.py
             python3 tests/test_tls_https.py
             python3 tests/test_global_packages.py
@@ -288,7 +298,9 @@ jobs:
         continue-on-error: true
 
       - name: Test Rust runtime (src/runtime)
-        run: cargo test
+        run: |
+          cargo test
+          python3 tests/test_runtime_selection.py
 
       - name: Build (with Rust runtime)
         run: |

@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+SUBI = ROOT / ("subi.exe" if os.name == "nt" else "subi")
 PROGRAM = """
 let query = [0.5]
 let document = [2.0]
@@ -26,7 +27,7 @@ def check(device, expected):
         source = Path(tmp) / "score.sb"
         source.write_text(PROGRAM)
         env = dict(os.environ, SUB_DOT_DEVICE=device, SUB_GPU_TRACE="1")
-        r = subprocess.run([ROOT / "subi", source], cwd=ROOT, env=env,
+        r = subprocess.run([SUBI, source], cwd=ROOT, env=env,
                            capture_output=True, text=True, timeout=90)
         assert r.returncode == 0, r
         assert r.stdout.splitlines() == ["1", "3", "63", "64", "65", "769", "16385", "-4", "0"], r

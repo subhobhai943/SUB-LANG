@@ -146,6 +146,10 @@ MSVC). Platform handling is resolved at build time rather than assumed:
 - Build the compiler itself with a C toolchain. `make CC=clang USE_RUST=0`
   selects Clang and the portable runtime. The Makefile respects `CC` and
   otherwise uses the system `cc`, which can be GCC.
+- The Makefile checks CPU architecture, operating system, and ABI in the
+  C and Rust target triples before automatically selecting the Rust runtime.
+  For a Rust cross-build, pass `RUST_TARGET=<triple>` and install that Rust
+  target's standard library.
 - In Windows PowerShell or Command Prompt, run `make` with GNU Make and
   MinGW's `gcc` on `PATH`. The build produces `sub.exe`, `subc.exe`, and
   `subi.exe`. Use a 64-bit MinGW toolchain for direct Windows x86-64 builds
@@ -222,9 +226,10 @@ so the binary needs no GPU driver. The CPU reduction uses constant scratch space
 | RISC-V 64 and 32 | Scalar double-precision instructions |
 
 For GPU execution, use `gpu_vec_dot` with `subi`. It tries a GPU with
-double-precision OpenCL support and falls back to CPU if device discovery,
-kernel compilation, allocation or execution fails. The driver must expose
-OpenCL. Detection by `gpu_info()` alone does not establish kernel support.
+double-precision OpenCL support and uses the build's Rust or C dot-product
+kernel if device discovery, kernel compilation, allocation or execution
+fails. The driver must expose OpenCL. Detection by `gpu_info()` alone does
+not establish kernel support.
 The GPU reduction groups additions differently, so allow for floating-point
 roundoff. For small vectors the CPU may be faster than a device transfer.
 

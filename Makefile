@@ -35,17 +35,22 @@ else
     CC_TARGET := $(shell $(CC) -dumpmachine 2>/dev/null)
 endif
 TARGET_ARCH := $(if $(CC_TARGET),$(CC_TARGET),$(UNAME_M))
-IS_DARWIN := $(if $(findstring darwin,$(CC_TARGET)),yes,$(if $(CC_TARGET),,$(if $(filter Darwin,$(UNAME_S)),yes,)))
+
+# Vendor names and OS version suffixes differ between C and Rust triples.
+target_os = $(if $(findstring mingw,$(1)),windows,$(firstword $(foreach os,windows darwin freebsd openbsd netbsd dragonfly android linux,$(if $(findstring $(os),$(1)),$(os)))))
+CC_OS := $(call target_os,$(CC_TARGET))
+BUILD_OS := $(or $(CC_OS),$(UNAME_S))
+IS_DARWIN := $(filter darwin Darwin,$(BUILD_OS))
 
 ifeq ($(origin ARCH_CFLAGS), undefined)
     ifneq (,$(filter x86_64% amd64%,$(TARGET_ARCH)))
         ARCH_CFLAGS = -march=x86-64 -mtune=generic
-        ifeq ($(IS_DARWIN),yes)
+        ifneq ($(IS_DARWIN),)
             ARCH_CFLAGS += -mmacosx-version-min=10.15
             LINK_ARCH_CFLAGS = -mmacosx-version-min=10.15
         endif
     else ifneq (,$(filter aarch64% arm64%,$(TARGET_ARCH)))
-        ifeq ($(IS_DARWIN),yes)
+        ifneq ($(IS_DARWIN),)
             ARCH_CFLAGS = -mmacosx-version-min=11.0
             LINK_ARCH_CFLAGS = -mmacosx-version-min=11.0
         else
@@ -90,48 +95,39 @@ ifneq ($(USE_RUST),0)
 endif
 RUST_EFFECTIVE_TARGET := $(if $(RUST_TARGET),$(RUST_TARGET),$(RUSTC_HOST))
 
-# Detect whether the Rust target matches the C compiler's target arch & ABI
-# (prevents mixing e.g. x86_64 Rust with aarch64-linux-gnu-gcc, or MSVC Rust
-# with MSYS2 MINGW64 gcc on Windows runners).
-CC_IS_X64   := $(if $(filter x86_64% amd64%,$(TARGET_ARCH)),yes,)
-CC_IS_ARM64 := $(if $(filter aarch64% arm64%,$(TARGET_ARCH)),yes,)
-CC_IS_MINGW := $(if $(findstring mingw,$(CC_TARGET)),yes,)
-CC_IS_MSVC  := $(if $(findstring msvc,$(CC_TARGET)),yes,)
-CC_IS_BSD   := $(if $(or $(findstring freebsd,$(CC_TARGET)),$(findstring openbsd,$(CC_TARGET)),$(findstring netbsd,$(CC_TARGET)),$(findstring dragonfly,$(CC_TARGET)),$(filter FreeBSD OpenBSD NetBSD DragonFly,$(UNAME_S))),yes,)
-RUST_IS_X64   := $(if $(filter x86_64%,$(RUST_EFFECTIVE_TARGET)),yes,)
-RUST_IS_ARM64 := $(if $(filter aarch64%,$(RUST_EFFECTIVE_TARGET)),yes,)
-RUST_IS_GNU   := $(if $(findstring -gnu,$(RUST_EFFECTIVE_TARGET)),yes,)
-RUST_IS_WIN   := $(if $(findstring windows,$(RUST_EFFECTIVE_TARGET)),yes,)
-RUST_IS_DARWIN := $(if $(findstring apple-darwin,$(RUST_EFFECTIVE_TARGET)),yes,)
-RUST_IS_BSD   := $(if $(or $(findstring freebsd,$(RUST_EFFECTIVE_TARGET)),$(findstring openbsd,$(RUST_EFFECTIVE_TARGET)),$(findstring netbsd,$(RUST_EFFECTIVE_TARGET)),$(findstring dragonfly,$(RUST_EFFECTIVE_TARGET))),yes,)
+# Match architecture, OS and ABI before linking the Rust static library.
+# The suffix distinguishes GNU/musl, ARM float ABIs and Windows toolchains.
+target_arch = $(firstword $(subst -, ,$(1)))
+target_suffix = $(lastword $(subst -, ,$(1)))
+arch_alias_amd64 = x86_64
+arch_alias_arm64 = aarch64
+arch_alias_i386 = x86
+arch_alias_i486 = x86
+arch_alias_i586 = x86
+arch_alias_i686 = x86
+arch_alias_armv6 = arm
+arch_alias_armv7 = arm
+arch_alias_armv7a = arm
+arch_alias_riscv32gc = riscv32
+arch_alias_riscv64gc = riscv64
+normalized_arch = $(or $(arch_alias_$(1)),$(1))
+target_abi = $(if $(findstring mingw,$(1)),gnu,$(if $(filter linux,$(2)),$(patsubst linux,gnu,$(call target_suffix,$(1))),$(if $(filter windows,$(2)),$(call target_suffix,$(1)),default)))
+CC_ABI := $(call target_abi,$(CC_TARGET),$(CC_OS))
+RUST_OS := $(call target_os,$(RUST_EFFECTIVE_TARGET))
+RUST_ABI := $(call target_abi,$(RUST_EFFECTIVE_TARGET),$(RUST_OS))
+CC_IS_MINGW := $(and $(filter windows,$(CC_OS)),$(filter gnu gnullvm,$(CC_ABI)))
+# The Makefile links GNU-style .a archives. MSVC builds use the C fallback.
+RUST_LINK_SUPPORTED := $(if $(filter windows,$(CC_OS)),$(CC_IS_MINGW),yes)
 
-RUST_ARCH_MATCH := $(if $(and $(CC_IS_X64),$(RUST_IS_X64)),yes,$(if $(and $(CC_IS_ARM64),$(RUST_IS_ARM64)),yes,))
-RUST_ABI_OK := yes
-ifeq ($(CC_IS_MINGW),yes)
-    # MinGW gcc requires a windows-gnu Rust target, never windows-msvc or Linux.
-    RUST_ABI_OK := $(if $(and $(RUST_IS_WIN),$(RUST_IS_GNU)),yes,)
-else ifeq ($(IS_DARWIN),yes)
-    RUST_ABI_OK := $(if $(RUST_IS_DARWIN),yes,)
-else ifeq ($(CC_IS_BSD),yes)
-    RUST_ABI_OK := $(if $(RUST_IS_BSD),yes,)
-else ifeq ($(RUST_IS_WIN),yes)
-    RUST_ABI_OK :=
-else ifeq ($(RUST_IS_DARWIN),yes)
-    RUST_ABI_OK :=
-else ifeq ($(RUST_IS_BSD),yes)
-    RUST_ABI_OK :=
-endif
+CC_RUNTIME_TARGET := $(call normalized_arch,$(call target_arch,$(CC_TARGET)))/$(CC_OS)/$(CC_ABI)
+RUST_RUNTIME_TARGET := $(call normalized_arch,$(call target_arch,$(RUST_EFFECTIVE_TARGET)))/$(RUST_OS)/$(RUST_ABI)
 
 ifeq ($(USE_RUST),1)
     RUST_ENABLED = yes
 else ifeq ($(USE_RUST),auto)
-    ifneq ($(HAS_CARGO),)
-        ifneq ($(RUSTC_HOST),)
-            ifeq ($(RUST_ARCH_MATCH),yes)
-                ifeq ($(RUST_ABI_OK),yes)
-                    RUST_ENABLED = yes
-                endif
-            endif
+    ifneq ($(and $(HAS_CARGO),$(RUSTC_HOST),$(CC_OS),$(CC_ABI),$(RUST_LINK_SUPPORTED)),)
+        ifeq ($(CC_RUNTIME_TARGET),$(RUST_RUNTIME_TARGET))
+            RUST_ENABLED = yes
         endif
     endif
 endif
@@ -145,7 +141,7 @@ else
     RUST_CPU_FLAGS =
 endif
 
-ifeq ($(IS_DARWIN),yes)
+ifneq ($(IS_DARWIN),)
     ifneq (,$(filter aarch64% arm64%,$(TARGET_ARCH)))
         RUST_ENV_PREFIX = MACOSX_DEPLOYMENT_TARGET=11.0
     else
@@ -169,9 +165,9 @@ SUB_FAST_FALLBACK_OBJ = src/core/sub_fast_fallback.o
 ifeq ($(RUST_ENABLED),yes)
     SUB_FAST_LINK = $(SUB_RUST_LIB)
     RUST_SYS_LIBS =
-    ifeq ($(CC_IS_MINGW),yes)
+    ifneq ($(CC_IS_MINGW),)
         RUST_SYS_LIBS += -lws2_32 -luserenv -lbcrypt -lntdll
-    else ifeq ($(UNAME_S),Linux)
+    else ifneq (,$(filter linux Linux,$(BUILD_OS)))
         RUST_SYS_LIBS += -ldl
     endif
 else
@@ -207,7 +203,7 @@ INTERP_TARGET = subi
 # Platform detection. Checks the compiler target first, not `uname`, so a
 # cross build (e.g. x86_64-w64-mingw32-gcc on Linux) picks up the right
 # define and .exe names instead of inheriting the host's Linux settings.
-ifneq (,$(findstring mingw,$(CC_TARGET)))
+ifneq ($(CC_IS_MINGW),)
     CFLAGS += -DWINDOWS -D__USE_MINGW_ANSI_STDIO=1
     ifeq ($(CC_TARGET),mingw32)
         # MinGW.org's snprintf supports C99 formats, but GCC 6 checks the
@@ -218,36 +214,36 @@ ifneq (,$(findstring mingw,$(CC_TARGET)))
     COMPILER_TARGET = sub.exe
     NATIVE_COMPILER_TARGET = subc.exe
     INTERP_TARGET = subi.exe
-else ifneq (,$(findstring msvc,$(CC_TARGET)))
+else ifeq ($(CC_OS),windows)
     CFLAGS += -DWINDOWS
     LDFLAGS += -static -lws2_32
     COMPILER_TARGET = sub.exe
     NATIVE_COMPILER_TARGET = subc.exe
     INTERP_TARGET = subi.exe
-else ifeq ($(UNAME_S),Darwin)
+else ifneq ($(IS_DARWIN),)
     # macOS
     CFLAGS += -DMACOS
-else ifeq ($(UNAME_S),Linux)
+else ifneq (,$(filter linux Linux android,$(BUILD_OS)))
     # Linux
     CFLAGS += -DLINUX
     # The interpreter runs on a big-stack pthread. glibc >= 2.34 merged
     # libpthread into libc so this flag is a no-op there, but older glibc
     # (Debian 10, RHEL 8, ...) still needs it to resolve pthread_create.
     LDFLAGS += -pthread -ldl
-else ifeq ($(UNAME_S),FreeBSD)
+else ifneq (,$(filter freebsd FreeBSD,$(BUILD_OS)))
     CFLAGS += -DFREEBSD -DBSD
     LDFLAGS += -pthread
-else ifeq ($(UNAME_S),OpenBSD)
+else ifneq (,$(filter openbsd OpenBSD,$(BUILD_OS)))
     CFLAGS += -DOPENBSD -DBSD
     LDFLAGS += -pthread
-else ifeq ($(UNAME_S),NetBSD)
+else ifneq (,$(filter netbsd NetBSD,$(BUILD_OS)))
     CFLAGS += -DNETBSD -DBSD
     LDFLAGS += -pthread
-else ifeq ($(UNAME_S),DragonFly)
+else ifneq (,$(filter dragonfly DragonFly,$(BUILD_OS)))
     CFLAGS += -DDRAGONFLY -DBSD
     LDFLAGS += -pthread
 else
-    # Unknown host fall back to the compiler target when it says Windows.
+    # Keep the generic C build for unrecognized platform names.
     CFLAGS += -DLINUX
 endif
 

@@ -5,6 +5,7 @@
    ============================================================ */
 
 #define _GNU_SOURCE
+#include "sub_fast.h"
 #include "sub_gpu.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -13,11 +14,13 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#define GPU_CALL __stdcall
 static void *gpu_dlopen(const char *name) { return (void *)LoadLibraryA(name); }
 static void *gpu_dlsym(void *h, const char *sym) { return (void *)GetProcAddress((HMODULE)h, sym); }
 static void  gpu_dlclose(void *h) { if (h) FreeLibrary((HMODULE)h); }
 #else
 #include <dlfcn.h>
+#define GPU_CALL
 static void *gpu_dlopen(const char *name) { return dlopen(name, RTLD_LAZY | RTLD_LOCAL); }
 static void *gpu_dlsym(void *h, const char *sym) { return dlsym(h, sym); }
 static void  gpu_dlclose(void *h) { if (h) dlclose(h); }
@@ -48,14 +51,22 @@ typedef struct {
     const char *const  *ppEnabledExtensionNames;
 } SubVkInstCreateInfo;
 
-typedef int32_t (*pfn_vkCreateInstance)(const SubVkInstCreateInfo *, const void *, void **);
-typedef void    (*pfn_vkDestroyInstance)(void *, const void *);
-typedef int32_t (*pfn_vkEnumPhysDevs)(void *, uint32_t *, void **);
-typedef void    (*pfn_vkGetPhysDevProps)(void *, void *);
+/* Vulkan uses the hard-float calling convention on 32-bit Android ARM. */
+#if defined(__ANDROID__) && defined(__ARM_32BIT_STATE) && defined(__ARM_ARCH) && __ARM_ARCH >= 7
+#define VK_CALL __attribute__((pcs("aapcs-vfp")))
+#else
+#define VK_CALL GPU_CALL
+#endif
+typedef int32_t (VK_CALL *pfn_vkCreateInstance)(const SubVkInstCreateInfo *, const void *, void **);
+typedef void    (VK_CALL *pfn_vkDestroyInstance)(void *, const void *);
+typedef int32_t (VK_CALL *pfn_vkEnumPhysDevs)(void *, uint32_t *, void **);
+typedef void    (VK_CALL *pfn_vkGetPhysDevProps)(void *, void *);
 
 static int probe_vulkan(SubGpuInfo *info) {
 #ifdef _WIN32
     void *lib = gpu_dlopen("vulkan-1.dll");
+#elif defined(__ANDROID__)
+    void *lib = gpu_dlopen("libvulkan.so");
 #elif defined(__APPLE__)
     void *lib = gpu_dlopen("libvulkan.1.dylib");
     if (!lib) lib = gpu_dlopen("libMoltenVK.dylib");
@@ -96,7 +107,7 @@ static int probe_vulkan(SubGpuInfo *info) {
     }
 
     /* VkPhysicalDeviceProperties is <= 824 bytes; deviceName is at offset 20 (256 bytes). */
-    unsigned char props[1024];
+    _Alignas(uint64_t) unsigned char props[1024];
     memset(props, 0, sizeof(props));
     vkProps(devs[0], props);
 
@@ -117,11 +128,7 @@ static int probe_vulkan(SubGpuInfo *info) {
     return 1;
 }
 
-#ifdef _WIN32
-#define CL_CALL __stdcall
-#else
-#define CL_CALL
-#endif
+#define CL_CALL GPU_CALL
 typedef int32_t (CL_CALL *pfn_clGetPlatformIDs)(uint32_t, void **, uint32_t *);
 typedef int32_t (CL_CALL *pfn_clGetDeviceIDs)(void *, uint64_t, uint32_t, void **, uint32_t *);
 typedef int32_t (CL_CALL *pfn_clGetDeviceInfo)(void *, uint32_t, size_t, void *, size_t *);
@@ -178,10 +185,10 @@ static int probe_opencl(SubGpuInfo *info) {
     return 0;
 }
 
-typedef int (*pfn_cuInit)(unsigned int);
-typedef int (*pfn_cuDeviceGetCount)(int *);
-typedef int (*pfn_cuDeviceGet)(int *, int);
-typedef int (*pfn_cuDeviceGetName)(char *, int, int);
+typedef int (GPU_CALL *pfn_cuInit)(unsigned int);
+typedef int (GPU_CALL *pfn_cuDeviceGetCount)(int *);
+typedef int (GPU_CALL *pfn_cuDeviceGet)(int *, int);
+typedef int (GPU_CALL *pfn_cuDeviceGetName)(char *, int, int);
 
 static int probe_cuda(SubGpuInfo *info) {
 #ifdef _WIN32
@@ -250,14 +257,7 @@ double sub_gpu_vec_dot(const double *a, const double *b, size_t n) {
     int accelerated = opencl_dot(a, b, n, &result);
     if (getenv("SUB_GPU_TRACE"))
         fprintf(stderr, "gpu_vec_dot: %s\n", accelerated ? "opencl" : "cpu");
-    if (accelerated) return result;
-    double lane[4] = {0};
-    size_t i = 0;
-    for (; n - i >= 4; i += 4)
-        for (int j = 0; j < 4; j++) lane[j] += a[i+j] * b[i+j];
-    result = (lane[0] + lane[1]) + (lane[2] + lane[3]);
-    for (; i < n; i++) result += a[i] * b[i];
-    return result;
+    return accelerated ? result : sub_fast_vec_dot(a, b, n);
 }
 
 void sub_gpu_relu(const double *a, double *out, size_t n) {
