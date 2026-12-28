@@ -63,6 +63,19 @@ println(unique_int(xs))
 println(is_sorted_int(sorted_int(xs)))
 println(is_sorted_int(xs))
 
+let hits = [1, 3, 3, 3, 7]
+println(lower_bound_int(hits, 3))
+println(upper_bound_int(hits, 3))
+println(lower_bound_int(hits, 0))
+println(upper_bound_int(hits, 7))
+println(lower_bound_int([], 3))
+println(binary_search_int(hits, 3))
+println(binary_search_int(hits, 4))
+println(binary_search_int(hits, 8))
+println(binary_search_int([], 3))
+println(prefix_sums_int([3, -5, 2, 0, 4]))
+println(prefix_sums_int([]))
+
 # A sorted copy leaves its input alone.
 let before = [3, 1, 2]
 let after = sorted_int(before)

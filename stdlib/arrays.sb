@@ -115,6 +115,38 @@ fn count_int(a, want: int): int {
     return n
 }
 
+# Lower and upper bounds share a binary search over an ascending array.
+fn _bound_int(a, want: int, after_equal: bool): int {
+    let lo = 0
+    let hi = len(a)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let value = a[mid]
+        if value < want || (after_equal && value == want) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+fn lower_bound_int(a, want: int): int {
+    return _bound_int(a, want, false)
+}
+
+fn upper_bound_int(a, want: int): int {
+    return _bound_int(a, want, true)
+}
+
+fn binary_search_int(a, want: int): int {
+    let pos = lower_bound_int(a, want)
+    if pos < len(a) && a[pos] == want {
+        return pos
+    }
+    return -1
+}
+
 # ---------- building new arrays ----------
 
 fn reverse_int(a) {
@@ -164,6 +196,17 @@ fn repeat_int(value: int, times: int) {
     while i < times {
         push(out, value)
         i = i + 1
+    }
+    return out
+}
+
+# Each result element is the sum through the matching input index.
+fn prefix_sums_int(a) {
+    let out = []
+    let total = 0
+    for value in a {
+        total = total + value
+        push(out, total)
     }
     return out
 }

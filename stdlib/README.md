@@ -183,9 +183,12 @@ import "arrays"
 | `min_int(a)`, `max_int(a)`, `min_float(a)`, `max_float(a)` | extremes |
 | `index_of_int(a, v)` | position, or `-1` |
 | `has_int(a, v)`, `count_int(a, v)` | membership and tally |
+| `lower_bound_int(a, v)`, `upper_bound_int(a, v)` | first index with a value `>= v` or `> v`, respectively, in an ascending array. Returns `len(a)` at the end |
+| `binary_search_int(a, v)` | first matching index in an ascending array, or `-1` |
 | `reverse_int(a)` | reversed copy |
 | `slice_int(a, start, stop)` | `[start, stop)`, bounds clipped |
 | `concat_int(a, b)`, `repeat_int(v, n)` | build |
+| `prefix_sums_int(a)` | cumulative sums in a new array of the same length |
 | `sorted_int(a)` | ascending copy; the input is left alone |
 | `unique_int(a)` | distinct, in first-seen order |
 | `is_sorted_int(a)` | check |
