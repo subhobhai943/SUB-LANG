@@ -12,6 +12,7 @@
 #include "sub_fast.h"
 
 #include <ctype.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1492,28 +1493,51 @@ double sub_fast_vec_dot(const double *a, const double *b, size_t len) {
     return sum;
 }
 
-double sub_fast_vec_norm(const double *a, size_t len) {
-    if (!a || len == 0) return 0.0;
+static double vec_max_abs(const double *a, size_t len) {
     double max_abs = 0.0;
     for (size_t i = 0; i < len; i++) {
         double ax = fabs(a[i]);
         if (ax > max_abs) max_abs = ax;
     }
-    if (max_abs == 0.0 || !isfinite(max_abs)) return max_abs;
-    double inv = 1.0 / max_abs;
+    return max_abs;
+}
+
+double sub_fast_vec_norm(const double *a, size_t len) {
+    if (!a || len == 0) return 0.0;
+    double scale = vec_max_abs(a, len);
+    if (scale == 0.0 || !isfinite(scale)) return scale;
+    /* Keep the reciprocal finite even if every component is subnormal. */
+    scale = fmax(scale, DBL_MIN);
+    double inv = 1.0 / scale;
     double acc = 0.0;
     for (size_t i = 0; i < len; i++) {
         double sc = a[i] * inv;
         acc += sc * sc;
     }
-    return max_abs * sqrt(acc);
+    return scale * sqrt(acc);
 }
 
 double sub_fast_vec_cosine(const double *a, const double *b, size_t len) {
     if (!a || !b || len == 0) return 0.0;
-    double dot = sub_fast_vec_dot(a, b, len);
-    double denom = sub_fast_vec_norm(a, len) * sub_fast_vec_norm(b, len);
-    return denom == 0.0 ? 0.0 : dot / denom;
+    double scale_a = vec_max_abs(a, len);
+    double scale_b = vec_max_abs(b, len);
+    if (scale_a == 0.0 || scale_b == 0.0) return 0.0;
+
+    /* Independent scaling cancels out of the cosine and bounds each product. */
+    double inv_a = 1.0 / fmax(scale_a, DBL_MIN);
+    double inv_b = 1.0 / fmax(scale_b, DBL_MIN);
+    double dot = 0.0, squares_a = 0.0, squares_b = 0.0;
+    for (size_t i = 0; i < len; i++) {
+        double x = a[i] * inv_a;
+        double y = b[i] * inv_b;
+        dot += x * y;
+        squares_a += x * x;
+        squares_b += y * y;
+    }
+    double cosine = dot / (sqrt(squares_a) * sqrt(squares_b));
+    if (cosine < -1.0) return -1.0;
+    if (cosine > 1.0) return 1.0;
+    return cosine;
 }
 
 void sub_fast_vec_softmax(const double *src, double *dst, size_t len) {

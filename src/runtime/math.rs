@@ -39,12 +39,8 @@ pub fn vec_dot(a: &[f64], b: &[f64]) -> f64 {
     sum
 }
 
-/// Numerically stable scaled Euclidean (L2) norm avoiding overflow/underflow.
 #[inline]
-pub fn vec_norm(a: &[f64]) -> f64 {
-    if a.is_empty() {
-        return 0.0;
-    }
+fn max_abs(a: &[f64]) -> f64 {
     let mut max_abs = 0.0f64;
     for &x in a {
         let ax = x.abs();
@@ -52,34 +48,51 @@ pub fn vec_norm(a: &[f64]) -> f64 {
             max_abs = ax;
         }
     }
-    if max_abs == 0.0 || !max_abs.is_finite() {
-        return max_abs;
+    max_abs
+}
+
+/// Scaled Euclidean (L2) norm for vectors with very large or very small components.
+#[inline]
+pub fn vec_norm(a: &[f64]) -> f64 {
+    let scale = max_abs(a);
+    if scale == 0.0 || !scale.is_finite() {
+        return scale;
     }
-    let inv = 1.0 / max_abs;
+    // Keep the reciprocal finite even if every component is subnormal.
+    let scale = scale.max(f64::MIN_POSITIVE);
+    let inv = 1.0 / scale;
     let mut acc = 0.0f64;
     for &x in a {
         let scaled = x * inv;
         acc += scaled * scaled;
     }
-    max_abs * acc.sqrt()
+    scale * acc.sqrt()
 }
 
 /// Cosine similarity in [-1.0, 1.0]; returns 0.0 if either vector is zero.
 #[inline]
 pub fn vec_cosine(a: &[f64], b: &[f64]) -> f64 {
     let n = a.len().min(b.len());
-    if n == 0 {
+    let a = &a[..n];
+    let b = &b[..n];
+    let scale_a = max_abs(a);
+    let scale_b = max_abs(b);
+    if scale_a == 0.0 || scale_b == 0.0 {
         return 0.0;
     }
-    let dot = vec_dot(&a[..n], &b[..n]);
-    let na = vec_norm(&a[..n]);
-    let nb = vec_norm(&b[..n]);
-    let denom = na * nb;
-    if denom == 0.0 {
-        0.0
-    } else {
-        dot / denom
+
+    // Independent scaling cancels out of the cosine and bounds each product.
+    let inv_a = 1.0 / scale_a.max(f64::MIN_POSITIVE);
+    let inv_b = 1.0 / scale_b.max(f64::MIN_POSITIVE);
+    let (mut dot, mut squares_a, mut squares_b) = (0.0, 0.0, 0.0);
+    for (&x, &y) in a.iter().zip(b) {
+        let x = x * inv_a;
+        let y = y * inv_b;
+        dot += x * y;
+        squares_a += x * x;
+        squares_b += y * y;
     }
+    (dot / (squares_a.sqrt() * squares_b.sqrt())).clamp(-1.0, 1.0)
 }
 
 /// Numerically stable max-shifted softmax.
@@ -198,6 +211,23 @@ mod tests {
         assert_eq!(st.count, 8);
         assert!((st.mean - 5.0).abs() < 1e-12);
         assert!((st.stddev - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn vector_norm_and_cosine_at_extreme_scales() {
+        let norm = vec_norm(&[3e-310, 4e-310]);
+        assert!((norm / 5e-310 - 1.0).abs() < 1e-12, "norm was {norm}");
+        let smallest = f64::from_bits(1);
+        assert_eq!(vec_norm(&[smallest]), smallest);
+        assert!((vec_cosine(&[f64::MAX], &[smallest]) - 1.0).abs() < 1e-12);
+
+        for scale in [1e-310, 1e-200, 1e200, f64::MAX] {
+            let a = [scale, scale];
+            assert!((vec_cosine(&a, &a) - 1.0).abs() < 1e-12);
+            assert!((vec_cosine(&a, &[-scale, -scale]) + 1.0).abs() < 1e-12);
+            assert_eq!(vec_cosine(&a, &[scale, -scale]), 0.0);
+            assert_eq!(vec_cosine(&a, &[0.0, 0.0]), 0.0);
+        }
     }
 
     #[test]

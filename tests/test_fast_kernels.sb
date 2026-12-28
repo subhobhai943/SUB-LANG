@@ -125,6 +125,12 @@ let cos_same = vec_cosine([1, 2, 3], [2, 4, 6])
 assert_true(cos_same > 0.999999 && cos_same < 1.000001, "vec_cosine parallel mismatch")
 let cos_orth = vec_cosine([1, 0], [0, 1])
 assert_true(cos_orth > -0.000001 && cos_orth < 0.000001, "vec_cosine orthogonal mismatch")
+let tiny_norm = vec_norm([3e-310, 4e-310]) / 5e-310
+assert_true(tiny_norm > 0.999999 && tiny_norm < 1.000001, "vec_norm should handle subnormal values")
+let cos_large = vec_cosine([1e308, 1e308], [1e308, 1e308])
+assert_true(cos_large > 0.999999 && cos_large <= 1.0, "vec_cosine should handle large values")
+let cos_small = vec_cosine([1e-200, 1e-200], [-1e-200, -1e-200])
+assert_true(cos_small >= -1.0 && cos_small < -0.999999, "vec_cosine should handle small values")
 
 let sm = vec_softmax([1.0, 2.0, 3.0])
 let sm_sum = sm[0] + sm[1] + sm[2]
