@@ -7,7 +7,6 @@
   const pointer = { x: 0, y: 0, strength: 0 };
   let width, height, stars, groups, visible = false, frame, previous, time = 0;
   let sparks = [], pulses = [];
-  const moving = () => document.documentElement.dataset.motion === 'on';
 
   function resize() {
     width = canvas.clientWidth;
@@ -89,7 +88,7 @@
   }
   function sync() {
     cancelAnimationFrame(frame);
-    if (visible && moving() && !document.hidden) {
+    if (visible && !document.hidden) {
       previous = performance.now();
       frame = requestAnimationFrame(animate);
     }
@@ -100,7 +99,6 @@
     sync();
   }).observe(canvas);
   document.addEventListener('visibilitychange', sync);
-  document.addEventListener('motionchange', sync);
 
   function spark(x, y, angle, radius, speed, duration) {
     if (sparks.length >= 400) return;
@@ -110,7 +108,6 @@
       life: duration, duration });
   }
   hero.addEventListener('pointermove', event => {
-    if (!moving()) return;
     const rect = canvas.getBoundingClientRect();
     pointer.x = event.clientX - rect.left;
     pointer.y = event.clientY - rect.top;
@@ -119,7 +116,6 @@
   });
   hero.addEventListener('pointerleave', () => { pointer.active = false; });
   dragon.addEventListener('click', () => {
-    if (!moving()) return;
     const rect = dragon.getBoundingClientRect(), bounds = canvas.getBoundingClientRect();
     const radius = rect.width / 2;
     const x = rect.left - bounds.left + radius, y = rect.top - bounds.top + rect.height / 2;

@@ -1,46 +1,6 @@
 (() => {
-  const soundButton = document.querySelector('#soundToggle');
-  const motionButton = document.querySelector('#motionToggle');
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const AudioEngine = window.AudioContext || window.webkitAudioContext;
-  function read(key) {
-    try { return localStorage.getItem(key); } catch { return null; }
-  }
-  function save(key, value) {
-    try { localStorage.setItem(key, value); } catch { /* Private browsing */ }
-  }
-  let sound = Boolean(AudioEngine) && read('sub-sound') !== 'off';
-  let motion = !reduced.matches && read('sub-motion') !== 'off';
   let audio, lastHover = 0;
-
-  function update() {
-    document.documentElement.dataset.motion = motion ? 'on' : 'off';
-    motionButton.setAttribute('aria-pressed', String(motion));
-    motionButton.title = motion ? 'Pause animation' : 'Play animation';
-    soundButton.setAttribute('aria-pressed', String(sound));
-    soundButton.title = sound ? 'Mute sound effects' : 'Enable sound effects';
-    document.dispatchEvent(new Event('motionchange'));
-  }
-  update();
-  if (!AudioEngine) soundButton.hidden = true;
-  reduced.addEventListener('change', () => {
-    motion = !reduced.matches && read('sub-motion') !== 'off';
-    update();
-  });
-  motionButton.addEventListener('click', () => {
-    motion = !motion;
-    save('sub-motion', motion ? 'on' : 'off');
-    update();
-  });
-  soundButton.addEventListener('click', () => {
-    sound = !sound;
-    if (!sound) {
-      audio?.close();
-      audio = null;
-    }
-    save('sub-sound', sound ? 'on' : 'off');
-    update();
-  });
 
   // Short frequency sweeps with soft attack and decay, generated locally.
   function sweep(from, to, length, volume, type = 'sine', delay = 0) {
@@ -57,7 +17,7 @@
     osc.stop(start + length);
   }
   document.addEventListener('click', event => {
-    if (!sound || !event.isTrusted) return;
+    if (!AudioEngine || !event.isTrusted) return;
     audio ??= new AudioEngine();
     if (audio.state === 'suspended') audio.resume();
     const control = event.target.closest('button, a');
@@ -66,7 +26,7 @@
       sweep(170, 39, .68, .18, 'triangle');
       sweep(270, 1850, .45, .07);
       sweep(1450, 340, .48, .04, 'sine', .12);
-    } else if (control.matches('.copy-btn, #soundToggle')) {
+    } else if (control.matches('.copy-btn')) {
       sweep(510, 1280, .21, .08);
     } else if (control.matches('[role="tab"], .target-item, .seg-btn')) {
       sweep(880, 310, .14, .08, 'triangle');
@@ -75,7 +35,7 @@
     }
   });
   document.addEventListener('pointerover', event => {
-    if (!sound || audio?.state !== 'running' || event.pointerType !== 'mouse') return;
+    if (audio?.state !== 'running' || event.pointerType !== 'mouse') return;
     const control = event.target.closest('button, a');
     if (!control || control.contains(event.relatedTarget) || performance.now() - lastHover < 80) return;
     lastHover = performance.now();
