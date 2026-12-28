@@ -1,9 +1,12 @@
 # SUB Language Compiler Makefile
 
-# GNU Make launched from PowerShell or cmd has no POSIX shell utilities.
+# Native GNU Make uses cmd recipes even when launched from an MSYS2 terminal.
+# MSYS2's own make continues to use its POSIX shell.
 ifeq ($(OS),Windows_NT)
-    ifeq ($(MSYSTEM),)
+    ifneq ($(or $(findstring mingw,$(MAKE_HOST)),$(findstring windows,$(MAKE_HOST)),$(if $(MSYSTEM),,native)),)
         WINDOWS_SHELL = yes
+        SHELL := cmd.exe
+        .SHELLFLAGS := /d /c
     endif
     ifeq ($(origin CC),default)
         CC = gcc
@@ -25,7 +28,7 @@ LDFLAGS = -lm
 # run on older user hardware without SIGILL or OS-version mismatches. Callers
 # who want a host-tuned local build can override via `make ARCH_CFLAGS=...`.
 ifeq ($(WINDOWS_SHELL),yes)
-    CC_TARGET := $(shell $(CC) -dumpmachine)
+    CC_TARGET := $(shell $(CC) -dumpmachine 2>NUL)
 else
     UNAME_S := $(shell uname -s)
     UNAME_M := $(shell uname -m)
@@ -78,8 +81,8 @@ USE_RUST ?= auto
 RUST_TARGET ?=
 ifneq ($(USE_RUST),0)
     ifeq ($(WINDOWS_SHELL),yes)
-        HAS_CARGO := $(shell cmd.exe /d /c "where.exe cargo 2>NUL")
-        RUSTC_HOST := $(filter %-windows-gnu %-windows-msvc %-windows-gnullvm,$(shell cmd.exe /d /c "rustc -vV 2>NUL"))
+        HAS_CARGO := $(shell where.exe cargo 2>NUL)
+        RUSTC_HOST := $(filter %-windows-gnu %-windows-msvc %-windows-gnullvm,$(shell rustc -vV 2>NUL))
     else
         HAS_CARGO := $(shell command -v cargo 2>/dev/null)
         RUSTC_HOST := $(shell rustc -vV 2>/dev/null | sed -n 's/^host: //p')
@@ -268,15 +271,40 @@ endif
 rust-test:
 	cargo test
 
-# Run the regression and native subpkg readiness test suites
+ifeq ($(WINDOWS_SHELL),yes)
+    TEST_INTERP = .\$(INTERP_TARGET)
+    TEST_NULL = NUL
+else
+    TEST_INTERP = ./$(INTERP_TARGET)
+    TEST_NULL = /dev/null
+endif
+
+# Probe only for make test. A Windows Store alias can exist on PATH without Python.
+ifeq ($(OS),Windows_NT)
+    ifneq ($(filter test,$(MAKECMDGOALS)),)
+        ifeq ($(origin PYTHON),undefined)
+            PYTHON_CHECK = -c "import sys; sys.exit(sys.platform != 'win32' or sys.version_info.major != 3)" >$(TEST_NULL) 2>&1
+            find_python = $(if $(shell $(1) $(PYTHON_CHECK) && echo found),$(1))
+            PYTHON := $(or $(call find_python,python),$(call find_python,python3),$(call find_python,py -3))
+        endif
+    endif
+endif
+PYTHON ?= python3
+
+# Run the regression and subpkg readiness test suites.
 test: all
-	@python3 tests/run_tests.py
-	@python3 tests/test_backend_selection.py
-	@python3 tests/test_frontend_validation.py
-	@./subi tests/test_gpu.sb
-	@python3 tests/test_subpkg_ready.py
-	@python3 tests/test_native_subpkg_readiness.py
-	@python3 tests/test_native_allocator.py
+	$(if $(strip $(PYTHON)),,$(error Install Windows Python 3 or set PYTHON to its launcher))
+	@$(PYTHON) tests/run_tests.py
+	@$(PYTHON) tests/test_backend_selection.py
+	@$(PYTHON) tests/test_frontend_validation.py
+	@$(TEST_INTERP) tests/test_gpu.sb
+	@$(PYTHON) tests/test_subpkg_ready.py
+ifeq ($(OS),Windows_NT)
+	@echo SKIP: native subpkg parity and allocator probes use Unix executables.
+else
+	@$(PYTHON) tests/test_native_subpkg_readiness.py
+	@$(PYTHON) tests/test_native_allocator.py
+endif
 
 # Main compiler/transpiler
 compiler: $(COMPILER_TARGET)
@@ -309,16 +337,20 @@ $(INTERP_TARGET): $(INTERP_OBJ) $(SUB_FAST_LINK)
 DEPS = $(COMPILER_OBJ:.o=.d) $(NATIVE_COMPILER_OBJ:.o=.d) $(INTERP_OBJ:.o=.d) $(SUB_FAST_FALLBACK_OBJ:.o=.d)
 -include $(DEPS)
 
-# Clean build artifacts
+# Clean both executable name variants so switching toolchains leaves no stale build.
+CLEAN_FILES = $(sort $(COMPILER_OBJ) $(NATIVE_COMPILER_OBJ) $(INTERP_OBJ) $(SUB_FAST_FALLBACK_OBJ) $(DEPS) \
+    $(COMPILER_TARGET) $(NATIVE_COMPILER_TARGET) $(INTERP_TARGET) sub subc subi sub.exe subc.exe subi.exe)
+
 clean:
-	@echo "Cleaning build artifacts..."
-	@rm -f $(COMPILER_OBJ) $(NATIVE_COMPILER_OBJ) $(INTERP_OBJ) $(SUB_FAST_FALLBACK_OBJ)
-	@rm -f $(COMPILER_OBJ:.o=.d) $(NATIVE_COMPILER_OBJ:.o=.d) $(INTERP_OBJ:.o=.d) $(SUB_FAST_FALLBACK_OBJ:.o=.d)
-	@rm -f $(COMPILER_TARGET) $(NATIVE_COMPILER_TARGET) $(INTERP_TARGET)
-	@rm -f sub.exe subc.exe subi.exe
-	@rm -f *.o
+	@echo Cleaning build artifacts...
+ifeq ($(WINDOWS_SHELL),yes)
+	@for %%f in ($(subst /,\,$(CLEAN_FILES)) *.o) do @if exist "%%~f" (del /f /q "%%~f" & if exist "%%~f" exit /b 1)
+	@if exist target rmdir /s /q target
+else
+	@rm -f $(CLEAN_FILES) *.o
 	@rm -rf target
-	@echo "Clean complete."
+endif
+	@echo Clean complete.
 
 # Install. The binaries go in bin/ and the standard library in
 # lib/sub/stdlib, which is the second of the two places the module resolver
@@ -329,7 +361,9 @@ clean:
 # (installer/linux/build-deb.sh, installer/linux/sub-lang.spec, both with
 # PREFIX=/usr). Reuse an existing Linux installation prefix so a source
 # install updates release binaries instead of creating a second copy.
-ifeq ($(UNAME_S),Linux)
+ifeq ($(OS),Windows_NT)
+    INSTALL_PREFIX_DEFAULT = $(subst \,/,$(LOCALAPPDATA))/sub-lang
+else ifeq ($(UNAME_S),Linux)
     ifneq ($(wildcard /usr/local/bin/sub /usr/local/bin/subc /usr/local/bin/subi),)
         INSTALL_PREFIX_DEFAULT = /usr/local
     else ifneq ($(wildcard /usr/bin/sub /usr/bin/subc /usr/bin/subi),)
@@ -365,7 +399,10 @@ endif
 install: all $(INSTALL_PARTS)
 	@echo "Installed to $(DESTDIR)$(PREFIX)"
 
-install-tools:
+install-tools: compiler native_compiler interpreter
+ifeq ($(OS),Windows_NT)
+	@$(WINDOWS_INSTALL) tools -BinDir "$(DESTDIR)$(BINDIR)" -LibDir "$(DESTDIR)$(LIBDIR)"
+else
 	@install -d "$(DESTDIR)$(BINDIR)"
 	@install -m 755 sub subc subi "$(DESTDIR)$(BINDIR)/"
 	@install -m 755 tools/subpkg "$(DESTDIR)$(BINDIR)/subpkg"
@@ -375,19 +412,29 @@ install-tools:
 	@sed '1{/^#!/d;}' subpkg/subpkg.sb > "$(DESTDIR)$(LIBDIR)/subpkg/subpkg.sb"
 	@chmod 644 "$(DESTDIR)$(LIBDIR)/subpkg/subpkg.sb"
 	@install -m 644 subpkg/src/*.sb "$(DESTDIR)$(LIBDIR)/subpkg/src/"
+endif
+
+WINDOWS_INSTALL = powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File installer/windows/install-local.ps1
 
 install-doc:
+ifeq ($(OS),Windows_NT)
+	@$(WINDOWS_INSTALL) docs -ManDir "$(DESTDIR)$(MANDIR)" -DocDir "$(DESTDIR)$(DOCDIR)"
+else
 	@install -d "$(DESTDIR)$(MANDIR)"
 	@install -m 644 installer/man/sub.1 installer/man/subc.1 installer/man/subi.1 installer/man/subpkg.1 \
 	         "$(DESTDIR)$(MANDIR)/"
 	@install -d "$(DESTDIR)$(DOCDIR)"
 	@install -m 644 README.md LICENSE "$(DESTDIR)$(DOCDIR)/"
+endif
 
 # What gives a .sb file an icon in a file manager and an application to
 # open it with. The same artwork goes in under two names: sub-lang for the
 # application, and text-x-sub because that is the icon name a file manager
 # derives from the MIME type when it draws a .sb file.
 install-desktop:
+ifeq ($(OS),Windows_NT)
+	@echo The Windows MSI installer provides desktop integration.
+else
 	@install -d "$(DESTDIR)$(DATADIR)/applications"
 	@install -m 644 installer/linux/sub-lang.desktop "$(DESTDIR)$(DATADIR)/applications/"
 	@install -d "$(DESTDIR)$(DATADIR)/mime/packages"
@@ -400,8 +447,12 @@ install-desktop:
 	  install -m 644 "installer/linux/icons/sub-lang-$${s}.png" \
 	                 "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/mimetypes/text-x-sub.png"; \
 	done
+endif
 
 uninstall:
+ifeq ($(OS),Windows_NT)
+	@$(WINDOWS_INSTALL) remove -BinDir "$(DESTDIR)$(BINDIR)" -LibDir "$(DESTDIR)$(LIBDIR)" -ManDir "$(DESTDIR)$(MANDIR)" -DocDir "$(DESTDIR)$(DOCDIR)"
+else
 	@rm -f "$(DESTDIR)$(BINDIR)/sub" \
 	       "$(DESTDIR)$(BINDIR)/subc" \
 	       "$(DESTDIR)$(BINDIR)/subi" \
@@ -418,6 +469,7 @@ uninstall:
 	  rm -f "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/apps/sub-lang.png" \
 	        "$(DESTDIR)$(ICONDIR)/$${s}x$${s}/mimetypes/text-x-sub.png"; \
 	done
+endif
 	@echo "Removed from $(DESTDIR)$(PREFIX)"
 
 # Help
@@ -430,15 +482,30 @@ help:
 	@echo "  native_compiler  - Build the native compiler (subc)"
 	@echo "  interpreter      - Build the interpreter (subi)"
 	@echo "  test             - Build and run the test suites"
+	@echo "  rust-test        - Run Rust runtime tests"
+ifeq ($(OS),Windows_NT)
+	@echo "  install          - Install under LOCALAPPDATA/sub-lang by default"
+else
 	@echo "  install          - Install to existing Linux prefix, else /usr/local"
+endif
 	@echo "  install-tools    - Install only the three programs and the stdlib"
 	@echo "  install-doc      - Install only the manual pages and the licence"
+ifneq ($(OS),Windows_NT)
 	@echo "  install-desktop  - Install only the icons, .desktop and MIME files"
+endif
 	@echo "  uninstall        - Remove an installation"
 	@echo "  clean            - Remove build artifacts"
 	@echo "  help             - Show this help message"
+ifeq ($(WINDOWS_SHELL),yes)
+	@echo.
+	@echo Usage:
+	@echo   .\$(COMPILER_TARGET) hello.sb python
+	@echo   .\$(NATIVE_COMPILER_TARGET) hello.sb hello
+	@echo   .\$(INTERP_TARGET) hello.sb
+else
 	@echo ""
 	@echo "Usage:"
-	@echo "  ./sub hello.sb python      # transpile to hello.py"
-	@echo "  ./subc hello.sb hello      # compile to native binary"
-	@echo "  ./subi hello.sb            # interpret directly"
+	@echo "  ./$(COMPILER_TARGET) hello.sb python      # transpile to hello.py"
+	@echo "  ./$(NATIVE_COMPILER_TARGET) hello.sb hello      # compile to native binary"
+	@echo "  ./$(INTERP_TARGET) hello.sb            # interpret directly"
+endif

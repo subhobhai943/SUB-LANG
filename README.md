@@ -149,7 +149,11 @@ MSVC). Platform handling is resolved at build time rather than assumed:
 - In Windows PowerShell or Command Prompt, run `make` with GNU Make and
   MinGW's `gcc` on `PATH`. The build produces `sub.exe`, `subc.exe`, and
   `subi.exe`. Use a 64-bit MinGW toolchain for direct Windows x86-64 builds
-  without a target flag.
+  without a target flag. `make test` uses Windows Python 3 and `tar` for
+  package tests. Set `PYTHON` to override the Python launcher. `make clean`
+  removes build artifacts, and `make install` installs under
+  `%LOCALAPPDATA%/sub-lang` by default.
+  Pass `PREFIX=...` to `make install` and `make uninstall` for a custom location.
 - On hosts with a native emitter, a failed compilation returns a diagnostic.
   To build a program requiring dynamic linking (TLS, databases or FFI),
   use the [native object bindings](docs/EMBEDDED.md#optional-host-services)
