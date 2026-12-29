@@ -110,6 +110,14 @@ static void report_lex_error(Lexer *L, int line, int col, int span_len,
     L->error_count++;
     char msg[1024];
     vsnprintf(msg, sizeof(msg), fmt, ap);
+    if (!help) {
+        if (strstr(msg, "binary")) help = "use only 0 and 1 after 0b, for example 0b1010";
+        else if (strstr(msg, "octal")) help = "use digits 0 through 7 after 0o, for example 0o755";
+        else if (strstr(msg, "hex digits")) help = "use 0-9 or A-F after 0x, for example 0x2A";
+        else if (strstr(msg, "exponent")) help = "finish the exponent with digits, for example 1e-3";
+        else if (strstr(msg, "block comment")) help = "close the comment with */";
+        else if (strstr(msg, "hex escape")) help = "use two hexadecimal digits after \\x";
+    }
     if (diag_json_error("lexer", line, col, span_len, help, "%s", msg)) return;
     fprintf(stderr, "[line %d, col %d] Lexer error: %s\n", line, col, msg);
     diag_print_snippet(line, col, span_len, help);
@@ -1097,6 +1105,18 @@ Token* lexer_tokenize(const char *source, int *token_count) {
         fprintf(stderr, "Lexer finished with %d error(s)\n", L.error_count);
 
     return arr.data;
+}
+
+/* Preserve token recovery for tooling, but never compile or execute a
+   partial token stream after the lexer has diagnosed invalid input. */
+Token *lexer_tokenize_checked(const char *source, int *count) {
+    Token *tokens = lexer_tokenize(source, count);
+    if (tokens && lexer_last_error_count()) {
+        lexer_free_tokens(tokens, *count);
+        *count = 0;
+        return NULL;
+    }
+    return tokens;
 }
 
 /* ── Cleanup ───────────────────────────────────────────────── */

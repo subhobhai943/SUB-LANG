@@ -76,7 +76,7 @@ static void repl_eval_line(const char *line, Env *env) {
 
     diag_set_source("<repl>", line);
     int ntok = 0;
-    Token *toks = lexer_tokenize(line, &ntok);
+    Token *toks = lexer_tokenize_checked(line, &ntok);
     if (!toks || ntok == 0) {
         diag_clear_source();
         return;
@@ -94,10 +94,9 @@ static void repl_eval_line(const char *line, Env *env) {
     if (!semantic_analyze(ast)) {
         /* Warnings already printed to stderr; continue execution */
     }
-    diag_clear_source();
-
-    /* Evaluate */
+    /* Keep the input alive for runtime diagnostics. */
     SubVal result = eval(ast, env);
+    diag_clear_source();
 
     /* Print result for expression-like top-level nodes. A line that hit a
        runtime error has no meaningful value — printing one would just add a

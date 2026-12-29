@@ -503,13 +503,12 @@ static int run_check_command(int argc, char *argv[]) {
 
     diag_set_source(source_path ? source_path : "<stdin>", source);
     int token_count = 0;
-    Token *tokens = lexer_tokenize(source, &token_count);
-    int lex_errors = lexer_last_error_count();
+    Token *tokens = lexer_tokenize_checked(source, &token_count);
     module_reset();
     if (source_path) {
         module_set_source(source_path);
     }
-    ASTNode *ast = parser_parse(tokens, token_count);
+    ASTNode *ast = tokens ? parser_parse(tokens, token_count) : NULL;
     module_set_source(NULL);
     if (!ast) {
         diag_json_end(0);
@@ -520,12 +519,12 @@ static int run_check_command(int argc, char *argv[]) {
     }
 
     int sem_ok = semantic_analyze(ast);
-    diag_json_end(sem_ok && lex_errors == 0);
+    diag_json_end(sem_ok);
     diag_clear_source();
     free(source);
     lexer_free_tokens(tokens, token_count);
     parser_free_ast(ast);
-    return (sem_ok && lex_errors == 0) ? 0 : 1;
+    return (sem_ok) ? 0 : 1;
 }
 
 // Main function
@@ -607,14 +606,14 @@ int main(int argc, char *argv[]) {
     printf("[2/5] Lexical analysis...\n");
     diag_set_source(input_file, source);
     int token_count;
-    Token *tokens = lexer_tokenize(source, &token_count);
+    Token *tokens = lexer_tokenize_checked(source, &token_count);
     printf("      Generated %d tokens\n", token_count);
     
     // Phase 3: Parsing
     printf("[3/5] Parsing...\n");
     module_reset();
     module_set_source(input_file);
-    ASTNode *ast = parser_parse(tokens, token_count);
+    ASTNode *ast = tokens ? parser_parse(tokens, token_count) : NULL;
     module_set_source(NULL);
     if (!ast) {
         fprintf(stderr, "Parsing failed.\n");
@@ -635,7 +634,6 @@ int main(int argc, char *argv[]) {
         parser_free_ast(ast);
         return 1;
     }
-    diag_clear_source();
     printf("      Passed\n");
     
     // Phase 5: Code Generation
@@ -651,6 +649,7 @@ int main(int argc, char *argv[]) {
         output_code = generate_language_code(target_str, ast, source);
     }
     
+    diag_clear_source();
     if (!output_code) {
         fprintf(stderr, "Code generation failed\n");
         free(source);
@@ -678,40 +677,26 @@ int main(int argc, char *argv[]) {
     printf("\n\u2713 Compilation successful!\n");
     printf("\u2713 Output written to: %s\n", output_file);
     
-    // If it is a Linux or Windows platform target, compile directly to native machine code (zero GCC/MinGW!)
-    if (target->kind == TARGET_KIND_PLATFORM && target->platform == PLATFORM_LINUX) {
-        if (strstr(base_name, "..") != NULL) {
-            fprintf(stderr, "Error: Output name contains path traversal: '%s'\n", base_name);
-            free(source); lexer_free_tokens(tokens, token_count); parser_free_ast(ast); free(output_code);
-            return 1;
-        }
-        char why[256] = "";
-        const char *ht = native_host_target();
-        const char *linux_target = (ht && strstr(ht, "-linux")) ? ht : "x86_64-linux";
-        printf("\nEmitting standalone native machine code (no C compiler)...\n");
-        if (native_compile_target(ast, base_name, why, sizeof(why), linux_target) == 0) {
-            printf("\u2705 Native machine code compiled directly: ./%s\n", base_name);
-        } else {
+    int native_status = 0;
+    if (target->kind == TARGET_KIND_PLATFORM &&
+        (target->platform == PLATFORM_LINUX || target->platform == PLATFORM_WINDOWS ||
+         target->platform == PLATFORM_MACOS)) {
+        const char *host = native_host_target();
+        const char *arch = target->platform == PLATFORM_WINDOWS ? "windows" :
+                           target->platform == PLATFORM_MACOS ? "macos" :
+                           host && strstr(host, "-linux") ? host : "x86_64-linux";
+        char bin_name[512], why[256] = "";
+        snprintf(bin_name, sizeof(bin_name), "%s%s", base_name,
+                 target->platform == PLATFORM_WINDOWS ? ".exe" : "");
+        if (strstr(base_name, "..") || !strcmp(bin_name, output_file)) {
+            fprintf(stderr, "Invalid executable output name '%s'\n", bin_name);
+            native_status = 1;
+        } else if (native_compile_target(ast, bin_name, why, sizeof(why), arch)) {
             fprintf(stderr, "Native compilation failed: %s\n", why);
-        }
-    } else if (target->kind == TARGET_KIND_PLATFORM && target->platform == PLATFORM_WINDOWS) {
-        if (strstr(base_name, "..") != NULL) {
-            fprintf(stderr, "Error: Output name contains path traversal: '%s'\n", base_name);
-            free(source); lexer_free_tokens(tokens, token_count); parser_free_ast(ast); free(output_code);
-            return 1;
-        }
-        char exe_name[300];
-        snprintf(exe_name, sizeof(exe_name), "%s.exe", base_name);
-        char why[256] = "";
-        printf("\nEmitting standalone Windows PE32+ executable (no C compiler/MinGW)...\n");
-        if (native_compile_target(ast, exe_name, why, sizeof(why), "x86_64-windows") == 0) {
-            printf("\u2705 Native Windows executable compiled directly: %s\n", exe_name);
+            native_status = 1;
         } else {
-            fprintf(stderr, "Native Windows compilation failed: %s\n", why);
+            printf("Native executable written to %s\n", bin_name);
         }
-    } else if (target->kind == TARGET_KIND_PLATFORM && target->platform == PLATFORM_MACOS) {
-        printf("\nNext steps:\n");
-        printf("  Compile %s with your platform C compiler or use `subc` for direct native builds.\n", output_file);
     } else {
         // Print next steps for other targets, using the actual output
         // filename rather than the hardcoded literal in run_hint (BUG 7).
@@ -737,5 +722,5 @@ int main(int argc, char *argv[]) {
     parser_free_ast(ast);
     free(output_code);
     
-    return 0;
+    return native_status;
 }

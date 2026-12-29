@@ -184,11 +184,30 @@ MSVC). Platform handling is resolved at build time rather than assumed:
   `%LOCALAPPDATA%/sub-lang` by default. Run `git submodule update --init subpkg`
   before installing from a Git checkout.
   Pass `PREFIX=...` to `make install` and `make uninstall` for a custom location.
+- Once installed, `subc` builds Windows and macOS executables directly without
+  GCC, LLVM, an assembler or an external linker. The host CPU is the default.
+  Use `--target` to cross-compile from another system.
+
+  ```sh
+  ./subc examples/hello_native.sb --target x86_64-windows -o hello64.exe
+  ./subc examples/hello_native.sb --target x86-windows -o hello32.exe
+  ./subc examples/hello_native.sb --target arm64-windows -o hello-arm.exe
+  ./subc examples/hello_native.sb --target arm64-macos -o hello-apple
+  ./subc examples/hello_native.sb --target x86_64-macos -o hello-intel
+  ```
+
+  Both macOS targets and the Windows ARM64 and 32-bit x86 targets are
+  experimental. Start with console programs that print output and exit.
+  These four targets reject unsupported system operations such as file
+  access. Of these four, only Intel macOS supports `input()`. Command-line
+  arguments and environment access are unavailable on Windows ARM64 and x86. macOS executables include an ad hoc
+  signature for local execution. See [object targets](docs/EMBEDDED.md#object-targets)
+  for the separate LLVM-based object workflow.
 - On hosts with a native emitter, a failed compilation returns a diagnostic.
   To build a program requiring dynamic linking (TLS, databases or FFI),
   use the [native object bindings](docs/EMBEDDED.md#optional-host-services)
   or request the host C backend explicitly with `--via-c`.
-- On hosts without a direct emitter, including macOS and BSD, the default
+- On hosts without a direct emitter, such as BSD, the default
   host build reports and uses `CC`, defaulting to GCC on Windows and Clang
   elsewhere. Use `--native` to
   require direct output on any host. Explicit `--via-c` honors `CC` and
@@ -823,6 +842,27 @@ and crash-safety across all test programs.
 Java (and the `android` platform target) is the one target whose filename is
 fixed rather than derived: the public class is named `SubProgram`, so the file
 is written as `SubProgram.java`.
+
+### Exception handling in generated programs
+
+Python, JavaScript, TypeScript and Ruby preserve values passed to `throw`.
+The catch variable is local to its handler. A `finally` block runs before
+a pending return, loop transfer or exception leaves the block.
+
+```sb
+try {
+    throw 41
+} catch (value) {
+    print(value + 1)
+} finally {
+    print("cleanup")
+}
+```
+
+This prints `42` followed by `cleanup`. Java, Kotlin, Swift and Rust report
+unsupported exception handling at the original SUB source location.
+Run `python3 tests/test_transpiler_control_flow.py` to compare the interpreter
+and the four supported targets with the same expected output.
 
 Notes on the two specialised targets:
 

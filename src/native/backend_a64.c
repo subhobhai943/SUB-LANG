@@ -3,7 +3,7 @@
    Lowers NIR directly to static ELF64 (EM_AARCH64) with zero GCC/as/ld.
    ======================================== */
 
-#include "nir.h"
+#include "desktop.h"
 #include "elf_writer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +34,7 @@ typedef struct {
 } A64Fix;
 
 typedef struct {
+    int os;
     Buf    code;
     size_t rodata_off;
     size_t *func_off;
@@ -204,6 +205,28 @@ static int a64_vreg_dead_after(const NirFunc *f, size_t ip, uint8_t reg) {
     return 1;
 }
 
+/* ADRP + ADD keeps desktop images relocatable. */
+static void a_image(A64Ctx *C, int rd, uint64_t rva) {
+    size_t pc = (C->os == DESK_WINDOWS ? PE_CODE_RVA : MACH_CODE_OFF) + C->code.len;
+    uint32_t pages = (uint32_t)((rva >> 12) - (pc >> 12));
+    emit32(C, 0x90000000u | ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5) | rd);
+    emit32(C, 0x91000000u | ((rva & 4095) << 10) | (rd << 5) | rd);
+}
+
+static void a_desktop_call(A64Ctx *C, int op) {
+    if (C->os == DESK_WINDOWS) {
+        unsigned slot = op == NIR_SYS_READ ? 0 : op == NIR_SYS_WRITE ? 1 : 2;
+        a_image(C, 16, PE_IAT_RVA + slot * 8);
+        emit32(C, 0xf9400210); /* ldr x16, [x16] */
+        emit32(C, 0xd63f0200); /* blr x16 */
+        emit32(C, 0x93407c00); /* sxtw x0, w0 */
+    } else {
+        a_mov_imm64(C, 16, op == NIR_SYS_WRITE ? 4 : op == NIR_SYS_READ ? 3 : 1);
+        emit32(C, 0xd4001001); /* svc #0x80 */
+        emit32(C, 0xda803400); /* cneg x0, x0, cs */
+    }
+}
+
 static void emit_func_a64(A64Ctx *C, const NirFunc *f, uint64_t rodata_vaddr) {
     size_t *lbl_off = calloc((size_t)(f->nlabels + 1), sizeof(size_t));
     A64Fix *lfix = NULL; int nlfix = 0, clfix = 0;
@@ -270,7 +293,8 @@ static void emit_func_a64(A64Ctx *C, const NirFunc *f, uint64_t rodata_vaddr) {
             a_mov_imm64(C, d, (uint64_t)in->imm64);
             break;
         case NIR_RODATA_ADDR:
-            a_mov_imm64(C, d, rodata_vaddr + (uint64_t)(uint32_t)in->imm32);
+            if (C->os >= DESK_WINDOWS) a_image(C, d, rodata_vaddr - NIR_TEXT_BASE + (uint32_t)in->imm32);
+            else a_mov_imm64(C, d, rodata_vaddr + (uint64_t)(uint32_t)in->imm32);
             break;
         case NIR_BSS_ADDR:
             a_addr_off(C, d, A_BSS, (int64_t)in->imm32);
@@ -418,8 +442,11 @@ static void emit_func_a64(A64Ctx *C, const NirFunc *f, uint64_t rodata_vaddr) {
         case NIR_SYSCALL: {
             for (int si = 0; si < in->sz && si < 6; si++)
                 a_ldr64_off(C, si, A_SP, (int64_t)si * 8);
-            a_mov_imm64(C, A_X8, (uint64_t)a64_sysno((NirSyscallId)in->imm32));
-            emit32(C, 0xD4000001u); /* svc #0 */
+            if (C->os >= DESK_WINDOWS) a_desktop_call(C, in->imm32);
+            else {
+                a_mov_imm64(C, A_X8, (uint64_t)a64_sysno((NirSyscallId)in->imm32));
+                emit32(C, 0xD4000001u); /* svc #0 */
+    }
             if (d != A_X0) a_mov(C, d, A_X0);
             break;
         }
@@ -446,9 +473,11 @@ static void emit_func_a64(A64Ctx *C, const NirFunc *f, uint64_t rodata_vaddr) {
 }
 
 static int nir_emit_aarch64_os(const NirModule *m, const char *out_path,
-                               char *err, size_t err_size, int android) {
+                               char *err, size_t err_size, int os) {
     A64Ctx C;
     memset(&C, 0, sizeof(C));
+    C.os = os;
+    if (os >= DESK_WINDOWS && desktop_check(m, os, err, err_size)) return 1;
     buf_init(&C.code);
     C.func_off = calloc((size_t)m->nfuncs, sizeof(size_t));
 
@@ -456,29 +485,43 @@ static int nir_emit_aarch64_os(const NirModule *m, const char *out_path,
     C.rodata_off = 0;
     buf_bytes(&C.code, m->rodata.data, m->rodata.len);
     while (C.code.len & 7u) buf_u8(&C.code, 0);
-    size_t hdr_off = android ? elf_text_offset_64_android() : elf_text_offset_64();
+    size_t hdr_off = os == DESK_WINDOWS ? PE_CODE_RVA :
+                     os == DESK_MACOS ? MACH_CODE_OFF :
+                     os == DESK_ANDROID ? elf_text_offset_64_android() : elf_text_offset_64();
     uint64_t rodata_vaddr = (uint64_t)NIR_TEXT_BASE + hdr_off + C.rodata_off;
 
     /* Emit _start entry point */
     size_t entry_off = C.code.len;
-    a_mov_imm64(&C, A_BSS, NIR_BSS_BASE);
-    a_ldr64_off(&C, A_X9, A_SP, 0);                 /* argc */
-    a_str64_off(&C, A_X9, A_BSS, NIR_BSS_ARGC);
-    a_add_imm(&C, A_X10, A_SP, 8);                  /* argv */
-    a_str64_off(&C, A_X10, A_BSS, NIR_BSS_ARGV);
-    a_add_imm(&C, A_X9, A_X9, 1);                   /* (argc + 1) */
-    emit32(&C, 0x8B090129u);                        /* add x9, x9, x9 (*2) */
-    emit32(&C, 0x8B090129u);                        /* add x9, x9, x9 (*4) */
-    emit32(&C, 0x8B090129u);                        /* add x9, x9, x9 (*8) */
-    emit32(&C, 0x8B09014Au);                        /* add x10, x10, x9 (envp) */
-    a_str64_off(&C, A_X10, A_BSS, NIR_BSS_ENVP);
+    if (os >= DESK_WINDOWS) {
+        a_image(&C, A_BSS, NIR_BSS_BASE - NIR_TEXT_BASE);
+        if (os == DESK_MACOS) {
+            a_str64_off(&C, 0, A_BSS, NIR_BSS_ARGC);
+            a_str64_off(&C, 1, A_BSS, NIR_BSS_ARGV);
+            a_str64_off(&C, 2, A_BSS, NIR_BSS_ENVP);
+        }
+    } else {
+        a_mov_imm64(&C, A_BSS, NIR_BSS_BASE);
+        a_ldr64_off(&C, A_X9, A_SP, 0);                 /* argc */
+        a_str64_off(&C, A_X9, A_BSS, NIR_BSS_ARGC);
+        a_add_imm(&C, A_X10, A_SP, 8);                  /* argv */
+        a_str64_off(&C, A_X10, A_BSS, NIR_BSS_ARGV);
+        a_add_imm(&C, A_X9, A_X9, 1);                   /* (argc + 1) */
+        emit32(&C, 0x8B090129u);                        /* add x9, x9, x9 (*2) */
+        emit32(&C, 0x8B090129u);                        /* add x9, x9, x9 (*4) */
+        emit32(&C, 0x8B090129u);                        /* add x9, x9, x9 (*8) */
+        emit32(&C, 0x8B09014Au);                        /* add x10, x10, x9 (envp) */
+        a_str64_off(&C, A_X10, A_BSS, NIR_BSS_ENVP);
+    }
     a_mov_imm64(&C, A_X9, 8);
     a_str64_off(&C, A_X9, A_BSS, NIR_BSS_PTRSZ);
     push_fix(&C.fn_fix, &C.nfn_fix, &C.cfn_fix, (A64Fix){ C.code.len, m->entry_func, 3, 0 });
     emit32(&C, 0x94000000u);                        /* bl _sub_main */
     a_mov_imm64(&C, A_X0, 0);
-    a_mov_imm64(&C, A_X8, 94);                      /* exit_group */
-    emit32(&C, 0xD4000001u);                        /* svc #0 */
+    if (os >= DESK_WINDOWS) a_desktop_call(&C, NIR_SYS_EXIT_GROUP);
+    else {
+        a_mov_imm64(&C, A_X8, 94);                      /* exit_group */
+        emit32(&C, 0xD4000001u);                        /* svc #0 */
+    }
 
     /* Emit reachable NIR functions only */
     for (int i = 0; i < m->nfuncs; i++) {
@@ -493,7 +536,9 @@ static int nir_emit_aarch64_os(const NirModule *m, const char *out_path,
         patch_u32(&C.code, C.fn_fix[i].pos, 0x94000000u | ((uint32_t)delta & 0x3FFFFFFu));
     }
 
-    int rc = android
+    int rc = os == DESK_WINDOWS ? desktop_pe(out_path, &C.code, entry_off, 1) :
+        os == DESK_MACOS ? desktop_mach(out_path, &C.code, entry_off, 1) :
+        os == DESK_ANDROID
         ? elf_write_64_android(out_path, &C.code, entry_off,
                                SUB_EM_AARCH64, 0,
                                NIR_TEXT_BASE, NIR_BSS_BASE, NIR_BSS_SIZE)
@@ -501,7 +546,7 @@ static int nir_emit_aarch64_os(const NirModule *m, const char *out_path,
                        SUB_EM_AARCH64, 0,
                        NIR_TEXT_BASE, NIR_BSS_BASE, NIR_BSS_SIZE);
     if (rc != 0 && err && err_size)
-        snprintf(err, err_size, "aarch64 backend: failed to write ELF64 '%s'", out_path);
+        snprintf(err, err_size, "aarch64 backend: failed to write executable '%s'", out_path);
 
     free(C.func_off);
     free(C.fn_fix);
@@ -514,14 +559,14 @@ int nir_emit_aarch64(const NirModule *m, const char *out_path, char *err, size_t
 }
 
 static int a64_native_compile_os(ASTNode *program, const char *out_path,
-                                 char *err, size_t err_size, int android) {
+                                 char *err, size_t err_size, int os) {
     NirModule m;
     if (nir_lower_program(program, &m, 1) != 0) {
         if (err && err_size) snprintf(err, err_size, "aarch64 backend: %s", m.err);
         nir_module_free(&m);
         return 1;
     }
-    int rc = nir_emit_aarch64_os(&m, out_path, err, err_size, android);
+    int rc = nir_emit_aarch64_os(&m, out_path, err, err_size, os);
     nir_module_free(&m);
     return rc;
 }
@@ -532,4 +577,8 @@ int a64_native_compile(ASTNode *program, const char *out_path, char *err, size_t
 
 int a64_native_compile_android(ASTNode *program, const char *out_path, char *err, size_t err_size) {
     return a64_native_compile_os(program, out_path, err, err_size, 1);
+}
+
+int a64_desktop_compile(ASTNode *p, const char *out, char *err, size_t n, int os) {
+    return a64_native_compile_os(p, out, err, n, os);
 }

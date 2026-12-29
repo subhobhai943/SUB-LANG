@@ -209,7 +209,8 @@ enum {
 typedef enum {
     X64_OS_LINUX   = 0,
     X64_OS_WINDOWS = 1,
-    X64_OS_ANDROID = 2
+    X64_OS_ANDROID = 2,
+    X64_OS_MACOS   = 3
 } X64Os;
 
 typedef struct { size_t site; int id; }      RtFix;
@@ -218,7 +219,7 @@ typedef struct { char *name; size_t off; }   FnDef;
 typedef struct { size_t site; size_t off; }  DataFix;
 
 typedef struct {
-    int     os;                   /* X64_OS_LINUX, X64_OS_WINDOWS, or X64_OS_ANDROID */
+    int     os;                   /* X64_OS_* target */
     Buf     text;                 /* entry stub + runtime + user code */
     Buf     rodata;               /* string literals, appended to text at the end */
     size_t  rt_off[RT_COUNT];

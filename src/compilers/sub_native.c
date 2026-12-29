@@ -56,6 +56,8 @@ void print_usage_native(const char *prog_name) {
     printf("                       riscv64-linux   (riscv-linux)\n");
     printf("                       riscv32-linux   (rv32-linux)\n");
     printf("                       x86-linux       (i386-linux)\n");
+    printf("                       arm64-macos, x86_64-macos (direct Mach-O)\n");
+    printf("                       arm64-windows, x86-windows (direct .exe)\n");
     printf("                       x86_64-windows  (win64, windows -> standalone .exe)\n");
     printf("                       aarch64-android (arm64-v8a)\n");
     printf("                       arm32-android   (armeabi-v7a)\n");
@@ -63,10 +65,10 @@ void print_usage_native(const char *prog_name) {
     printf("                       x86-android     (i386-android)\n");
     printf("                       riscv64-android (rv64-android, experimental)\n\n");
     printf("  Direct WebAssembly and native objects (objects require shared LLVM):\n");
+    printf("                       Use -o file.o or file.obj for desktop object output.\n");
     printf("                       wasm32 (wasm)       standalone .wasm module\n");
     printf("                       arm64-ios (ios)     iOS device .o\n");
     printf("                       arm64-ios-simulator or x86_64-ios-simulator .o\n");
-    printf("                       arm64-macos, x86_64-macos, arm64-windows, x86-windows\n");
     printf("                       {x86_64,aarch64}-{freebsd,netbsd,openbsd}, x86_64-dragonfly\n");
     printf("                       <cpu>-linux-object (see docs/EMBEDDED.md)\n");
     printf("Optimization (--via-c and native objects):\n");
@@ -118,7 +120,7 @@ static ASTNode* front_end(const char *input_file, bool verbose,
     if (verbose) printf("[1/4] Lexing...\n");
     diag_set_source(input_file, source);
     int ntok;
-    Token *tokens = lexer_tokenize(source, &ntok);
+    Token *tokens = lexer_tokenize_checked(source, &ntok);
     if (!tokens) { diag_clear_source(); free(source); return NULL; }
 
     if (verbose) printf("[2/4] Parsing...\n");
@@ -235,7 +237,14 @@ typedef struct {
     const char *name, *triple, *suffix;
 } EmbeddedTarget;
 
-static const EmbeddedTarget *embedded_target(const char *name) {
+static bool g_user_specified_out = false;
+static const EmbeddedTarget *embedded_target(const char *name, const char *output) {
+    /* Desktop executables are direct. Preserve explicit object requests. */
+    if (name && (strstr(name, "-macos") || strstr(name, "-windows"))) {
+        const char *ext = strrchr(output, '.');
+        if (!g_user_specified_out || !ext || (strcasecmp(ext, ".obj") && strcasecmp(ext, ".o")))
+            return NULL;
+    }
     static const EmbeddedTarget targets[] = {
         {"arm64-macos", "arm64-apple-macos11", ".o"},
         {"x86_64-macos", "x86_64-apple-macos11", ".o"},
@@ -349,11 +358,11 @@ static int build_via_c(ASTNode *ast, const char *out_with_ext,
 }
 
 static const char *g_native_target = NULL;
-static bool        g_user_specified_out = false;
 
 static bool is_windows_target_name(const char *t) {
     if (!t) return false;
-    return !strcmp(t, "x86_64-windows") || !strcmp(t, "amd64-windows") ||
+    return !strcmp(t, "arm64-windows") || !strcmp(t, "aarch64-windows") ||
+           !strcmp(t, "x86-windows") || !strcmp(t, "x86_64-windows") || !strcmp(t, "amd64-windows") ||
            !strcmp(t, "x64-windows")    || !strcmp(t, "win64") ||
            !strcmp(t, "windows")        || !strcmp(t, "x86_64-win64");
 }
@@ -373,7 +382,7 @@ int compile_to_native(const char *input_file, const char *output_name,
     ASTNode *ast = front_end(input_file, verbose, &tokens, &ntok, &source);
     if (!ast) return 1;
 
-    const EmbeddedTarget *embedded = embedded_target(g_native_target);
+    const EmbeddedTarget *embedded = embedded_target(g_native_target, output_name);
     char out_with_ext[512];
     if (embedded && !g_user_specified_out) {
         snprintf(out_with_ext, sizeof(out_with_ext), "%s%s", output_name, embedded->suffix);
@@ -404,8 +413,7 @@ int compile_to_native(const char *input_file, const char *output_name,
     } else if (backend == BACKEND_VIA_C) {
         rc = build_via_c(ast, out_with_ext, verbose, opt_level, sub_host_cc());
     } else if (needs_host_compiler(backend)) {
-        /* GCC is the Windows host toolchain. Other hosts without an
-           emitter default to Clang unless CC is set. */
+        /* Only hosts without a direct emitter can reach this fallback. */
 #ifdef _WIN32
         const char *cc = sub_host_cc();
 #else
@@ -629,25 +637,22 @@ int main(int argc, char *argv[]) {
         char *source = read_file(input_file);
         if (!source) return 1;
         
+        diag_set_source(input_file, source);
         int token_count;
-        Token *tokens = lexer_tokenize(source, &token_count);
-        if (!tokens) { free(source); return 1; }
-        ASTNode *ast = parser_parse(tokens, token_count);
-        if (!ast) {
-            fprintf(stderr, "Parsing failed.\n");
-            free(source);
-            lexer_free_tokens(tokens, token_count);
-            return 1;
-        }
-        
-        if (!semantic_analyze(ast)) {
-            fprintf(stderr, "Semantic analysis failed\n");
+        Token *tokens = lexer_tokenize_checked(source, &token_count);
+        module_reset();
+        module_set_source(input_file);
+        ASTNode *ast = tokens ? parser_parse(tokens, token_count) : NULL;
+        module_set_source(NULL);
+        int valid = ast && semantic_analyze(ast);
+        if (!valid) {
+            diag_clear_source();
             free(source);
             lexer_free_tokens(tokens, token_count);
             parser_free_ast(ast);
             return 1;
         }
-        
+
         char *output_code = NULL;
         if (target->kind == TARGET_KIND_PLATFORM) {
             infer_function_signatures(ast);
@@ -656,6 +661,7 @@ int main(int argc, char *argv[]) {
             output_code = generate_language_code_native(target_str, ast, source);
         }
         
+        diag_clear_source();
         if (!output_code) {
             fprintf(stderr, "Code generation failed\n");
             free(source);
@@ -682,37 +688,25 @@ int main(int argc, char *argv[]) {
         printf("\n\u2713 Compilation successful!\n");
         printf("\u2713 Output written to: %s\n", output_file);
         
-        // If it is the Linux or Windows platform target, emit standalone native machine code directly (zero GCC/MinGW!)
-        if (target->kind == TARGET_KIND_PLATFORM && target->platform == PLATFORM_LINUX) {
-            char bin_name[512];
-            snprintf(bin_name, sizeof(bin_name), "%s", base_name);
-            char why[256] = "";
-            const char *ht = native_host_target();
-            const char *linux_target = (ht && strstr(ht, "-linux")) ? ht : "x86_64-linux";
-            if (native_compile_target(ast, bin_name, why, sizeof(why), linux_target) == 0) {
-                printf("\u2705 Native machine code compiled directly: ./%s (no C compiler used)\n", bin_name);
-            } else {
+        int native_status = 0;
+        if (target->kind == TARGET_KIND_PLATFORM &&
+            (target->platform == PLATFORM_LINUX || target->platform == PLATFORM_WINDOWS ||
+             target->platform == PLATFORM_MACOS)) {
+            const char *host = native_host_target();
+            const char *arch = target->platform == PLATFORM_WINDOWS ? "windows" :
+                               target->platform == PLATFORM_MACOS ? "macos" :
+                               host && strstr(host, "-linux") ? host : "x86_64-linux";
+            char bin_name[512], why[256] = "";
+            snprintf(bin_name, sizeof(bin_name), "%s%s", base_name,
+                     target->platform == PLATFORM_WINDOWS ? ".exe" : "");
+            if (strstr(base_name, "..") || !strcmp(bin_name, output_file)) {
+                fprintf(stderr, "Invalid executable output name '%s'\n", bin_name);
+                native_status = 1;
+            } else if (native_compile_target(ast, bin_name, why, sizeof(why), arch)) {
                 fprintf(stderr, "Native compilation failed: %s\n", why);
-            }
-        } else if (target->kind == TARGET_KIND_PLATFORM && target->platform == PLATFORM_WINDOWS) {
-            char bin_name[512];
-            snprintf(bin_name, sizeof(bin_name), "%s.exe", base_name);
-            char why[256] = "";
-            if (native_compile_target(ast, bin_name, why, sizeof(why), "x86_64-windows") == 0) {
-                printf("\u2705 Native Windows PE32+ executable compiled directly: %s (no C compiler/MinGW used)\n", bin_name);
+                native_status = 1;
             } else {
-                fprintf(stderr, "Native Windows compilation failed: %s\n", why);
-            }
-        } else if (target->kind == TARGET_KIND_PLATFORM && target->platform == PLATFORM_MACOS) {
-            char bin_name[512];
-            snprintf(bin_name, sizeof(bin_name), "%s", base_name);
-            printf("\nCompiling intermediate C code to native machine code...\n");
-            int ret = run_cc(sub_host_cc(), "-O2", bin_name, output_file);
-            if (ret == 0) {
-                printf("\u2705 Machine code compiled successfully: ./%s\n", bin_name);
-            } else {
-                fprintf(stderr, "Warning: %s compilation failed. Make sure it "
-                                "is installed.\n", sub_host_cc());
+                printf("Native executable written to %s\n", bin_name);
             }
         } else {
             printf("\nNext steps:\n");
@@ -723,7 +717,7 @@ int main(int argc, char *argv[]) {
         lexer_free_tokens(tokens, token_count);
         parser_free_ast(ast);
         free(output_code);
-        return 0;
+        return native_status;
     }
 
     const char *user_out = NULL;
@@ -778,7 +772,7 @@ int main(int argc, char *argv[]) {
     derive_output_name(input_file, user_out, output_name, sizeof(output_name));
 
     if (verbose) {
-        const EmbeddedTarget *t = embedded_target(g_native_target);
+        const EmbeddedTarget *t = embedded_target(g_native_target, output_name);
         printf("[Input]   %s\n", input_file);
         printf("[Mode]    %s\n",
                t && !strcmp(t->suffix, ".wasm") ? "direct WebAssembly" :

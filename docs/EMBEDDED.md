@@ -69,6 +69,10 @@ Build and sign the host app in Xcode.
 
 ## Object targets
 
+The macOS and Windows targets in this table produce direct executables by
+default. Specify `-o name.o` or `-o name.obj` to request a relocatable object
+through shared LLVM. The direct executable path needs no LLVM installation.
+
 | Format | Targets |
 |---|---|
 | Mach-O | `arm64-macos`, `x86_64-macos` and the iOS targets above |

@@ -15,6 +15,8 @@
      0  if the AST uses a feature reserved for the tree-walking interpreter
         (e.g. `why` provenance, `try`/`catch`/`throw`, nested closures),
         signalling the caller to fall back cleanly to `eval()`. */
+/* Faulting expression first, then caller locations. Only valid during execution. */
+int vm_error_sites(const ASTNode **sites, int capacity);
 int vm_try_execute(ASTNode *ast, int *exit_code_out);
 
 /* Enable or disable the bytecode VM (enabled by default). */

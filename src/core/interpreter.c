@@ -303,6 +303,73 @@ void interp_set_repl_mode(int enabled) { g_repl_mode = enabled ? 1 : 0; }
 void interp_clear_abort(void)          { g_runtime_aborted = 0; }
 int  interp_aborted(void)              { return g_runtime_aborted; }
 
+typedef struct EvalSite {
+    const ASTNode *node;
+    struct EvalSite *parent;
+} EvalSite;
+
+static _Thread_local EvalSite *active_site;
+static const ASTNode *throw_site;
+
+static const char *runtime_hint(const char *message) {
+    if (strstr(message, "division by zero") || strstr(message, "modulo by zero"))
+        return "check that the right operand is nonzero before dividing or taking the remainder";
+    if (strstr(message, "out of bounds"))
+        return "indices start at 0. Check that the index is smaller than len(value)";
+    if (strstr(message, "pop from empty"))
+        return "check len(array) > 0 before calling pop";
+    if (strstr(message, "shift out of range"))
+        return "use a shift count from 0 through 63";
+    if (strstr(message, "max recursion depth"))
+        return "check the base case and make sure each recursive call moves toward it";
+    if (strstr(message, "is not a function"))
+        return "check the function name and whether a variable with the same name hides it";
+    if (strstr(message, "undefined variable"))
+        return "declare the variable with let in this scope before reading it";
+    if (strstr(message, "property") && strstr(message, "null"))
+        return "check for null before accessing a property";
+    if (strstr(message, "undefined object property"))
+        return "check the property name and initialize it before reading it";
+    return NULL;
+}
+
+static void runtime_context(const char *message) {
+    const ASTNode *sites[9];
+    int count = 0;
+    if (active_site) {
+        sites[count++] = active_site->node;
+        for (EvalSite *e = active_site->parent; e && count < 9; e = e->parent)
+            if (e->node && e->node->type == AST_CALL_EXPR) sites[count++] = e->node;
+    } else {
+        count = vm_error_sites(sites, 9);
+    }
+    const ASTNode *n = count ? sites[0] : NULL;
+    int span = 1;
+    if (n && n->value && (n->type == AST_CALL_EXPR || n->type == AST_BINARY_EXPR ||
+                          n->type == AST_IDENTIFIER || n->type == AST_ASSIGN_STMT))
+        span = (int)strlen(n->value);
+    const char *file = diag_get_filename(), *source = diag_get_source();
+    if (n && n->origin) diag_set_source(n->origin->path, n->origin->text);
+    diag_print_snippet(n ? n->line : 0, n ? n->column : 0, span, runtime_hint(message));
+    diag_set_source(file, source);
+    for (int i = 1; i < count && file; ++i) {
+        const ASTNode *call = sites[i];
+        if (!call || call->line < 1) continue;
+        fprintf(stderr, "   called from %s%s at %s:%d:%d\n",
+                call->value ? call->value : "<call>", call->value ? "()" : "",
+                call->origin ? call->origin->path : file, call->line, call->column);
+    }
+}
+
+static void report_throw_site(void) {
+    if (!throw_site) return;
+    const char *file = diag_get_filename(), *source = diag_get_source();
+    if (throw_site->origin) diag_set_source(throw_site->origin->path, throw_site->origin->text);
+    diag_print_snippet(throw_site->line, throw_site->column, 5, "handle the exception with try and catch");
+    diag_set_source(file, source);
+    throw_site = NULL;
+}
+
 static void runtime_error(const char *fmt, ...) {
     /* Once an abort is pending every enclosing eval() is bailing out, so any
        follow-on complaint is noise about a value the error itself created. */
@@ -310,10 +377,16 @@ static void runtime_error(const char *fmt, ...) {
 
     va_list ap;
     va_start(ap, fmt);
+    char message[512];
+    va_list copy;
+    va_copy(copy, ap);
+    vsnprintf(message, sizeof(message), fmt, copy);
+    va_end(copy);
     fprintf(stderr, "RuntimeError: ");
     vfprintf(stderr, fmt, ap);
     fprintf(stderr, "\n");
     va_end(ap);
+    runtime_context(message);
 
     if (!g_repl_mode) exit(70);
     g_runtime_aborted = 1;
@@ -420,6 +493,7 @@ static void raise_state_error(const char *fmt, ...) {
     va_end(ap);
     if (g_try_depth > 0) {
         if (!g_exception_thrown) {
+            throw_site = active_site ? active_site->node : NULL;
             g_exception = make_str(msg);
             g_exception_thrown = 1;
         }
@@ -5733,7 +5807,17 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
    Main Evaluation Function
    ================================================================ */
 
+static SubVal eval_inner(ASTNode *node, Env *env);
+
 SubVal eval(ASTNode *node, Env *env) {
+    EvalSite frame = {node, active_site};
+    active_site = &frame;
+    SubVal result = eval_inner(node, env);
+    active_site = frame.parent;
+    return result;
+}
+
+static SubVal eval_inner(ASTNode *node, Env *env) {
     /* Early exit on any flow-control signal */
     if (!node || env->returning || env->breaking || env->continuing ||
         g_exception_thrown || g_runtime_aborted)
@@ -6356,11 +6440,8 @@ SubVal eval(ASTNode *node, Env *env) {
        Try / Catch / Throw / Atomic Transactions (tx)
        ============================================================ */
     case AST_TRY_STMT: {
-        /* Save and reset exception state */
-        int prev_thrown = g_exception_thrown;
-        g_exception_thrown = 0;
-        SubVal prev_exception = g_exception;
-        g_exception = NULL_VAL;
+        ASTNode *handler = node->right;
+        ASTNode *cleanup = handler && handler->type == AST_CATCH_CLAUSE ? handler->next : handler;
 
         /* Execute try body (guard/freeze violations inside try become catchable) */
         g_try_depth++;
@@ -6368,52 +6449,58 @@ SubVal eval(ASTNode *node, Env *env) {
         g_try_depth--;
         val_free(try_res);
 
-        if (g_exception_thrown) {
-            /* Exception was thrown - handle catch */
-            g_exception_thrown = 0;
+        if (g_exception_thrown && handler && handler->type == AST_CATCH_CLAUSE) {
             SubVal thrown_val = g_exception;
-            g_exception = prev_exception;
+            g_exception = NULL_VAL;
+            g_exception_thrown = 0;
+            throw_site = NULL;
+            Env *catch_env = env_new(env);
+            /* Bind exception to the variable named in catch clause */
+            const char *ex_var = handler->value ? handler->value : "e";
+            env_define(catch_env, ex_var, thrown_val);
+            val_free(thrown_val);
+            /* Execute catch handler body */
+            Env *prev_active = g_active_env;
+            g_active_env = catch_env;
+            SubVal catch_res = eval(handler->body, catch_env);
+            g_active_env = prev_active;
+            val_free(catch_res);
+            if (catch_env->returning) {
+                env->returning = 1;
+                env->ret_val = catch_env->ret_val;
+                catch_env->ret_val = NULL_VAL;
+            }
+            if (catch_env->breaking)   env->breaking = 1;
+            if (catch_env->continuing) env->continuing = 1;
+            env_free(catch_env);
+        }
 
-            if (node->right && node->right->type == AST_CATCH_CLAUSE) {
-                ASTNode *catch_clause = node->right;
-                Env *catch_env = env_new(env);
-                /* Bind exception to the variable named in catch clause */
-                const char *ex_var = catch_clause->value ? catch_clause->value : "e";
-                env_define(catch_env, ex_var, thrown_val);
-                val_free(thrown_val);
-                /* Execute catch handler body */
-                Env *prev_active = g_active_env;
-                g_active_env = catch_env;
-                SubVal catch_res = eval(catch_clause->body, catch_env);
-                g_active_env = prev_active;
-                val_free(catch_res);
-                if (catch_env->returning) {
-                    env->returning = 1;
-                    env->ret_val = catch_env->ret_val;
-                    catch_env->ret_val = NULL_VAL;
-                }
-                if (catch_env->breaking)   env->breaking = 1;
-                if (catch_env->continuing) env->continuing = 1;
-                env_free(catch_env);
+        if (cleanup && cleanup->type == AST_FINALLY_CLAUSE && cleanup->body) {
+            /* Suspend pending control flow while running cleanup. A new
+               return, loop transfer or throw supersedes the saved one. */
+            int returning = env->returning, breaking = env->breaking, continuing = env->continuing;
+            int thrown = g_exception_thrown;
+            SubVal result = env->ret_val, exception = g_exception;
+            const ASTNode *site = throw_site;
+            env->returning = env->breaking = env->continuing = 0;
+            env->ret_val = NULL_VAL;
+            g_exception_thrown = 0;
+            g_exception = NULL_VAL;
+            throw_site = NULL;
+            SubVal fin = eval(cleanup->body, env);
+            val_free(fin);
+            if (env->returning || env->breaking || env->continuing || g_exception_thrown) {
+                val_free(result);
+                val_free(exception);
             } else {
-                val_free(thrown_val);
+                env->returning = returning;
+                env->breaking = breaking;
+                env->continuing = continuing;
+                env->ret_val = result;
+                g_exception_thrown = thrown;
+                g_exception = exception;
+                throw_site = site;
             }
-        } else {
-            g_exception = prev_exception;
-        }
-
-        /* Execute finally clause (stored in next chain) */
-        for (ASTNode *n = node->next; n; n = n->next) {
-            if (n->type == AST_FINALLY_CLAUSE && n->body) {
-                SubVal fin_res = eval(n->body, env);
-                val_free(fin_res);
-                break;
-            }
-        }
-
-        /* Restore exception state only if catch/finally did not throw a new exception */
-        if (!g_exception_thrown) {
-            g_exception_thrown = prev_thrown;
         }
         return NULL_VAL;
     }
@@ -6507,6 +6594,7 @@ SubVal eval(ASTNode *node, Env *env) {
 
     case AST_THROW_STMT: {
         SubVal thrown = node->right ? eval(node->right, env) : NULL_VAL;
+        throw_site = node;
         g_exception = thrown;
         g_exception_thrown = 1;
         return NULL_VAL;
@@ -8664,7 +8752,7 @@ int interpret_source(const char *source, Env *env) {
 
     diag_set_source("<source>", source);
     int ntok;
-    Token *toks = lexer_tokenize(source, &ntok);
+    Token *toks = lexer_tokenize_checked(source, &ntok);
     if (!toks) { diag_clear_source(); return 1; }
 
     ASTNode *ast = parser_parse(toks, ntok);
@@ -8678,7 +8766,6 @@ int interpret_source(const char *source, Env *env) {
     if (ast && !semantic_analyze(ast)) {
         fprintf(stderr, "Warning: semantic analysis reported issues (continuing)\n");
     }
-    diag_clear_source();
 
     g_provenance_enabled = ast_contains_why(ast);
     Env *prev_active = g_active_env;
@@ -8691,6 +8778,7 @@ int interpret_source(const char *source, Env *env) {
     if (g_exception_thrown) {
         SubVal msg = val_to_str(g_exception);
         fprintf(stderr, "Uncaught exception: %s\n", msg.sv ? msg.sv : "");
+        report_throw_site();
         val_free(msg);
         val_free(g_exception);
         g_exception = NULL_VAL;
@@ -8698,6 +8786,7 @@ int interpret_source(const char *source, Env *env) {
         aborted = 1;
     }
 
+    diag_clear_source();
     parser_free_ast(ast);
     lexer_free_tokens(toks, ntok);
     return aborted ? 1 : 0;
@@ -8759,7 +8848,8 @@ int interpret_file(const char *path) {
 
     diag_set_source(path, src);
     int ntok;
-    Token *toks = lexer_tokenize(src, &ntok);
+    Token *toks = lexer_tokenize_checked(src, &ntok);
+    if (!toks) { diag_clear_source(); free(src); return 1; }
 
     /* Imports in this file resolve relative to it. */
     module_reset();
@@ -8777,13 +8867,14 @@ int interpret_file(const char *path) {
        The interpreter performs its own runtime checks, so semantic
        errors (e.g. unknown builtins not registered in the static
        symbol table) should not prevent execution. */
-    if (ast && !semantic_analyze(ast)) {
+    int checked = semantic_analyze(ast);
+    if (!checked)
         fprintf(stderr, "Warning: semantic analysis reported issues (continuing)\n");
-    }
-    diag_clear_source();
 
+    /* Resolve names dynamically after a soft error. An unresolved VM global
+       would otherwise read as null without a runtime diagnostic. */
     int vm_rc = 0;
-    if (!vm_try_execute(ast, &vm_rc)) {
+    if (!checked || !vm_try_execute(ast, &vm_rc)) {
         Env *global = env_new(NULL);
         Env *prev_active = g_active_env;
         g_active_env = global;
@@ -8794,6 +8885,7 @@ int interpret_file(const char *path) {
         if (g_exception_thrown) {
             SubVal msg = val_to_str(g_exception);
             fprintf(stderr, "Uncaught exception: %s\n", msg.sv ? msg.sv : "");
+            report_throw_site();
             val_free(msg);
             val_free(g_exception);
             g_exception = NULL_VAL;
@@ -8809,6 +8901,7 @@ int interpret_file(const char *path) {
     gc_collect_internal();
     foreign_shutdown();
 
+    diag_clear_source();
     parser_free_ast(ast);
     lexer_free_tokens(toks, ntok);
     free(src);

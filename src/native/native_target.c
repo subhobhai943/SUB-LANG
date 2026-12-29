@@ -1,11 +1,11 @@
 /* ========================================
    SUB Language - Multi-Architecture & Cross-OS Native Target Dispatcher
-   Routes native compilation to Linux ELF, Windows PE32+, and Android ELF
+   Routes native compilation to ELF, Windows PE, and macOS Mach-O
    machine-code backends with zero GCC/MinGW/MSVC/NDK dependency.
    ======================================== */
 
 #include "native.h"
-#include "nir.h"
+#include "desktop.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -17,9 +17,17 @@ const char *native_host_target(void) {
 #if defined(_WIN32)
 #  if defined(__x86_64__) || defined(_M_X64)
     return "x86_64-windows";
+#  elif defined(__aarch64__) || defined(_M_ARM64)
+    return "arm64-windows";
+#  elif defined(__i386__) || defined(_M_IX86)
+    return "x86-windows";
 #  else
     return NULL;
 #  endif
+#elif defined(__APPLE__) && defined(__aarch64__)
+    return "arm64-macos";
+#elif defined(__APPLE__) && defined(__x86_64__)
+    return "x86_64-macos";
 #elif defined(__ANDROID__)
 #  if defined(__aarch64__)
     return "aarch64-android";
@@ -63,11 +71,24 @@ int native_compile_target(ASTNode *p, const char *out, char *err, size_t n, cons
         if (err && n)
             snprintf(err, n,
                      "native backend is not available for this host "
-                     "(use --target <arch>-linux|x86_64-windows|<arch>-android to cross-compile, or --via-c for host builds)");
+                     "(use --target <arch>-linux|<arch>-windows|<arch>-macos|<arch>-android to cross-compile, or --via-c for host builds)");
         return 1;
     }
 
-    /* Windows PE32+ (.exe) */
+    /* Default desktop targets follow the host CPU on the matching OS. */
+    if (!strcmp(t, "macos") || !strcmp(t, "windows")) {
+        const char *host = native_host_target();
+        if (host && strstr(host, t)) t = host;
+        else t = !strcmp(t, "macos") ? "arm64-macos" : "x86_64-windows";
+    }
+    if (!strcmp(t, "arm64-macos") || !strcmp(t, "aarch64-macos"))
+        return a64_desktop_compile(p, out, err, n, DESK_MACOS);
+    if (!strcmp(t, "x86_64-macos"))
+        return x64_macos_compile(p, out, err, n);
+    if (!strcmp(t, "arm64-windows") || !strcmp(t, "aarch64-windows"))
+        return a64_desktop_compile(p, out, err, n, DESK_WINDOWS);
+    if (!strcmp(t, "x86-windows"))
+        return x86_windows_compile(p, out, err, n);
     if (!strcmp(t, "x86_64-windows") || !strcmp(t, "amd64-windows") ||
         !strcmp(t, "x64-windows")    || !strcmp(t, "win64") ||
         !strcmp(t, "windows")        || !strcmp(t, "x86_64-win64"))
@@ -121,7 +142,7 @@ int native_compile_target(ASTNode *p, const char *out, char *err, size_t n, cons
         snprintf(err, n,
                  "unknown native target '%s' (supported: x86_64-linux, aarch64-linux, "
                  "arm32-linux, riscv64-linux, riscv32-linux, x86-linux, "
-                 "x86_64-windows, aarch64-android, arm32-android, x86_64-android, x86-android, riscv64-android)", t);
+                 "{x86,x86_64,arm64}-windows, {x86_64,arm64}-macos, aarch64-android, arm32-android, x86_64-android, x86-android, riscv64-android)", t);
     return 1;
 }
 

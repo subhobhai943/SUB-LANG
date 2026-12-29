@@ -963,6 +963,28 @@ static struct { const char *from; char to[48]; } g_rename[SHADOW_MAX];
 static int g_nrename = 0;
 static int g_rename_seq = 0;
 
+/* The parser chains catch and finally from try->right. Neither is a
+   sibling of the try statement in the surrounding block. */
+static ASTNode *catch_handler(ASTNode *stmt) {
+    return stmt->right && stmt->right->type == AST_CATCH_CLAUSE ? stmt->right : NULL;
+}
+
+static ASTNode *finally_handler(ASTNode *stmt) {
+    ASTNode *clause = catch_handler(stmt) ? stmt->right->next : stmt->right;
+    return clause && clause->type == AST_FINALLY_CLAUSE ? clause : NULL;
+}
+
+/* Python and Ruby lack a lexical block for SUB catch variables. Always
+   bind the payload to a fresh local so that an outer name survives. */
+static const char *bind_caught_value(const ASTNode *handler, int id) {
+    const char *name = handler->value ? handler->value : "e";
+    if (g_nrename >= SHADOW_MAX) return name;
+    int slot = g_nrename++;
+    g_rename[slot].from = name;
+    snprintf(g_rename[slot].to, sizeof g_rename[slot].to, "_sub_caught_%d", id);
+    return g_rename[slot].to;
+}
+
 static int name_in_scope(const char *name) {
     if (!name) return 0;
     for (int i = 0; i < g_nscope; i++)
@@ -1455,15 +1477,20 @@ static void generate_node_python(StringBuilder *sb, ASTNode *node, int indent) {
             }
             break;
 
-        case AST_DO_WHILE_STMT:
+        case AST_DO_WHILE_STMT: {
+            /* A continue must still evaluate the condition. */
+            int id = g_rename_seq++;
             indent_code(sb, indent);
-            sb_append(sb, "while True:\n");
-            generate_node_python(sb, node->body, indent + 1);
-            indent_code(sb, indent + 1);
-            sb_append(sb, "if not (");
+            sb_append(sb, "_sub_first_%d = True\n", id);
+            indent_code(sb, indent);
+            sb_append(sb, "while _sub_first_%d or (", id);
             generate_expr_python(sb, node->condition);
-            sb_append(sb, "): break\n");
+            sb_append(sb, "):\n");
+            indent_code(sb, indent + 1);
+            sb_append(sb, "_sub_first_%d = False\n", id);
+            generate_node_python(sb, node->body, indent + 1);
             break;
+        }
 
         case AST_BREAK_STMT:
             indent_code(sb, indent);
@@ -1516,32 +1543,48 @@ static void generate_node_python(StringBuilder *sb, ASTNode *node, int indent) {
             break;
         }
 
-        case AST_TRY_STMT:
+        case AST_TRY_STMT: {
+            ASTNode *handler = catch_handler(node), *cleanup = finally_handler(node);
+            if (!handler && !cleanup) {
+                generate_node_python(sb, node->body, indent);
+                break;
+            }
             indent_code(sb, indent);
             sb_append(sb, "try:\n");
             generate_node_python(sb, node->body, indent + 1);
-            if (!node->body || block_first(node->body) == NULL) {
+            if (!node->body || !block_first(node->body)) {
                 indent_code(sb, indent + 1);
                 sb_append(sb, "pass\n");
             }
-            if (node->right && node->right->type == AST_CATCH_CLAUSE) {
+            if (handler) {
+                int mark = g_nrename, id = g_rename_seq++;
                 indent_code(sb, indent);
-                sb_append(sb, "except Exception as %s:\n", node->right->value ? node->right->value : "e");
-                generate_node_python(sb, node->right->body, indent + 1);
-                if (!node->right->body || block_first(node->right->body) == NULL) {
+                sb_append(sb, "except _SubThrown as _sub_error_%d:\n", id);
+                indent_code(sb, indent + 1);
+                sb_append(sb, "%s = _sub_error_%d.args[0]\n", bind_caught_value(handler, id), id);
+                generate_node_python(sb, handler->body, indent + 1);
+                g_nrename = mark;
+            }
+            if (cleanup) {
+                indent_code(sb, indent);
+                sb_append(sb, "finally:\n");
+                generate_node_python(sb, cleanup->body, indent + 1);
+                if (!cleanup->body || !block_first(cleanup->body)) {
                     indent_code(sb, indent + 1);
                     sb_append(sb, "pass\n");
                 }
             }
             break;
+        }
 
         case AST_THROW_STMT:
             indent_code(sb, indent);
-            sb_append(sb, "raise Exception(");
+            sb_append(sb, "raise _SubThrown(");
             if (node->right) generate_expr_python(sb, node->right);
+            else sb_append(sb, "None");
             sb_append(sb, ")\n");
             break;
-            
+
         case AST_RETURN_STMT:
             indent_code(sb, indent);
             sb_append(sb, "return");
@@ -1642,7 +1685,9 @@ char* codegen_python(ASTNode *ast, const char *source) {
 
     globals_collect(&g_globals, ast);
     
+    g_nscope = g_nrename = g_rename_seq = 0;
     sb_append(sb, "#!/usr/bin/env python3\n");
+    sb_append(sb, "class _SubThrown(Exception):\n    pass\n\n");
     sb_append(sb, "import sys\n");
     sb_append(sb, "# Generated by SUB Language Compiler\n");
     sb_append(sb, "import math\n");
@@ -2222,25 +2267,21 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
             if (node->children && node->child_count > 0 && node->children[0]->type == AST_RANGE_EXPR) {
                 ASTNode *range = node->children[0];
                 const char *v = node->value ? node->value : "i";
-                sb_append(sb, g_js_emit_ts ? "for (let %s: number = " : "for (let %s = ", v);
-                if (range->right) {
-                    if (range->left) generate_expr_js(sb, range->left); else sb_append(sb, "0");
-                } else {
-                    sb_append(sb, "0");
-                }
-                sb_append(sb, "; %s < ", v);
-                if (range->right) {
-                    generate_expr_js(sb, range->right);
-                } else if (range->left) {
-                    generate_expr_js(sb, range->left);
-                } else {
-                    sb_append(sb, "10");
-                }
-                sb_append(sb, "; %s++) {\n", v);
-            } 
+                /* Cache both endpoints before introducing the loop binding.
+                   Assignments to the SUB variable cannot mutate the counter. */
+                int id = g_rename_seq++;
+                sb_append(sb, "for (let _sub_i%d = Math.trunc(", id);
+                if (range->right && range->left) generate_expr_js(sb, range->left);
+                else sb_append(sb, "0");
+                sb_append(sb, "), _sub_end%d = Math.trunc(", id);
+                generate_expr_js(sb, range->right ? range->right : range->left);
+                sb_append(sb, "); _sub_i%d < _sub_end%d; _sub_i%d++) {\n", id, id, id);
+                indent_code(sb, indent + 1);
+                sb_append(sb, "let %s = _sub_i%d;\n", v, id);
+            }
             // Check for collection iteration
             else if (node->condition) {
-                sb_append(sb, "for (const %s of ", node->value ? node->value : "item");
+                sb_append(sb, "for (let %s of ", node->value ? node->value : "item");
                 generate_expr_js(sb, node->condition);
                 sb_append(sb, ") {\n");
             }
@@ -2369,21 +2410,27 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
         }
 
         case AST_TRY_STMT: {
+            ASTNode *handler = catch_handler(node), *cleanup = finally_handler(node);
+            if (!handler && !cleanup) {
+                generate_node_js(sb, node->body, indent);
+                break;
+            }
             indent_code(sb, indent);
             sb_append(sb, "try {\n");
-            if (node->body) generate_node_js(sb, node->body, indent + 1);
-            indent_code(sb, indent);
-            sb_append(sb, "} catch (%s) {\n", node->value ? node->value : "_err");
-            if (node->left) generate_node_js(sb, node->left, indent + 1);
-            indent_code(sb, indent);
-            sb_append(sb, "}");
-            if (node->right) {
-                sb_append(sb, " finally {\n");
-                generate_node_js(sb, node->right, indent + 1);
+            generate_node_js(sb, node->body, indent + 1);
+            if (handler) {
                 indent_code(sb, indent);
-                sb_append(sb, "}");
+                sb_append(sb, "} catch (%s%s) {\n", handler->value ? handler->value : "e",
+                          g_js_emit_ts ? ": any" : "");
+                generate_node_js(sb, handler->body, indent + 1);
             }
-            sb_append(sb, "\n");
+            if (cleanup) {
+                indent_code(sb, indent);
+                sb_append(sb, "} finally {\n");
+                generate_node_js(sb, cleanup->body, indent + 1);
+            }
+            indent_code(sb, indent);
+            sb_append(sb, "}\n");
             break;
         }
 
@@ -2401,6 +2448,7 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
 }
 
 char* codegen_javascript(ASTNode *ast, const char *source) {
+    g_rename_seq = 0;
     StringBuilder *sb = sb_create();
     if (!sb) return NULL;
 
@@ -3297,14 +3345,27 @@ static void generate_node_java(StringBuilder *sb, ASTNode *node, int indent) {
    code that does not compile or silently means something else. */
 int codegen_reject_unsupported(ASTNode *n, const char *lang) {
     if (!n) return 0;
-    if (n->type == AST_CLASS_DECL || n->type == AST_OBJECT_LITERAL) {
-        fprintf(stderr,
-                "Error: %s are not supported by the %s transpiler.\n"
-                "       Run this program with subi or subc, or transpile it\n"
-                "       to python, javascript, or ruby.\n",
-                n->type == AST_CLASS_DECL ? "class declarations"
-                                          : "object literals",
-                lang);
+    const char *feature = NULL;
+    int span = 1;
+    if (n->type == AST_CLASS_DECL) {
+        feature = "class declarations";
+        span = 5;
+    } else if (n->type == AST_OBJECT_LITERAL) {
+        feature = "object literals";
+    } else if ((n->type == AST_TRY_STMT || n->type == AST_THROW_STMT) &&
+               (!strcmp(lang, "java") || !strcmp(lang, "rust") ||
+                !strcmp(lang, "swift") || !strcmp(lang, "kotlin"))) {
+        feature = "SUB exception handlers and throws";
+        span = n->type == AST_TRY_STMT ? 3 : 5;
+    }
+    if (feature) {
+        const char *file = diag_get_filename(), *source = diag_get_source();
+        if (n->origin) diag_set_source(n->origin->path, n->origin->text);
+        fprintf(stderr, "[line %d, col %d] Error: %s are not supported by the %s transpiler.\n",
+                n->line, n->column, feature, lang);
+        diag_print_snippet(n->line, n->column, span,
+                           "run with subi or transpile to python, javascript, typescript, or ruby");
+        diag_set_source(file, source);
         return 1;
     }
     if (codegen_reject_unsupported(n->left, lang) ||
@@ -4671,6 +4732,8 @@ static const char *ruby_name(const char *name) {
     static char buf[4][128];
     static int slot = 0;
     if (!name) return "var";
+    const char *alias = shadow_name(name);
+    if (alias != name) return alias;
     int global = ruby_is_global(name);
     int reserved = ruby_reserved(name);
     if (!global && !reserved) return name;
@@ -4703,6 +4766,16 @@ static void generate_expr_ruby(StringBuilder *sb, ASTNode *node) {
 
         case AST_IDENTIFIER:
             sb_append(sb, "%s", ruby_name(node->value));
+            break;
+
+        case AST_TERNARY_EXPR:
+            sb_append(sb, "(");
+            generate_expr_ruby(sb, node->condition);
+            sb_append(sb, " ? ");
+            generate_expr_ruby(sb, node->left);
+            sb_append(sb, " : ");
+            generate_expr_ruby(sb, node->right);
+            sb_append(sb, ")");
             break;
 
         case AST_BINARY_EXPR:
@@ -4869,19 +4942,48 @@ static void generate_node_ruby(StringBuilder *sb, ASTNode *node, int indent) {
         /* Ruby spells `continue` as `next`. A dropped `break` turns a loop that terminates into one
            that does not, so this must never fall through to the default. */
 
-        case AST_DO_WHILE_STMT:
-            /* Ruby's `begin ... end while` runs the body first, but it is a
-               quirk of `begin`, not something that reads as a loop. */
+        case AST_TRY_STMT: {
+            ASTNode *handler = catch_handler(node), *cleanup = finally_handler(node);
             indent_ruby(sb, indent);
-            sb_append(sb, "while true\n");
+            sb_append(sb, "begin\n");
             generate_node_ruby(sb, node->body, indent + 1);
-            indent_ruby(sb, indent + 1);
-            sb_append(sb, "break unless (");
-            generate_expr_ruby(sb, node->condition);
-            sb_append(sb, ")\n");
+            if (handler) {
+                int mark = g_nrename, id = g_rename_seq++;
+                indent_ruby(sb, indent);
+                sb_append(sb, "rescue SubThrown => _sub_error_%d\n", id);
+                indent_ruby(sb, indent + 1);
+                sb_append(sb, "%s = _sub_error_%d.value\n", bind_caught_value(handler, id), id);
+                generate_node_ruby(sb, handler->body, indent + 1);
+                g_nrename = mark;
+            }
+            if (cleanup) {
+                indent_ruby(sb, indent);
+                sb_append(sb, "ensure\n");
+                generate_node_ruby(sb, cleanup->body, indent + 1);
+            }
             indent_ruby(sb, indent);
             sb_append(sb, "end\n");
             break;
+        }
+
+        case AST_THROW_STMT:
+            indent_ruby(sb, indent);
+            sb_append(sb, "raise SubThrown.new(");
+            if (node->right) generate_expr_ruby(sb, node->right);
+            else sb_append(sb, "nil");
+            sb_append(sb, ")\n");
+            break;
+
+        case AST_DO_WHILE_STMT:
+            indent_ruby(sb, indent);
+            sb_append(sb, "begin\n");
+            generate_node_ruby(sb, node->body, indent + 1);
+            indent_ruby(sb, indent);
+            sb_append(sb, "end while (");
+            generate_expr_ruby(sb, node->condition);
+            sb_append(sb, ")\n");
+            break;
+
         case AST_BREAK_STMT:
             indent_ruby(sb, indent);
             sb_append(sb, "break\n");
@@ -5219,7 +5321,14 @@ char* codegen_ruby(ASTNode *ast, const char *source) {
 
     globals_collect(&g_globals, ast);
 
+    g_nrename = g_rename_seq = 0;
     sb_append(sb, "#!/usr/bin/env ruby\n");
+    sb_append(sb, "class SubThrown < StandardError\n"
+                  "  attr_reader :value\n"
+                  "  def initialize(value)\n"
+                  "    @value = value\n"
+                  "    super(value.to_s)\n"
+                  "  end\nend\n");
     /* SUB prints a float with no fractional part as an integer (sqrt(81.0)
        is 9, not 9.0) and spells booleans true/false, which Ruby already
        does. Route printing through a helper for the float case. */

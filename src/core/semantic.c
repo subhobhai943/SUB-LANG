@@ -15,12 +15,32 @@ static int g_semantic_error_count = 0;
 static void semantic_report_error_ex(const char *msg, int line, int col, int span_len, const char *help) {
     g_semantic_error_count++;
     if (diag_json_error("semantic", line, col, span_len, help, "%s", msg)) return;
+    /* Preserve the full message for JSON clients and show each hint once in the terminal. */
+    const char *suffix = help && !strncmp(help, "did you mean", 12) ? strstr(msg, " (did you mean") : NULL;
+    int width = suffix ? (int)(suffix - msg) : (int)strlen(msg);
     if (col > 0) {
-        fprintf(stderr, "[line %d, col %d] Semantic error: %s\n", line, col, msg);
+        fprintf(stderr, "[line %d, col %d] Semantic error: %.*s\n", line, col, width, msg);
     } else {
-        fprintf(stderr, "[line %d] Semantic error: %s\n", line, msg);
+        fprintf(stderr, "[line %d] Semantic error: %.*s\n", line, width, msg);
     }
     diag_print_snippet(line, col, span_len, help);
+}
+
+static const char *data_type_to_string(DataType type);
+
+static void report_type_error(const char *msg, const ASTNode *value, DataType expected) {
+    char hint[256];
+    const char *example = expected == TYPE_INT ? "0" : expected == TYPE_FLOAT ? "0.0" :
+                          expected == TYPE_STRING ? "\"text\"" : expected == TYPE_BOOL ? "true" : NULL;
+    snprintf(hint, sizeof(hint), "use a value of type %s%s%s", data_type_to_string(expected),
+             example ? ", for example " : "", example ? example : "");
+    int span = 1;
+    if (value->value && (value->type == AST_IDENTIFIER || value->type == AST_LITERAL ||
+                         value->type == AST_CALL_EXPR)) {
+        span = (int)strlen(value->value);
+        if (value->type == AST_LITERAL && value->data_type == TYPE_STRING) span += 2;
+    }
+    semantic_report_error_ex(msg, value->line, value->column, span, hint);
 }
 
 static void semantic_report_error(const char *msg, int line) {
@@ -359,7 +379,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     snprintf(error_msg, sizeof(error_msg),
                              "Variable '%s' used before initialization", node->value);
                     semantic_report_error_ex(error_msg, node->line, node->column,
-                                             (int)strlen(node->value), NULL);
+                                             (int)strlen(node->value), "assign a value before reading this variable");
                 }
                 
                 node->data_type = entry->data_type;
@@ -421,7 +441,8 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                 snprintf(error_msg, sizeof(error_msg),
                          "Type error: Cannot apply operator '%s' to %s and %s",
                          op, data_type_to_string(left_type), data_type_to_string(right_type));
-                compile_error(error_msg, node->line);
+                semantic_report_error_ex(error_msg, node->line, node->column, (int)strlen(op),
+                                         "use numeric operands for arithmetic");
                 node->data_type = TYPE_UNKNOWN;
                 return TYPE_UNKNOWN;
             }
@@ -1005,7 +1026,8 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     } else {
                         snprintf(error_msg, sizeof(error_msg),
                                  "Undefined function '%s'", fn_name ? fn_name : "<anonymous>");
-                        semantic_report_error_ex(error_msg, node->line, node->column, span, NULL);
+                        semantic_report_error_ex(error_msg, node->line, node->column, span,
+                                                 "check the spelling, define the function with fn, or import its module");
                     }
                     node->data_type = TYPE_UNKNOWN;
                     return TYPE_UNKNOWN;
@@ -1017,8 +1039,14 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                         snprintf(error_msg, sizeof(error_msg),
                                  "Function '%s' expects %d arguments, got %d",
                                  fn_name, entry->param_count, node->child_count);
+                        int delta = entry->param_count - node->child_count;
+                        int count = delta < 0 ? -delta : delta;
+                        char hint[128];
+                        snprintf(hint, sizeof(hint), "%s %d %s argument%s in this call",
+                                 delta > 0 ? "add" : "remove", count,
+                                 delta > 0 ? "missing" : "extra", count == 1 ? "" : "s");
                         semantic_report_error_ex(error_msg, node->line, node->column,
-                                                 fn_name ? (int)strlen(fn_name) : 1, NULL);
+                                                 fn_name ? (int)strlen(fn_name) : 1, hint);
                     } else {
                         for (int i = 0; i < node->child_count; i++) {
                             DataType arg_type = check_expression_type(node->children[i], table);
@@ -1032,10 +1060,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                                          i + 1, fn_name,
                                          data_type_to_string(param_type),
                                          data_type_to_string(arg_type));
-                                semantic_report_error_ex(error_msg,
-                                                         node->children[i]->line ? node->children[i]->line : node->line,
-                                                         node->children[i]->column ? node->children[i]->column : node->column,
-                                                         1, NULL);
+                                report_type_error(error_msg, node->children[i], param_type);
                             }
                         }
                     }
@@ -1310,7 +1335,7 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
                                      "Type error: Cannot initialize %s variable '%s' with %s",
                                      data_type_to_string(declared), node->value,
                                      data_type_to_string(expr_type));
-                            compile_error(error_msg, node->line);
+                            report_type_error(error_msg, node->right, declared);
                         }
                         entry->data_type = declared;
                         node->data_type = declared;
@@ -1390,9 +1415,7 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
                     snprintf(error_msg, sizeof(error_msg),
                              "Type error: Cannot assign %s to variable of type %s",
                              data_type_to_string(expr_type), data_type_to_string(entry->data_type));
-                    semantic_report_error_ex(error_msg, node->line,
-                                             node->right && node->right->column ? node->right->column : node->column,
-                                             1, NULL);
+                    report_type_error(error_msg, node->right ? node->right : node, entry->data_type);
                     return;
                 }
             }
@@ -1489,7 +1512,7 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
                                  "Type error: Return type %s does not match function return type %s",
                                  data_type_to_string(return_type),
                                  data_type_to_string(current_function->return_type));
-                        compile_error(error_msg, node->line);
+                        report_type_error(error_msg, node->right, current_function->return_type);
                     }
                 }
             } else if (current_function && current_function->return_type == TYPE_UNKNOWN) {
@@ -1548,8 +1571,11 @@ static void check_statement_type(ASTNode *node, LocalSymbolTable *table, LocalSy
             {
                 predeclare_program_symbols(node, table);
                 ASTNode *stmt = node->body ? node->body : ((node->children && node->child_count > 0) ? node->children[0] : NULL);
+                const char *file = diag_get_filename(), *source = diag_get_source();
                 while (stmt) {
+                    if (stmt->origin) diag_set_source(stmt->origin->path, stmt->origin->text);
                     check_statement_type(stmt, table, current_function);
+                    if (stmt->origin) diag_set_source(file, source);
                     stmt = stmt->next;
                 }
             }

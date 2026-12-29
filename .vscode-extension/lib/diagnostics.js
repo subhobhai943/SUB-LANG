@@ -105,6 +105,20 @@ function parseCompilerDiagnostics(stderrText, sourceText) {
   for (const raw of rawLines) {
     const line = raw.trim();
     if (!line) continue;
+    const last = diagnostics[diagnostics.length - 1];
+    if (last && last.source === 'sub' && last.severity === LSP_SEVERITY.Error) {
+      const hint = line.match(/^= help: (.+)$/);
+      if (hint) {
+        if (!last.message.includes(hint[1])) last.message += '\n' + hint[1];
+        continue;
+      }
+      const caret = line.match(/^\|\s*(\^~*)$/);
+      if (caret) {
+        const { line: row, character } = last.range.start;
+        last.range = makeSafeRange(lines, row, character, character + caret[1].length);
+        continue;
+      }
+    }
     if (/^Lexer finished with \d+ error/i.test(line)) continue;
     if (/^(Parsing failed|Semantic analysis failed|Code generation failed)\.?$/i.test(line)) continue;
 

@@ -1790,7 +1790,7 @@ static void build_fs(NirModule *m) {
         nir_imm(f, V0, 0); nir_ret(f, V0);
         nir_label(f, L_ok);
         nir_ld_loc(f, V0, s_fd);
-        nir_imm(f, V1, (int64_t)(NIR_BSS_BASE + NIR_BSS_SCRATCH));
+        nir_bss(f, V1, NIR_BSS_SCRATCH);
         nir_imm(f, V2, 512);
         nir_arg(f, 0, V0); nir_arg(f, 1, V1); nir_arg(f, 2, V2);
         nir_sys(f, V0, NIR_SYS_GETDENTS64, 3);
@@ -1953,7 +1953,7 @@ static void build_fs(NirModule *m) {
         int L_loop = nir_new_label(f), L_p4 = nir_new_label(f), L_got = nir_new_label(f);
         int L_done = nir_new_label(f);
         nir_imm(f, V0, 8); rt_call1(f, m, NRT_ARR_NEW, V0, V0); nir_st_loc(f, s_arr, V0);
-        nir_imm(f, V0, (int64_t)NIR_BSS_BASE);
+        nir_bss(f, V0, 0);
         nir_ld64(f, V1, V0, NIR_BSS_ARGC);  nir_st_loc(f, s_argc, V1);
         nir_ld64(f, V2, V0, NIR_BSS_ARGV);  nir_st_loc(f, s_argv, V2);
         nir_ld64(f, V3, V0, NIR_BSS_PTRSZ); nir_st_loc(f, s_ps, V3);
@@ -1990,7 +1990,7 @@ static void build_fs(NirModule *m) {
         int L_miss = nir_new_label(f);
 
         nir_ld_loc(f, V0, 0); rt_call1(f, m, NRT_STRLEN, V1, V0); nir_st_loc(f, s_nlen, V1);
-        nir_imm(f, V0, (int64_t)NIR_BSS_BASE);
+        nir_bss(f, V0, 0);
         nir_ld64(f, V1, V0, NIR_BSS_ENVP);  nir_st_loc(f, s_envp, V1);
         nir_ld64(f, V2, V0, NIR_BSS_PTRSZ); nir_st_loc(f, s_ps, V2);
         nir_jz(f, V1, L_miss);

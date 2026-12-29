@@ -184,7 +184,7 @@ ASFLAGS = -Isrc/native -I. $(ARCH_CFLAGS) $(filter -m% -DSUB_DISABLE_ASM%,$(EXTR
 # Retargetable multi-architecture native backends (zero GCC/as/ld required):
 # Linux/Android static ELF (x86-64, AArch64, ARM32, RISC-V 64/32, x86-32)
 # and Windows x86-64 standalone PE32+ (.exe) emitter.
-NATIVE_BACKEND_SRC = src/native/native_asm.c src/native/x64_emit.c src/native/x64_runtime.c src/native/x64_win_runtime.c src/native/x64_codegen.c src/native/elf64.c src/native/pe64.c src/native/elf_writer.c src/native/nir_runtime.c src/native/nir_lower.c src/native/nir_opt.c src/native/backend_a64.c src/native/backend_arm32.c src/native/backend_rv64.c src/native/backend_rv32.c src/native/backend_x86.c src/native/native_target.c
+NATIVE_BACKEND_SRC = src/native/native_asm.c src/native/x64_emit.c src/native/x64_runtime.c src/native/x64_win_runtime.c src/native/x64_codegen.c src/native/elf64.c src/native/pe64.c src/native/elf_writer.c src/native/nir_runtime.c src/native/nir_lower.c src/native/nir_opt.c src/native/desktop.c src/native/backend_a64.c src/native/backend_arm32.c src/native/backend_rv64.c src/native/backend_rv32.c src/native/backend_x86.c src/native/native_target.c
 
 # Source files for the main compiler/transpiler (sub)
 COMPILER_SRC = src/compilers/sub.c $(NATIVE_BACKEND_SRC) src/core/interpreter.c src/core/foreign.c src/core/sub_tls.c src/core/sub_db.c src/core/sub_gpu.c src/core/vm.c src/core/lexer.c src/core/module.c src/core/parser_enhanced.c src/core/semantic.c src/core/type_system.c src/codegen/codegen.c src/codegen/codegen_db.c src/codegen/codegen_json.c src/codegen/codegen_infer.c src/codegen/codegen_switch.c src/codegen/codegen_globals.c src/codegen/codegen_multilang.c src/codegen/codegen_asm.c src/codegen/codegen_css.c src/codegen/codegen_rust.c src/codegen/codegen_cpp.c src/core/utils.c
@@ -297,7 +297,9 @@ test: all
 	$(if $(strip $(PYTHON)),,$(error Install Windows Python 3 or set PYTHON to its launcher))
 	@$(PYTHON) tests/run_tests.py
 	@$(PYTHON) tests/test_backend_selection.py
+	@$(PYTHON) tests/test_desktop_native.py
 	@$(PYTHON) tests/test_frontend_validation.py
+	@$(PYTHON) tests/test_error_reporting.py
 	@$(TEST_INTERP) tests/test_gpu.sb
 	@$(PYTHON) tests/test_subpkg_ready.py
 ifeq ($(OS),Windows_NT)

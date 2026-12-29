@@ -131,6 +131,7 @@ typedef struct {
     int     param_count;
     int     local_count;   /* total local slots (params + locals + temps) */
     VmInst *code;
+    const ASTNode **sites; /* parallel source map, borrowed until prog_free */
     int     code_len;
     int     code_cap;
     ASTNode *ast;          /* original AST_FUNCTION_DECL or AST_CLASS_DECL */
@@ -339,6 +340,7 @@ static void prog_init(VmProg *p) {
 static void prog_free(VmProg *p) {
     for (int i = 0; i < p->func_count; i++) {
         free(p->funcs[i].name);
+        free(p->funcs[i].sites);
         free(p->funcs[i].code);
     }
     free(p->funcs);
@@ -588,6 +590,7 @@ typedef struct {
 typedef struct {
     VmProg       *prog;
     VmFunc       *fn;
+    const ASTNode *site;
     int           is_main;
     int           failed;
 
@@ -607,9 +610,17 @@ static int emit(Compiler *c, uint8_t op, uint16_t a, uint16_t b, uint16_t cc, in
     if (f->code_len >= f->code_cap) {
         int ncap = f->code_cap ? f->code_cap * 2 : 64;
         f->code = realloc(f->code, (size_t)ncap * sizeof(VmInst));
+        int had_sites = f->sites != NULL;
+        const ASTNode **sites = realloc(f->sites, (size_t)ncap * sizeof(*sites));
+        if (!sites) { free(f->sites); f->sites = NULL; }
+        else {
+            if (!had_sites && f->code_len) memset(sites, 0, (size_t)f->code_len * sizeof(*sites));
+            f->sites = sites;
+        }
         f->code_cap = ncap;
     }
     int pc = f->code_len++;
+    if (f->sites) f->sites[pc] = c->site;
     f->code[pc].op = op;
     f->code[pc].flags = 0;
     f->code[pc].a = a;
@@ -800,7 +811,15 @@ static int resolve_var(Compiler *c, const char *name, int *slot_out) {
     return -1;
 }
 
+static void compile_expr_inner(Compiler *c, ASTNode *n);
 static void compile_expr(Compiler *c, ASTNode *n) {
+    const ASTNode *parent = c->site;
+    c->site = n;
+    compile_expr_inner(c, n);
+    c->site = parent;
+}
+
+static void compile_expr_inner(Compiler *c, ASTNode *n) {
     if (!n || c->failed) { emit(c, OP_NULL, 0, 0, 0, 0); return; }
 
     switch (n->type) {
@@ -1178,7 +1197,15 @@ static void compile_compound_op(Compiler *c, const char *op) {
     else c->failed = 1;
 }
 
+static void compile_stmt_inner(Compiler *c, ASTNode *n, int block_depth);
 static void compile_stmt(Compiler *c, ASTNode *n, int block_depth) {
+    const ASTNode *parent = c->site;
+    c->site = n;
+    compile_stmt_inner(c, n, block_depth);
+    c->site = parent;
+}
+
+static void compile_stmt_inner(Compiler *c, ASTNode *n, int block_depth) {
     if (!n || c->failed) return;
 
     switch (n->type) {
@@ -1843,6 +1870,34 @@ typedef struct {
     int     local_count;
 } VmFrame;
 
+/* Observe the existing program counter on failure without adding work to
+   each bytecode dispatch. The VM advances ip before executing an opcode. */
+typedef struct {
+    VmFunc **fn;
+    VmInst **ip;
+    VmFrame *frames;
+    int *depth;
+} VmTrace;
+
+static _Thread_local VmTrace *active_trace;
+
+static const ASTNode *instruction_site(const VmFunc *fn, const VmInst *ip) {
+    if (!fn->sites || ip <= fn->code || ip > fn->code + fn->code_len) return NULL;
+    return fn->sites[ip - fn->code - 1];
+}
+
+int vm_error_sites(const ASTNode **sites, int capacity) {
+    VmTrace *t = active_trace;
+    if (!t || capacity < 1) return 0;
+    sites[0] = instruction_site(*t->fn, *t->ip);
+    int count = 1;
+    for (int i = *t->depth - 1; i >= 0 && count < capacity; --i) {
+        VmFrame *frame = &t->frames[i];
+        sites[count++] = instruction_site(frame->fn, frame->ip);
+    }
+    return count;
+}
+
 static int vm_run(VmProg *prog) {
     SubVal  *stack  = calloc(VM_STACK_MAX, sizeof(SubVal));
     VmFrame *frames = calloc(VM_FRAMES_MAX, sizeof(VmFrame));
@@ -1861,6 +1916,9 @@ static int vm_run(VmProg *prog) {
     SubVal *sp = stack + cur_fn->local_count;
     for (int i = 0; i < cur_fn->local_count; i++) bp[i] = vm_make_null();
     int fp = 0;
+    VmTrace trace = {&cur_fn, &ip, frames, &fp};
+    VmTrace *previous_trace = active_trace;
+    active_trace = &trace;
     SubVal *consts = prog->consts;
     VmFunc *funcs  = prog->funcs;
 
@@ -2910,6 +2968,7 @@ static int vm_run(VmProg *prog) {
 #endif
 
 vm_done:
+    active_trace = previous_trace;
     /* Clean up live stack values & globals */
     while (sp > stack) vm_free_fast(*--sp);
     for (int i = 0; i < prog->global_count; i++)

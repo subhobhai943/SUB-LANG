@@ -140,13 +140,19 @@ void diag_print_snippet(int line, int column, int span_len, const char *help_msg
             if (*p == '\n') cur_line++;
             p++;
         }
-        if (cur_line == line && (*p || line == 1)) {
+        if (cur_line == line) {
             const char *line_start = p;
             const char *line_end = p;
             while (*line_end && *line_end != '\n' && *line_end != '\r') {
                 line_end++;
             }
             int line_len = (int)(line_end - line_start);
+            /* Keep the failing token visible on long lines. */
+            int offset = column > 200 && line_len > 240 ? column - 120 : 0;
+            if (offset > line_len) offset = line_len;
+            while (offset && ((unsigned char)line_start[offset] & 0xc0) == 0x80) offset--;
+            line_start += offset;
+            line_len -= offset;
             if (line_len > 240) line_len = 240;
 
             char lnum_buf[32];
@@ -161,9 +167,9 @@ void diag_print_snippet(int line, int column, int span_len, const char *help_msg
                 }
             }
             fprintf(stderr, "%*s |\n", lnum_w, "");
-            fprintf(stderr, "%*d | %.*s\n", lnum_w, line, line_len, line_start);
+            fprintf(stderr, "%*d | %s%.*s\n", lnum_w, line, offset ? "..." : "", line_len, line_start);
 
-            int col = column > 0 ? column : 1;
+            int col = column > offset ? column - offset : 1;
             if (col > line_len + 1) col = line_len + 1;
             int caret_len = span_len > 0 ? span_len : 1;
             if (col - 1 + caret_len > line_len && line_len > 0) {
@@ -173,6 +179,7 @@ void diag_print_snippet(int line, int column, int span_len, const char *help_msg
             if (caret_len > 64) caret_len = 64;
 
             fprintf(stderr, "%*s | ", lnum_w, "");
+            if (offset) fputs("   ", stderr);
             for (int i = 0; i < col - 1 && i < line_len; i++) {
                 fputc(line_start[i] == '\t' ? '\t' : ' ', stderr);
             }
@@ -586,7 +593,7 @@ bool compiler_compile(CompilerContext *ctx) {
     }
 
     // Lexical analysis
-    ctx->tokens = lexer_tokenize(source, &ctx->token_count);
+    ctx->tokens = lexer_tokenize_checked(source, &ctx->token_count);
     if (!ctx->tokens) {
         ctx->error_count++;
         free(source);

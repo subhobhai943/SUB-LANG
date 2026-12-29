@@ -21,6 +21,7 @@
    ======================================== */
 
 #include "x64_internal.h"
+#include "desktop.h"
 #include "pe64.h"
 #include "../codegen/codegen_switch.h"
 #include "../codegen/codegen_globals.h"
@@ -2071,7 +2072,7 @@ static void gen_call(ASTNode *n) {
             nc_call_win(C, WIN_EXIT_PROCESS);
         } else {
             e_mov_r_r(T, RDI, RAX);
-            e_mov_r_imm64(T, RAX, 231);          /* sys_exit_group */
+            e_mov_r_imm64(T, RAX, C->os == X64_OS_MACOS ? 0x2000001 : 231);
             e_syscall(T);
         }
         return;
@@ -5023,6 +5024,19 @@ static int x64_native_compile_os(ASTNode *program, const char *out_path,
 
         e_xor_r_r(T, RCX, RCX);
         nc_call_win(C, WIN_EXIT_PROCESS);
+    } else if (os == X64_OS_MACOS) {
+        /* dyld invokes LC_MAIN with argc, argv and envp in registers. */
+        e_and_r_imm(T, RSP, -16);
+        nc_load_bss(C, R11, 0);
+        e_mov_mem_r(T, R11, 8, RDI);
+        e_mov_mem_r(T, R11, 16, RSI);
+        e_mov_mem_r(T, R11, 24, RDX);
+        nc_load_bss(C, RAX, 0x10000);
+        e_mov_mem_r(T, R11, 0, RAX);
+        nc_call_fn(C, "__sub_main");
+        e_mov_r_imm64(T, RAX, 0x2000001);
+        e_xor_r_r(T, RDI, RDI);
+        e_syscall(T);
     } else {
         /* Linux / Android ELF64 entry stub at offset 0: capture startup
            argc/argv/envp from [RSP], point the bump heap at BSS, run main, exit. */
@@ -5048,11 +5062,12 @@ static int x64_native_compile_os(ASTNode *program, const char *out_path,
         e_syscall(T);
     }
 
-    nc_emit_runtime(C);
+    if (os != X64_OS_MACOS) nc_emit_runtime(C);
 
     for (int i = 0; i < g_nfns; i++)
         emit_function(g_fns[i].decl, g_fns[i].name);
     emit_main(program);
+    if (os == X64_OS_MACOS) nc_emit_runtime(C);
 
     for (int i = 0; i < NGLOB; i++) free(GLOB[i].name);
     NGLOB = 0;
@@ -5079,6 +5094,9 @@ static int x64_native_compile_os(ASTNode *program, const char *out_path,
             rc = 1;
         }
         free(df); free(bf); free(wf);
+    } else if (os == X64_OS_MACOS) {
+        rc = desktop_mach(out_path, &ctx.text, 0, 0);
+        if (rc && err && err_size) snprintf(err, err_size, "could not write Mach-O %s", out_path);
     } else if (os == X64_OS_ANDROID) {
         if (elf64_write_android(out_path, &ctx.text, 0) != 0) {
             if (err && err_size)
@@ -5117,4 +5135,8 @@ int x64_native_compile_windows(ASTNode *program, const char *out_path,
 int x64_native_compile_android(ASTNode *program, const char *out_path,
                                char *err, size_t err_size) {
     return x64_native_compile_os(program, out_path, err, err_size, X64_OS_ANDROID);
+}
+
+int x64_macos_compile(ASTNode *p, const char *out, char *err, size_t n) {
+    return x64_native_compile_os(p, out, err, n, X64_OS_MACOS);
 }

@@ -22,8 +22,10 @@ when their live data set is small. Simply disabling collection in the current
 interpreter would retain unreachable cyclic graphs.
 
 Direct targets currently include Linux on x86-64, AArch64, ARM32, RISC-V 64/32,
-and x86-32; Windows x86-64; and Android on x86-64, AArch64, ARM32, and x86-32.
-macOS/BSD host compilation currently uses the C fallback. Every additional
+and x86-32, Windows x86-64, and Android on x86-64, AArch64, ARM32, and x86-32.
+Experimental console targets on macOS (ARM64 and x86-64) and Windows
+(ARM64 and x86-32) use a 64 MiB zero-filled region for metadata and bump
+allocation. BSD host compilation currently uses the C fallback. Every additional
 CPU/OS pair needs its ABI, executable format, syscall/platform runtime and
 execution tests; “all architectures and OSes” is a portability direction,
 not a present support claim.

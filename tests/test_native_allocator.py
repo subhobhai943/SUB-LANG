@@ -18,7 +18,7 @@ def main():
     sources = ['tests/native_allocator_probe.c'] + [f'src/native/{name}' for name in (
         'x64_runtime.c', 'x64_win_runtime.c', 'x64_emit.c', 'elf64.c',
         'native_asm_kernels.S', 'nir_runtime.c', 'nir_opt.c', 'elf_writer.c',
-        'backend_a64.c', 'backend_arm32.c', 'backend_rv64.c', 'backend_rv32.c', 'backend_x86.c')]
+        'desktop.c', '../core/sub_fast_fallback.c', 'backend_a64.c', 'backend_arm32.c', 'backend_rv64.c', 'backend_rv32.c', 'backend_x86.c')]
     with tempfile.TemporaryDirectory() as td:
         probe = str(Path(td) / 'probe')
         subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [

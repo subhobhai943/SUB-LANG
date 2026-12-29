@@ -89,6 +89,16 @@ static void sb_free(StringBuffer *sb) {
 }
 
 /* Create AST node */
+static _Thread_local ModuleSource *current_origin;
+
+static void release_origin(ModuleSource *source) {
+    if (source && --source->refs == 0) {
+        free(source->path);
+        free(source->text);
+        free(source);
+    }
+}
+
 static ASTNode* create_node(ASTNodeType type, const Token *tok, const char *value) {
     ASTNode *node = calloc(1, sizeof(ASTNode));
     if (!node) {
@@ -106,6 +116,8 @@ static ASTNode* create_node(ASTNodeType type, const Token *tok, const char *valu
     node->resolved_slot = -1;
     node->line = tok ? tok->line : 0;
     node->column = tok ? tok->column : 0;
+    node->origin = current_origin;
+    if (node->origin) node->origin->refs++;
     return node;
 }
 
@@ -166,12 +178,42 @@ static void parser_error(ParserState *state, const char *fmt, ...) {
     int line = tok ? tok->line : 0;
     int col  = tok ? tok->column : 0;
     const char *help = NULL;
-    if (tok && tok->type == TOKEN_EOF) {
-        if (strstr(msg, "'}'")) help = "check for an unclosed '{' block above";
-        else if (strstr(msg, "')'")) help = "check for an unclosed '(' parenthesis above";
-        else if (strstr(msg, "']'")) help = "check for an unclosed '[' bracket above";
-    } else if (tok && tok->value && strcmp(tok->value, "=") == 0 && strstr(msg, "Expected")) {
-        help = "use '==' for equality comparison, or '=' only in assignments";
+    char hint[256];
+    if (tok && tok->value && !strcmp(tok->value, "=") && strstr(msg, "Expected ')'")) {
+        help = "use '==' to compare values, or move the assignment outside the condition";
+    } else if (strstr(msg, "Expected ')'") || strstr(msg, "Expected ']'") ||
+               strstr(msg, "Expected '}'")) {
+        char close = strstr(msg, "Expected ')'") ? ')' : strstr(msg, "Expected ']'") ? ']' : '}';
+        char open = close == ')' ? '(' : close == ']' ? '[' : '{';
+        TokenType left = open == '(' ? TOKEN_LPAREN : open == '[' ? TOKEN_LBRACKET : TOKEN_LBRACE;
+        TokenType right = close == ')' ? TOKEN_RPAREN : close == ']' ? TOKEN_RBRACKET : TOKEN_RBRACE;
+        int depth = 0;
+        for (int i = state->current - 1; i >= 0; --i) {
+            Token *t = &state->tokens[i];
+            if (t->type == right) depth++;
+            if (t->type != left) continue;
+            if (depth) { depth--; continue; }
+            snprintf(hint, sizeof(hint), "add '%c' to close the '%c' opened at line %d, column %d",
+                     close, open, t->line, t->column);
+            help = hint;
+            break;
+        }
+    } else if (!strcmp(msg, "Unexpected token in expression")) {
+        Token *prev = state->current > 0 ? &state->tokens[state->current - 1] : NULL;
+        if (prev && prev->type == TOKEN_OPERATOR && prev->value) {
+            snprintf(hint, sizeof(hint), "provide a value or expression after '%s'", prev->value);
+            help = hint;
+        } else {
+            help = "expected a value, variable, or function call here";
+        }
+    } else if (strstr(msg, "Expected variable name")) {
+        help = "give the variable a name, for example 'let count = 0'";
+    } else if (strstr(msg, "type name after ':'")) {
+        help = "write a type after ':', for example 'let count: int = 0'";
+    } else if (strstr(msg, "Expected 'in'")) {
+        help = "write the loop as 'for item in items { print(item) }'";
+    } else if (strstr(msg, "cannot find module")) {
+        help = "check the import spelling and the module search paths listed above";
     }
 
     int span = (tok && tok->value && tok->value[0]) ? (int)strlen(tok->value) : 1;
@@ -450,6 +492,8 @@ static ASTNode* parse_call(ParserState *state) {
             }
 
             if (expr->type == AST_IDENTIFIER) {
+                call->line = expr->line;
+                call->column = expr->column;
                 call->value = strdup(expr->value ? expr->value : "");
                 if (!call->value) {
                     parser_free_ast(expr);
@@ -1023,6 +1067,7 @@ static ASTNode* parse_var_decl(ParserState *state, ASTNodeType decl_type) {
             DataType dt = data_type_from_token(type_tok);
             if (dt != TYPE_UNKNOWN) {
                 decl->data_type = dt;
+                decl->explicit_type = 1;
                 advance(state);
             } else if (match(state, TOKEN_IDENTIFIER)) {
                 decl->metadata = strdup(type_tok->value);
@@ -1884,7 +1929,7 @@ static ASTNode* parse_import(ParserState *state) {
     diag_set_source(path, src);
 
     int ntok = 0;
-    Token *toks = lexer_tokenize(src, &ntok);
+    Token *toks = lexer_tokenize_checked(src, &ntok);
     if (!toks) {
         diag_set_source(saved_diag_file, saved_diag_src);
         free(src);
@@ -1900,15 +1945,20 @@ static ASTNode* parse_import(ParserState *state) {
     module_set_source(path);
     module_push(path);
 
+    ModuleSource *outer_origin = current_origin;
+    ModuleSource *origin = malloc(sizeof(*origin));
+    if (origin) *origin = (ModuleSource){path, src, 1};
+    current_origin = origin;
     ASTNode *mod = parser_parse(toks, ntok);
+    current_origin = outer_origin;
 
     module_pop();
     module_set_source(saved);
     diag_set_source(saved_diag_file, saved_diag_src);
     free(saved);
-    free(src);
     lexer_free_tokens(toks, ntok);
-    free(path);
+    if (origin) release_origin(origin);
+    else { free(src); free(path); }
 
     if (!mod) {
         parser_error(state, "module '%s' failed to parse", module_name);
@@ -2464,6 +2514,7 @@ static void free_ast_impl(ASTNode *node, FreeSet *fs) {
 
         free(node->value);
         free(node->metadata);
+        release_origin(node->origin);
 
         free_ast_impl(node->left, fs);
         free_ast_impl(node->right, fs);

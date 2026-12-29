@@ -79,6 +79,9 @@ jobs:
       - name: Regression tests
         run: python3 tests/run_tests.py
 
+      - name: Verify direct Windows and macOS executables
+        run: python3 tests/test_desktop_native.py
+
       - name: Verify GPU discovery and dot product CPU fallback
         run: |
           ./subi tests/test_gpu.sb
@@ -324,6 +327,9 @@ jobs:
 
       - name: Frontend validation
         run: python3 tests/test_frontend_validation.py
+
+      - name: Transpiler control flow and diagnostics
+        run: python3 tests/test_transpiler_control_flow.py
 
       # One step per target. A single combined step reports only "exit
       # code 1", which does not say which language disagreed.

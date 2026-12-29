@@ -200,6 +200,14 @@ typedef enum {
 } ASTNodeType;
 
 /* AST Node Structure */
+/* Imported statements share their source even after the parser splices
+   them into the importing program. */
+typedef struct {
+    char *path;
+    char *text;
+    size_t refs;
+} ModuleSource;
+
 typedef struct ASTNode {
     ASTNodeType type;
     char *value;
@@ -230,6 +238,7 @@ typedef struct ASTNode {
     int resolved_slot;
     int line;
     int column;
+    ModuleSource *origin;
 } ASTNode;
 
 /* Target Platform Enum */
@@ -320,6 +329,7 @@ typedef struct {
 // Lexical Analysis
 Token* lexer_tokenize(const char *source, int *token_count);
 int    lexer_last_error_count(void);
+Token* lexer_tokenize_checked(const char *source, int *token_count);
 void lexer_free_tokens(Token *tokens, int count);
 const char* token_type_to_string(TokenType type);
 

@@ -14,6 +14,7 @@
    ======================================== */
 
 #include "x64_internal.h"
+#include "desktop.h"
 #include "native_asm.h"
 #include "windows_compat.h"
 #include <stdarg.h>
@@ -22,6 +23,17 @@
 #include <string.h>
 
 #define T (&c->text)
+
+static void runtime_syscall(NCtx *c, int darwin_number) {
+    if (c->os == X64_OS_MACOS) {
+        if (!darwin_number) {
+            nc_fail(c, "macOS backend: unsupported system operation");
+            return;
+        }
+        e_mov_r_imm64(T, RAX, 0x2000000 + darwin_number);
+    }
+    e_syscall(T);
+}
 
 /* ----------------------------------------------------------------
    Context bookkeeping
@@ -130,9 +142,20 @@ size_t nc_intern_str(NCtx *c, const char *s) {
     return nc_intern(c, s, strlen(s) + 1);
 }
 
-void nc_load_data(NCtx *c, int reg, size_t rodata_off) {
+static size_t image_address(NCtx *c, int reg) {
+    if (c->os == X64_OS_MACOS) {
+        /* lea reg, [rip+disp32] */
+        buf_u8(T, 0x48 | ((reg >> 3) << 2));
+        buf_u8(T, 0x8d); buf_u8(T, 5 | ((reg & 7) << 3));
+        buf_u32(T, 0);
+        return T->len - 4;
+    }
     e_mov_r_imm64(T, reg, 0);
-    size_t site = c->text.len - 8;
+    return T->len - 8;
+}
+
+void nc_load_data(NCtx *c, int reg, size_t rodata_off) {
+    size_t site = image_address(c, reg);
     if (c->dfix_n == c->dfix_cap)
         c->dfix = grow(c->dfix, &c->dfix_cap, sizeof(DataFix));
     c->dfix[c->dfix_n].site = site;
@@ -141,8 +164,7 @@ void nc_load_data(NCtx *c, int reg, size_t rodata_off) {
 }
 
 void nc_load_bss(NCtx *c, int reg, size_t bss_off) {
-    e_mov_r_imm64(T, reg, 0);
-    size_t site = c->text.len - 8;
+    size_t site = image_address(c, reg);
     if (c->bfix_n == c->bfix_cap)
         c->bfix = grow(c->bfix, &c->bfix_cap, sizeof(DataFix));
     c->bfix[c->bfix_n].site = site;
@@ -194,7 +216,18 @@ void nc_resolve(NCtx *c, size_t rodata_off) {
     }
     free(ftab);
 
-    if (c->os != X64_OS_WINDOWS) {
+    if (c->os == X64_OS_MACOS) {
+        for (int i = 0; i < c->dfix_n; i++) {
+            DataFix f = c->dfix[i];
+            uint32_t disp = (uint32_t)(rodata_off + f.off - f.site - 4);
+            memcpy(T->data + f.site, &disp, 4);
+        }
+        for (int i = 0; i < c->bfix_n; i++) {
+            DataFix f = c->bfix[i];
+            uint32_t disp = (uint32_t)(MACH_DATA_OFF + f.off - MACH_CODE_OFF - f.site - 4);
+            memcpy(T->data + f.site, &disp, 4);
+        }
+    } else if (c->os != X64_OS_WINDOWS) {
         size_t hdr_off = (c->os == X64_OS_ANDROID)
                              ? elf64_android_text_offset()
                              : elf64_text_offset();
@@ -229,10 +262,14 @@ static void here(NCtx *c, size_t site) { e_patch_rel32(T, site, c->text.len); }
    RT_ALLOC - bump allocator over the BSS heap
    ---------------------------------------------------------------- */
 
+static size_t heap_limit(const NCtx *c) {
+    return c->os == X64_OS_MACOS ? NIR_BSS_SIZE : X64_BSS_SIZE;
+}
+
 static void emit_alloc(NCtx *c) {
     /* GC-free arena allocation. Validate before rounding or publishing the
        new pointer; an oversized request must never wrap into a small one. */
-    e_mov_r_imm64(T, R10, X64_BSS_SIZE - 0x10000);
+    e_mov_r_imm64(T, R10, heap_limit(c) - 0x10000);
     e_cmp_r_r(T, RDI, R10);
     size_t too_large = e_jcc(T, CC_A);
     nc_load_bss(c, R11, 0);
@@ -240,7 +277,7 @@ static void emit_alloc(NCtx *c) {
     e_add_r_imm(T, RDI, 15);
     e_and_r_imm(T, RDI, -16);
     e_add_r_r(T, RDI, RAX);
-    nc_load_bss(c, R10, X64_BSS_SIZE);
+    nc_load_bss(c, R10, heap_limit(c));
     e_cmp_r_r(T, RDI, R10);
     size_t exhausted = e_jcc(T, CC_A);
     e_mov_mem_r(T, R11, 0, RDI);
@@ -254,10 +291,10 @@ static void emit_alloc(NCtx *c) {
     e_mov_r_imm64(T, RDX, sizeof("RuntimeError: out of memory\n") - 1);
     e_mov_r_imm64(T, RDI, 2);
     e_mov_r_imm64(T, RAX, 1);
-    e_syscall(T);
+    runtime_syscall(c, 4);
     e_mov_r_imm64(T, RDI, 70);
     e_mov_r_imm64(T, RAX, 60);
-    e_syscall(T);
+    runtime_syscall(c, 1);
     e_ret(T); /* unreachable */
 }
 
@@ -270,7 +307,7 @@ static void emit_write_fd(NCtx *c, int fd) {
     e_mov_r_r(T, RSI, RDI);
     e_mov_r_imm64(T, RDI, (uint64_t)fd);
     e_mov_r_imm64(T, RAX, 1);
-    e_syscall(T);
+    runtime_syscall(c, 4);
     e_ret(T);
 }
 
@@ -987,7 +1024,7 @@ static void emit_die(NCtx *c) {
     e_mov_r_imm64(T, RDX, 14);
     e_mov_r_imm64(T, RDI, 2);
     e_mov_r_imm64(T, RAX, 1);
-    e_syscall(T);
+    runtime_syscall(c, 4);
 
     e_mov_r_r(T, RDI, R12);
     nc_call_rt(c, RT_STRLEN);
@@ -995,17 +1032,17 @@ static void emit_die(NCtx *c) {
     e_mov_r_r(T, RSI, R12);
     e_mov_r_imm64(T, RDI, 2);
     e_mov_r_imm64(T, RAX, 1);
-    e_syscall(T);
+    runtime_syscall(c, 4);
 
     nc_load_cstr(c, RSI, "\n");
     e_mov_r_imm64(T, RDX, 1);
     e_mov_r_imm64(T, RDI, 2);
     e_mov_r_imm64(T, RAX, 1);
-    e_syscall(T);
+    runtime_syscall(c, 4);
 
     e_mov_r_imm64(T, RAX, 60);           /* exit_group */
     e_mov_r_imm64(T, RDI, 70);
-    e_syscall(T);
+    runtime_syscall(c, 1);
     e_ret(T);                            /* unreachable */
 }
 
@@ -1842,7 +1879,7 @@ static void emit_arr_push(NCtx *c) {
         e_and_r_imm(T, RCX, -16);
         e_mov_r_mem(T, RAX, R12, ARR_DATA);
         e_add_r_r(T, RAX, RCX);
-        nc_load_bss(c, R10, X64_BSS_SIZE);
+        nc_load_bss(c, R10, heap_limit(c));
         e_cmp_r_r(T, RAX, R10);
         size_t need_copy3 = e_jcc(T, CC_A);
         e_mov_mem_r(T, R11, 0, RAX);
@@ -2806,7 +2843,7 @@ static void emit_read_file(NCtx *c) {
     e_xor_r_r(T, RDX, RDX);              /* O_RDONLY */
     e_xor_r_r(T, R10, R10);
     e_mov_r_imm64(T, RAX, 257);          /* sys_openat */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t open_ok = e_jcc(T, CC_NS);
     e_xor_r_r(T, RAX, RAX);
@@ -2847,7 +2884,7 @@ static void emit_read_file(NCtx *c) {
     e_add_r_r(T, RSI, R15);
     e_mov_r_r(T, RDI, R12);
     e_xor_r_r(T, RAX, RAX);              /* sys_read = 0 */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, -4);             /* -EINTR */
     size_t eintr = e_jcc(T, CC_E);
     e_test_r_r(T, RAX, RAX);
@@ -2861,14 +2898,14 @@ static void emit_read_file(NCtx *c) {
     here(c, read_err);
     e_mov_r_r(T, RDI, R12);
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     nc_load_cstr(c, RDI, "read_file: read error");
     nc_call_rt(c, RT_DIE);
 
     here(c, eof);
     e_mov_r_r(T, RDI, R12);
     e_mov_r_imm64(T, RAX, 3);            /* sys_close */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_mov_r_r(T, RCX, R14);
     e_add_r_r(T, RCX, R15);
     e_xor_r_r(T, RDX, RDX);
@@ -2922,7 +2959,7 @@ static void emit_write_fd_all_and_close(NCtx *c) {
     e_mov_r_r(T, RSI, R13); e_add_r_r(T, RSI, R15);
     e_mov_r_r(T, RDX, R14); e_sub_r_r(T, RDX, R15);
     e_mov_r_imm64(T, RAX, 1);            /* sys_write */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, -4);             /* -EINTR */
     size_t eintr = e_jcc(T, CC_E);
     e_cmp_r_imm(T, RAX, 0);
@@ -2935,14 +2972,14 @@ static void emit_write_fd_all_and_close(NCtx *c) {
     here(c, werr);
     e_mov_r_r(T, RDI, R12);
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     nc_load_cstr(c, RDI, "write error");
     nc_call_rt(c, RT_DIE);
 
     here(c, wdone);
     e_mov_r_r(T, RDI, R12);
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_mov_r_r(T, RAX, R14);
 }
 
@@ -2971,7 +3008,7 @@ static void emit_write_file(NCtx *c) {
     here(c, no_app);
     e_mov_r_imm64(T, R10, 438);          /* 0666 */
     e_mov_r_imm64(T, RAX, 257);          /* sys_openat */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t open_ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RDI, "write_file: cannot open file");
@@ -3030,7 +3067,7 @@ static void emit_write_bytes(NCtx *c) {
     e_mov_r_imm64(T, RDX, 577);          /* O_WRONLY|O_CREAT|O_TRUNC */
     e_mov_r_imm64(T, R10, 438);
     e_mov_r_imm64(T, RAX, 257);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t open_ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RDI, "write_bytes: cannot open file");
@@ -3053,7 +3090,7 @@ static void emit_file_exists(NCtx *c) {
     e_mov_r_r(T, RDX, RSP);
     e_xor_r_r(T, R10, R10);
     e_mov_r_imm64(T, RAX, 262);          /* sys_newfstatat */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t fail = e_jcc(T, CC_NE);
     e_test_r_r(T, R12, R12);
@@ -3126,7 +3163,7 @@ static void emit_mkdir(NCtx *c) {
     e_mov_r_r(T, RSI, R12);
     e_mov_r_imm64(T, RDX, 0777);
     e_mov_r_imm64(T, RAX, 258);          /* sys_mkdirat */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, 0);
     size_t mk_ok1 = e_jcc(T, CC_E);
     e_cmp_r_imm(T, RAX, -17);            /* -EEXIST */
@@ -3144,7 +3181,7 @@ static void emit_mkdir(NCtx *c) {
     e_mov_r_r(T, RSI, R12);
     e_mov_r_imm64(T, RDX, 0777);
     e_mov_r_imm64(T, RAX, 258);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, 0);
     size_t f_ok1 = e_jcc(T, CC_E);
     e_cmp_r_imm(T, RAX, -17);
@@ -3170,7 +3207,7 @@ static void emit_list_dir(NCtx *c) {
     e_mov_r_imm64(T, RDX, 65536);        /* O_RDONLY | O_DIRECTORY */
     e_xor_r_r(T, R10, R10);
     e_mov_r_imm64(T, RAX, 257);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t open_ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RDI, "list_dir: cannot open directory");
@@ -3192,7 +3229,7 @@ static void emit_list_dir(NCtx *c) {
     e_mov_r_r(T, RSI, R14);
     e_mov_r_imm64(T, RDX, 4096);
     e_mov_r_imm64(T, RAX, 217);          /* sys_getdents64 */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, 0);
     size_t derr = e_jcc(T, CC_L);
     size_t ddone = e_jcc(T, CC_E);
@@ -3249,14 +3286,14 @@ static void emit_list_dir(NCtx *c) {
     here(c, derr);
     e_mov_r_r(T, RDI, R12);
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     nc_load_cstr(c, RDI, "list_dir: read error");
     nc_call_rt(c, RT_DIE);
 
     here(c, ddone);
     e_mov_r_r(T, RDI, R12);
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
 
     /* Bubble sort entries to match subi/C backend */
     e_mov_r_mem(T, R12, R13, ARR_COUNT);
@@ -3305,7 +3342,7 @@ static void emit_remove(NCtx *c) {
     e_mov_r_r(T, RSI, R12);
     e_mov_r_imm64(T, RDX, 512);          /* AT_REMOVEDIR */
     e_mov_r_imm64(T, RAX, 263);          /* sys_unlinkat */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t ok1 = e_jcc(T, CC_E);
     e_cmp_r_imm(T, RAX, -20);            /* -ENOTDIR */
@@ -3319,7 +3356,7 @@ static void emit_remove(NCtx *c) {
     e_mov_r_r(T, RSI, R12);
     e_xor_r_r(T, RDX, RDX);
     e_mov_r_imm64(T, RAX, 263);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t ok2 = e_jcc(T, CC_E);
 
@@ -3345,7 +3382,7 @@ static void emit_rename(NCtx *c) {
     e_mov_r_imm64(T, RDI, (uint64_t)-100);
     e_mov_r_imm64(T, RDX, (uint64_t)-100);
     e_mov_r_imm64(T, RAX, 264);          /* sys_renameat */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RDI, "rename: failed");
@@ -3360,7 +3397,7 @@ static void emit_chmod(NCtx *c) {
     e_mov_r_r(T, RSI, RDI);              /* filename */
     e_mov_r_imm64(T, RDI, (uint64_t)-100);
     e_mov_r_imm64(T, RAX, 268);          /* sys_fchmodat */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RDI, "chmod: failed");
@@ -3519,7 +3556,7 @@ static void emit_exec(NCtx *c) {
     e_mov_r_r(T, RDI, RSP);
     e_xor_r_r(T, RSI, RSI);
     e_mov_r_imm64(T, RAX, 293);          /* sys_pipe2 */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t pipe_ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RDI, "exec: pipe2 failed");
@@ -3528,7 +3565,7 @@ static void emit_exec(NCtx *c) {
 
     /* fork() */
     e_mov_r_imm64(T, RAX, 57);           /* sys_fork */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t fork_ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RDI, "exec: fork failed");
@@ -3541,14 +3578,14 @@ static void emit_exec(NCtx *c) {
     /* ---- Child process ---- */
     e_mov_r32_mem(T, RDI, RSP, 0);       /* close(fds[0]) */
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_mov_r32_mem(T, RDI, RSP, 4);       /* dup2(fds[1], 1) */
     e_mov_r_imm64(T, RSI, 1);
     e_mov_r_imm64(T, RAX, 33);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_mov_r32_mem(T, RDI, RSP, 4);       /* close(fds[1]) */
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
 
     nc_load_cstr(c, RAX, "/bin/sh");
     e_mov_mem_r(T, RSP, 16, RAX);
@@ -3564,17 +3601,17 @@ static void emit_exec(NCtx *c) {
     nc_load_bss(c, R11, 24);
     e_mov_r_mem(T, RDX, R11, 0);         /* envp */
     e_mov_r_imm64(T, RAX, 59);           /* sys_execve */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_mov_r_imm64(T, RDI, 127);
     e_mov_r_imm64(T, RAX, 231);          /* sys_exit_group */
-    e_syscall(T);
+    runtime_syscall(c, 0);
 
     /* ---- Parent process ---- */
     here(c, is_parent);
     e_mov_r_r(T, R13, RAX);              /* child pid */
     e_mov_r32_mem(T, RDI, RSP, 4);       /* close(fds[1]) */
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
 
     /* Allocate read buffer: RBX=cap(4096), R14=buf, R15=len(0) */
     e_mov_r_imm64(T, RBX, 4096);
@@ -3607,7 +3644,7 @@ static void emit_exec(NCtx *c) {
     e_sub_r_r(T, RDX, R15);
     e_sub_r_imm(T, RDX, 1);
     e_xor_r_r(T, RAX, RAX);              /* sys_read = 0 */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t rd_done = e_jcc(T, CC_LE);
     e_add_r_r(T, R15, RAX);
@@ -3623,7 +3660,7 @@ static void emit_exec(NCtx *c) {
     /* close(fds[0]) */
     e_mov_r32_mem(T, RDI, RSP, 0);
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
 
     /* wait4(pid, &wstatus, 0, NULL) */
     e_xor_r_r(T, RAX, RAX);
@@ -3634,7 +3671,7 @@ static void emit_exec(NCtx *c) {
     e_xor_r_r(T, RDX, RDX);
     e_xor_r_r(T, R10, R10);
     e_mov_r_imm64(T, RAX, 61);           /* sys_wait4 */
-    e_syscall(T);
+    runtime_syscall(c, 0);
 
     /* Extract exit status into R15 */
     e_mov_r32_mem(T, RAX, RSP, 8);
@@ -4103,7 +4140,7 @@ static void emit_net_http(NCtx *c) {
     e_mov_r_imm64(T, RSI, 1);
     e_xor_r_r(T, RDX, RDX);
     e_mov_r_imm64(T, RAX, 41);           /* sys_socket */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t sock_ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RDI, "net: socket failed");
@@ -4116,7 +4153,7 @@ static void emit_net_http(NCtx *c) {
     e_mov_r_r(T, RSI, RBP); e_sub_r_imm(T, RSI, 16);
     e_mov_r_imm64(T, RDX, 16);
     e_mov_r_imm64(T, RAX, 42);           /* sys_connect */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t conn_ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RDI, "net: connect failed");
@@ -4164,7 +4201,7 @@ static void emit_net_http(NCtx *c) {
     e_mov_r_r(T, RSI, R12); e_add_r_r(T, RSI, R14);
     e_mov_r_r(T, RDX, R13); e_sub_r_r(T, RDX, R14);
     e_mov_r_imm64(T, RAX, 1);            /* sys_write */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t wr_err = e_jcc(T, CC_LE);
     e_add_r_r(T, R14, RAX);
@@ -4194,7 +4231,7 @@ static void emit_net_http(NCtx *c) {
     e_mov_r_r(T, RSI, R14); e_add_r_r(T, RSI, R15);
     e_mov_r_r(T, RDX, RBX); e_sub_r_r(T, RDX, R15); e_sub_r_imm(T, RDX, 1);
     e_xor_r_r(T, RAX, RAX);              /* sys_read */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t r_done = e_jcc(T, CC_LE);
     e_add_r_r(T, R15, RAX);
@@ -4206,7 +4243,7 @@ static void emit_net_http(NCtx *c) {
     e_xor_r_r(T, RDX, RDX); e_mov_mem8_r(T, RAX, 0, RDX);
     e_mov_r_mem(T, RDI, RBP, -48);
     e_mov_r_imm64(T, RAX, 3);            /* sys_close */
-    e_syscall(T);
+    runtime_syscall(c, 0);
 
     /* Locate "\r\n\r\n" separator */
     e_xor_r_r(T, RCX, RCX);
@@ -4343,7 +4380,7 @@ static void emit_tcp_listen(NCtx *c) {
     e_mov_r_imm64(T, RSI, 1);
     e_xor_r_r(T, RDX, RDX);
     e_mov_r_imm64(T, RAX, 41);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t sock_ok = e_jcc(T, CC_NS);
     e_mov_r_imm64(T, RAX, (uint64_t)(int64_t)-1);
@@ -4360,20 +4397,20 @@ static void emit_tcp_listen(NCtx *c) {
     e_lea_r_mem(T, R10, RBP, -24);
     e_mov_r_imm64(T, R8, 4);
     e_mov_r_imm64(T, RAX, 54);
-    e_syscall(T);
+    runtime_syscall(c, 0);
 
     /* bind(fd, &sa, 16) */
     e_mov_r_r(T, RDI, R14);
     e_lea_r_mem(T, RSI, RBP, -16);
     e_mov_r_imm64(T, RDX, 16);
     e_mov_r_imm64(T, RAX, 49);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t bind_ok = e_jcc(T, CC_E);
     size_t close_and_fail = T->len;
     e_mov_r_r(T, RDI, R14);
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_mov_r_imm64(T, RAX, (uint64_t)(int64_t)-1);
     size_t ret_err2 = e_jmp(T);
     here(c, bind_ok);
@@ -4382,7 +4419,7 @@ static void emit_tcp_listen(NCtx *c) {
     e_mov_r_r(T, RDI, R14);
     e_mov_r_imm64(T, RSI, 128);
     e_mov_r_imm64(T, RAX, 50);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t listen_bad = e_jcc(T, CC_S);
     e_mov_r_r(T, RAX, R14);
@@ -4413,7 +4450,7 @@ static void emit_tcp_accept(NCtx *c) {
     e_xor_r_r(T, RSI, RSI);
     e_xor_r_r(T, RDX, RDX);
     e_mov_r_imm64(T, RAX, 43); /* sys_accept */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t ok = e_jcc(T, CC_NS);
     e_cmp_r_imm(T, RAX, -4); /* -EINTR */
@@ -4448,7 +4485,7 @@ static void emit_tcp_connect(NCtx *c) {
     e_mov_r_imm64(T, RSI, 1);
     e_xor_r_r(T, RDX, RDX);
     e_mov_r_imm64(T, RAX, 41);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t sock_ok = e_jcc(T, CC_NS);
     e_mov_r_imm64(T, RAX, (uint64_t)(int64_t)-1);
@@ -4461,7 +4498,7 @@ static void emit_tcp_connect(NCtx *c) {
     e_lea_r_mem(T, RSI, RBP, -16);
     e_mov_r_imm64(T, RDX, 16);
     e_mov_r_imm64(T, RAX, 42); /* sys_connect */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t conn_ok = e_jcc(T, CC_E);
     e_cmp_r_imm(T, RAX, -4);
@@ -4469,7 +4506,7 @@ static void emit_tcp_connect(NCtx *c) {
     e_patch_rel32(T, retry, loop);
     e_mov_r_r(T, RDI, R14);
     e_mov_r_imm64(T, RAX, 3);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_mov_r_imm64(T, RAX, (uint64_t)(int64_t)-1);
     size_t err2 = e_jmp(T);
 
@@ -4518,7 +4555,7 @@ static void emit_tcp_read(NCtx *c) {
     e_xor_r_r(T, R8, R8);
     e_xor_r_r(T, R9, R9);
     e_mov_r_imm64(T, RAX, 45); /* sys_recvfrom */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, -4);
     size_t retry = e_jcc(T, CC_E);
     e_patch_rel32(T, retry, loop);
@@ -4572,7 +4609,7 @@ static void emit_tcp_write(NCtx *c) {
     e_xor_r_r(T, R8, R8);
     e_xor_r_r(T, R9, R9);
     e_mov_r_imm64(T, RAX, 44); /* sys_sendto */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, -4);
     size_t retry = e_jcc(T, CC_E);
     e_patch_rel32(T, retry, loop);
@@ -4600,7 +4637,7 @@ static void emit_tcp_close(NCtx *c) {
     e_ret(T);
     here(c, fd_ok);
     e_mov_r_imm64(T, RAX, 3); /* sys_close */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     e_setcc(T, CC_E, RAX);
     e_movzx_r_r8(T, RAX, RAX);
@@ -4621,7 +4658,7 @@ static void emit_tcp_port(NCtx *c) {
     e_mov_r_r(T, RSI, RSP);
     e_lea_r_mem(T, RDX, RSP, 16);
     e_mov_r_imm64(T, RAX, 51); /* sys_getsockname */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t gs_ok = e_jcc(T, CC_E);
     e_mov_r_imm64(T, RAX, (uint64_t)(int64_t)-1);
@@ -4658,7 +4695,7 @@ static void emit_tcp_peer(NCtx *c) {
     e_lea_r_mem(T, RSI, RBP, -16);
     e_lea_r_mem(T, RDX, RBP, -24);
     e_mov_r_imm64(T, RAX, 52); /* sys_getpeername */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t gp_ok = e_jcc(T, CC_E);
     nc_load_cstr(c, RAX, "");
@@ -4708,7 +4745,7 @@ static void emit_time_ms(NCtx *c) {
     e_xor_r_r(T, RDI, RDI); /* CLOCK_REALTIME = 0 */
     e_mov_r_r(T, RSI, RSP);
     e_mov_r_imm64(T, RAX, 228); /* sys_clock_gettime */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_mov_r_mem(T, RAX, RSP, 0); /* tv_sec */
     e_mov_r_imm64(T, RDX, 1000);
     e_imul_r_r(T, RAX, RDX);
@@ -4742,7 +4779,7 @@ static void emit_sleep_ms(NCtx *c) {
     e_mov_r_r(T, RDI, RSP);
     e_mov_r_r(T, RSI, RSP);
     e_mov_r_imm64(T, RAX, 35); /* sys_nanosleep */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, -4);
     size_t retry = e_jcc(T, CC_E);
     e_patch_rel32(T, retry, loop);
@@ -5032,7 +5069,7 @@ static void emit_http_read_req(NCtx *c) {
     e_mov_r_r(T, RDX, RBX); e_sub_r_r(T, RDX, R15); e_sub_r_imm(T, RDX, 1);
     e_xor_r_r(T, R10, R10); e_xor_r_r(T, R8, R8); e_xor_r_r(T, R9, R9);
     e_mov_r_imm64(T, RAX, 45); /* sys_recvfrom */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, -4);
     size_t do_retry = e_jcc(T, CC_E); e_patch_rel32(T, do_retry, recv_retry);
     e_test_r_r(T, RAX, RAX);
@@ -5295,7 +5332,7 @@ static void emit_http_read_req(NCtx *c) {
     e_mov_r_r(T, RDX, R12); e_sub_r_r(T, RDX, R15);
     e_xor_r_r(T, R10, R10); e_xor_r_r(T, R8, R8); e_xor_r_r(T, R9, R9);
     e_mov_r_imm64(T, RAX, 45);
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_cmp_r_imm(T, RAX, -4);
     size_t do_bd_retry = e_jcc(T, CC_E); e_patch_rel32(T, do_bd_retry, bd_retry);
     e_test_r_r(T, RAX, RAX);
@@ -5407,7 +5444,7 @@ static void emit_input(NCtx *c) {
     e_add_r_r(T, RSI, R14);
     e_mov_r_imm64(T, RDX, 1);
     e_xor_r_r(T, RAX, RAX);              /* sys_read = 0 */
-    e_syscall(T);
+    runtime_syscall(c, 3);
     e_cmp_r_imm(T, RAX, 1);
     size_t eof = e_jcc(T, CC_NE);
 
@@ -5489,7 +5526,7 @@ static void emit_throw(NCtx *c) {
     } else {
         e_mov_r_imm64(T, RAX, 231);      /* sys_exit_group */
         e_mov_r_imm64(T, RDI, 1);
-        e_syscall(T);
+        runtime_syscall(c, 0);
     }
     e_ret(T);
 }
@@ -6761,7 +6798,7 @@ static void emit_cwd(NCtx *c) {
     e_mov_r_r(T, RDI, R12);
     e_mov_r_imm64(T, RSI, 4096);
     e_mov_r_imm64(T, RAX, 79);           /* sys_getcwd */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RAX, "");
@@ -6789,7 +6826,7 @@ static void emit_sha256_file(NCtx *c) {
     e_xor_r_r(T, RDX, RDX);
     e_xor_r_r(T, R10, R10);
     e_mov_r_imm64(T, RAX, 257);          /* sys_openat */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t open_ok = e_jcc(T, CC_NS);
     nc_load_cstr(c, RAX, "");
@@ -6823,7 +6860,7 @@ static void emit_sha256_file(NCtx *c) {
     e_mov_r_r(T, RSI, R13); e_add_r_r(T, RSI, R15);
     e_mov_r_r(T, RDX, R14); e_sub_r_r(T, RDX, R15);
     e_xor_r_r(T, RAX, RAX);              /* sys_read */
-    e_syscall(T);
+    runtime_syscall(c, 0);
     e_test_r_r(T, RAX, RAX);
     size_t rdone = e_jcc(T, CC_LE);
     e_add_r_r(T, R15, RAX);
@@ -6832,7 +6869,7 @@ static void emit_sha256_file(NCtx *c) {
     here(c, rdone);
     e_mov_r_r(T, RDI, R12);
     e_mov_r_imm64(T, RAX, 3);            /* sys_close */
-    e_syscall(T);
+    runtime_syscall(c, 0);
 
     e_mov_r_r(T, RDI, R13);
     e_mov_r_r(T, RSI, R15);
@@ -7135,6 +7172,21 @@ void nc_emit_runtime(NCtx *c) {
         { RT_SHA256_FILE,     emit_sha256_file },
     };
     int n = (int)(sizeof(routines) / sizeof(routines[0]));
+    if (c->os == X64_OS_MACOS) {
+        /* Follow calls transitively so unused Linux routines never enter Mach-O. */
+        int emitted[RT_COUNT] = {0};
+        for (int j = 0; j < c->rtfix_n; j++) {
+            int id = c->rtfix[j].id;
+            if (emitted[id]) continue;
+            emitted[id] = 1;
+            int i = 0;
+            while (i < n && (int)routines[i].id != id) i++;
+            if (i == n) { nc_fail(c, "missing runtime routine %d", id); return; }
+            c->rt_off[id] = T->len;
+            routines[i].fn(c);
+        }
+        return;
+    }
     for (int i = 0; i < n; i++) {
         c->rt_off[routines[i].id] = c->text.len;
         routines[i].fn(c);
