@@ -1,5 +1,11 @@
 # Change Log
 
+## [1.4.1] - 2026-12-29
+
+- Added Quick Fixes for variable and function names suggested by the compiler.
+- Read structured compiler diagnostics with a text fallback for older versions.
+- Fixed diagnostic positions after non-ASCII characters and discarded stale results from earlier document versions.
+
 ## [1.4.0] - 2026-12-29
 
 - Added Windows x86 and ARM64, both macOS architectures, Android RISC-V and WebAssembly to the target picker.

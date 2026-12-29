@@ -1,6 +1,6 @@
 # SUB Language Support & LSP Server (`sub-lsp`)
 
-[![Version](https://img.shields.io/badge/version-1.4.0-blue.svg)](https://github.com/subhobhai943/sub-lang)
+[![Version](https://img.shields.io/badge/version-1.4.1-blue.svg)](https://github.com/subhobhai943/sub-lang)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/subhobhai943/sub-lang/blob/main/LICENSE)
 
 Official Visual Studio Code extension and standalone **Language Server Protocol (LSP 3.17)** server (`sub-lsp`) for the **SUB Programming Language** (`.sb`, `.sub`).
@@ -9,7 +9,8 @@ Official Visual Studio Code extension and standalone **Language Server Protocol 
 
 ### Standalone LSP 3.17 Server (`sub-lsp`)
 - **Zero external npm dependencies**: runs over standard JSON-RPC 2.0 stdio on Linux, macOS, Windows, and BSD.
-- **Live compiler diagnostics**: runs `sub --check --stdin` in real time (zero stray output files) with incremental document sync, syntax/semantic errors, deprecation warnings, and one-click Quick Fixes (`var` -> `let`, `function`/`def` -> `fn`, `nil` -> `null`, plus Fix All).
+- **Live compiler diagnostics**: runs `sub --check --json --stdin` in real time (zero stray output files) with incremental document sync, syntax/semantic errors, deprecation warnings, and one-click Quick Fixes (`var` -> `let`, `function`/`def` -> `fn`, `nil` -> `null`, plus Fix All).
+- **Compiler spelling suggestions** appear as Quick Fixes for undefined functions and variables. Press `Ctrl+.` (macOS `Cmd+.`) on a typo such as `prinln` to review the suggested replacement. Fix All only changes deprecated keywords.
 - **Rich IntelliSense**: auto-completion for all 59 SUB keywords, 115+ builtins, all 29 `stdlib/*.sb` modules inside `import "..."`, polyglot prefixes (`python:`, `js:`, `rust:`, `c:`), `this.` class members, module aliases, imported `.sb` symbols, and local scope symbols.
 - **Hover & Signature Help**: markdown documentation with types/signatures for builtins, keywords, stdlib imports, and doc-comments on your functions and classes.
 - **Navigation & Refactoring**: Go to Definition (in-file, local `.sb`, and `stdlib/*.sb` symbols), Find References, Document Highlights, hierarchical Outline (`documentSymbol`), Workspace Symbol search, Safe Rename (`prepareRename` + `rename`), Semantic Tokens, Parameter Inlay Hints, Code Folding, and Brace-Aware Formatting (`Shift+Alt+F`).
@@ -71,7 +72,7 @@ language-servers = ["sub-lsp"]
 cd .vscode-extension
 npm test
 npx @vscode/vsce package --no-dependencies
-code --install-extension sub-lang-1.4.0.vsix
+code --install-extension sub-lang-1.4.1.vsix
 ```
 
 ## License

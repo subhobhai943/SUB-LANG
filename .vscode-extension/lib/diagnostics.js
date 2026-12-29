@@ -94,6 +94,49 @@ function makeSafeRange(lines, lineIdx, startCol, endCol) {
   };
 }
 
+// SUB columns and spans count UTF-8 bytes. LSP positions count UTF-16 units.
+function compilerColumn(line, bytes) {
+  let col = 0;
+  for (const ch of line) {
+    bytes -= Buffer.byteLength(ch);
+    if (bytes < 0) break;
+    col += ch.length;
+  }
+  return col;
+}
+
+function parseCheckJson(stdout, sourceText) {
+  let report;
+  try { report = JSON.parse(stdout); } catch { return null; }
+  if (!Array.isArray(report?.diagnostics) || (!report.ok && !report.diagnostics.length)) return null;
+  const lines = splitLines(sourceText);
+  const result = [];
+  for (const item of report.diagnostics) {
+    if (!item || typeof item.message !== 'string' || typeof item.stage !== 'string' ||
+        !Number.isInteger(item.line) || !Number.isInteger(item.column) || !Number.isInteger(item.length)) return null;
+    const row = Math.max(0, item.line - 1);
+    const line = lines[row] || '';
+    const offset = Math.max(0, item.column - 1);
+    const start = compilerColumn(line, offset);
+    const end = compilerColumn(line, offset + Math.max(1, item.length));
+    const phase = item.stage === 'parser' ? 'parse' : item.stage;
+    let message = item.message;
+    if (item.help) {
+      const suffix = ' (' + item.help + ')';
+      if (message.endsWith(suffix)) message = message.slice(0, -suffix.length);
+      message += '\n' + item.help;
+    }
+    result.push({
+      range: makeSafeRange(lines, row, start, end),
+      severity: LSP_SEVERITY.Error,
+      source: 'sub',
+      code: phase + '-error',
+      message: phase.charAt(0).toUpperCase() + phase.slice(1) + ' error: ' + message,
+    });
+  }
+  return result;
+}
+
 /**
  * Parse stderr output from `sub` (`--check` or compile) into LSP Diagnostic objects.
  */
@@ -115,7 +158,7 @@ function parseCompilerDiagnostics(stderrText, sourceText) {
       const caret = line.match(/^\|\s*(\^~*)$/);
       if (caret) {
         const { line: row, character } = last.range.start;
-        last.range = makeSafeRange(lines, row, character, character + caret[1].length);
+        last.range = makeSafeRange(lines, row, character, character + compilerColumn(lines[row].slice(character), caret[1].length));
         continue;
       }
     }
@@ -126,7 +169,7 @@ function parseCompilerDiagnostics(stderrText, sourceText) {
     let m = line.match(/^\[line\s+(\d+)(?:,\s*col\s+(\d+))?\]\s+(Lexer|Parse|Semantic)\s+error(?:\s+near\s+'([^']*)')?:\s*(.+)$/i);
     if (m) {
       const l = Math.max(0, parseInt(m[1], 10) - 1);
-      const c = m[2] ? Math.max(0, parseInt(m[2], 10) - 1) : 0;
+      const c = m[2] ? compilerColumn(lines[l] || '', Number(m[2]) - 1) : 0;
       const phase = m[3];
       const nearTok = m[4] || '';
       const msg = m[5];
@@ -282,9 +325,10 @@ function analyzeStaticDiagnostics(sourceText, options = {}) {
 /**
  * Spawn `sub --check --stdin --filename <filePath>` and capture stdout/stderr.
  */
-function execSubCheck(subBinary, sourceText, filePath, timeoutMs = 6000) {
+function execSubCheck(subBinary, sourceText, filePath, timeoutMs = 6000, json = true) {
   return new Promise((resolve) => {
     const args = ['--check', '--stdin'];
+    if (json) args.push('--json');
     if (filePath) {
       args.push('--filename', filePath);
     }
@@ -307,8 +351,8 @@ function execSubCheck(subBinary, sourceText, filePath, timeoutMs = 6000) {
       }
     }, timeoutMs);
 
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
+    child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
     child.on('error', (err) => {
       if (!finished) {
         finished = true;
@@ -406,6 +450,9 @@ async function runDiagnostics(sourceText, filePath = '', options = {}) {
   }
 
   let res = await execSubCheck(subBinary, sourceText, filePath, options.timeoutMs || 6000);
+  if (res.code !== 0 && /(?:unknown|unrecognized|invalid).*--json/i.test(res.stderr)) {
+    res = await execSubCheck(subBinary, sourceText, filePath, options.timeoutMs || 6000, false);
+  }
   // If an older `sub` binary didn't recognize `--check`, fall back cleanly
   if (res.code !== 0 && /Cannot open file --check|Unknown target/i.test(res.stderr)) {
     res = await execSubLegacyTempCheck(subBinary, sourceText, options.timeoutMs || 6000);
@@ -418,7 +465,11 @@ async function runDiagnostics(sourceText, filePath = '', options = {}) {
     };
   }
 
-  const compilerDiags = parseCompilerDiagnostics(res.stderr, sourceText);
+  let compilerDiags = parseCheckJson(res.stdout, sourceText);
+  if (!compilerDiags || compilerDiags.some(d => d.code === 'check-error')) {
+    const legacy = parseCompilerDiagnostics(res.stderr, sourceText);
+    if (!compilerDiags || legacy.some(d => d.severity === LSP_SEVERITY.Error)) compilerDiags = legacy;
+  }
   const staticDeprecated = analyzeStaticDiagnostics(sourceText, { includeStructureChecks: false });
 
   // Merge without duplicates (keep all static deprecated positions + all compiler errors)
@@ -442,23 +493,27 @@ async function runDiagnostics(sourceText, filePath = '', options = {}) {
  */
 function buildQuickFixes(uri, sourceText, diagnostics) {
   const actions = [];
-  const deprecatedEdits = [];
+  let hasDeprecated = false;
+  let tokens;
 
   for (const diag of diagnostics || []) {
-    const code = String(diag.code || '');
-    const m = code.match(/^deprecated-(var|function|def|nil)$/);
-    if (!m) continue;
-    const alias = m[1];
-    const info = DEPRECATED_KEYWORDS[alias];
-    if (!info) continue;
-
-    const edit = {
-      range: diag.range,
-      newText: info.replacement,
-    };
-    deprecatedEdits.push(edit);
+    if (diag.source !== 'sub' || !diag.range) continue;
+    const deprecated = String(diag.code).match(/^deprecated-(var|function|def|nil)$/);
+    const typo = diag.code === 'semantic-error' && String(diag.message).match(
+      /^Semantic error: Undefined (?:variable|function) '([A-Za-z_]\w*)'\r?\ndid you mean '([A-Za-z_]\w*)'\?$/
+    );
+    if (!deprecated && !typo) continue;
+    const alias = (deprecated || typo)[1];
+    const replacement = deprecated ? DEPRECATED_KEYWORDS[alias].replacement : typo[2];
+    const { start, end } = diag.range;
+    // Ignore stale diagnostics, including names now inside comments or strings.
+    tokens ??= tokenize(sourceText);
+    if (!tokens.some(t => t.type === (deprecated ? 'keyword' : 'ident') && t.value === alias &&
+        t.line === start.line && t.line === end.line && t.startCol === start.character && t.endCol === end.character)) continue;
+    if (deprecated) hasDeprecated = true;
+    const edit = { range: diag.range, newText: replacement };
     actions.push({
-      title: `Replace '${alias}' with '${info.replacement}'`,
+      title: `Replace '${alias}' with '${replacement}'`,
       kind: 'quickfix',
       diagnostics: [diag],
       isPreferred: true,
@@ -471,8 +526,9 @@ function buildQuickFixes(uri, sourceText, diagnostics) {
   }
 
   // Also offer a document-wide "Fix all deprecated keywords" action when multiple exist
+  if (!hasDeprecated) return actions;
   const allStatic = analyzeStaticDiagnostics(sourceText, { includeStructureChecks: false });
-  if (allStatic.length >= 2 && deprecatedEdits.length > 0) {
+  if (allStatic.length >= 2) {
     const allEdits = allStatic
       .filter((d) => d.data && d.data.replacement)
       .map((d) => ({ range: d.range, newText: d.data.replacement }));

@@ -535,6 +535,7 @@ async function activate(context) {
             textDocument: { uri: document.uri.toString() },
             range: toLspRange(range),
             context: {
+              only: ctx.only ? [ctx.only.value] : undefined,
               diagnostics: ctx.diagnostics.map((d) => ({
                 range: toLspRange(d.range),
                 message: d.message,

@@ -498,6 +498,7 @@ class SubLanguageServer {
     const doc = this._docs.get(td.uri);
     if (!doc) return;
     doc.version = td.version;
+    doc.diagnostics = [];
     doc.text = applyContentChanges(doc.text, params.contentChanges);
     doc.parsed = parseDocument(doc.text, doc.filePath);
     if (doc.filePath && this._importCache.has(doc.filePath)) {
@@ -569,7 +570,7 @@ class SubLanguageServer {
       workspaceRoots: this._workspaceRoots,
     });
     // Discard stale diagnostic results if newer edits occurred
-    if (doc.diagSeq !== seq || !this._docs.has(doc.uri)) return result.diagnostics;
+    if (doc.diagSeq !== seq || doc.version !== snapshotVersion || this._docs.get(doc.uri) !== doc) return result.diagnostics;
     doc.diagnostics = result.diagnostics;
     this._sendNotification('textDocument/publishDiagnostics', {
       uri: doc.uri,
@@ -1104,16 +1105,16 @@ class SubLanguageServer {
   _onCodeAction(params) {
     const doc = this._getDoc(params);
     if (!doc) return [];
-    const contextDiags = (params.context && params.context.diagnostics) || [];
+    const { diagnostics = [], only } = params.context || {};
     const range = params.range;
-    const fallbackDiags = contextDiags.length > 0
-      ? contextDiags
-      : doc.diagnostics.filter(
-          (d) =>
-            !range ||
-            (d.range.end.line >= range.start.line && d.range.start.line <= range.end.line)
-        );
-    return buildQuickFixes(doc.uri, doc.text, fallbackDiags);
+    const before = (a, b) => a.line < b.line || (a.line === b.line && a.character < b.character);
+    const relevant = (diagnostics.length ? diagnostics : doc.diagnostics).filter(d =>
+      !range || (!before(d.range.end, range.start) && !before(range.end, d.range.start))
+    );
+    const actions = buildQuickFixes(doc.uri, doc.text, relevant);
+    return only?.length
+      ? actions.filter(a => only.some(kind => a.kind === kind || a.kind.startsWith(kind + '.')))
+      : actions;
   }
 
   _onFormatting(params) {

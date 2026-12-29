@@ -681,7 +681,23 @@ test('sub-lsp full stdio LSP 3.17 session (init, diagnostics, incremental sync, 
     const checkRes = await client.sendRequest('sub/checkFile', { uri: mainUri });
     assert.equal(checkRes.count, 1); // Only the `var` warning remains
 
-    // 12. Clean Shutdown + Exit (code 0)
+    // 12. Check compiler suggestions through the real LSP transport.
+    const typoPromise = waitForDiagnostics(p => p.uri === mainUri && p.version === 3);
+    client.sendNotification('textDocument/didChange', {
+      textDocument: { uri: mainUri, version: 3 },
+      contentChanges: [{ text: 'prinln("hello")\n' }],
+    });
+    const [typo] = (await typoPromise).diagnostics;
+    const request = (range, only) => client.sendRequest('textDocument/codeAction', {
+      textDocument: { uri: mainUri }, range, context: { diagnostics: [], only },
+    });
+    const [action] = await request(typo.range, ['quickfix']);
+    assert.equal(action.edit.changes[mainUri][0].newText, 'println');
+    assert.deepEqual(await request(typo.range, ['source.fixAll']), []);
+    const elsewhere = { line: 0, character: 10 };
+    assert.deepEqual(await request({ start: elsewhere, end: elsewhere }, ['quickfix']), []);
+
+    // 13. Clean Shutdown + Exit (code 0)
     await client.stop();
     await exitPromise;
     assert.equal(exitCode, 0, `Expected clean LSP exit code 0, got ${exitCode}`);
@@ -729,4 +745,27 @@ test('tool tasks preserve literal arguments and focus interactive processes', ()
   assert.equal(run.presentationOptions.focus, true);
   assert.equal(createToolTask(vscode, 'Compile', bin, [file], file, false).presentationOptions.focus, false);
   assert.deepEqual(createToolTask(vscode, 'REPL', bin, [], undefined, true).execution.args, []);
+});
+
+test('compiler spelling fixes use UTF-16 positions and reject stale or unrelated edits', async () => {
+  const uri = 'file:///example.sb';
+  const line = 'println("🌐 café", usernme)';
+  const source = 'let username = 1\r\n' + line;
+  const { diagnostics } = await runDiagnostics(source, '', { workspaceRoots: [REPO_ROOT] });
+  assert.equal(diagnostics.length, 1);
+  const [action] = buildQuickFixes(uri, source, diagnostics);
+  const [edit] = action.edit.changes[uri];
+  const col = line.indexOf('usernme');
+  assert.deepEqual(edit.range, { start: { line: 1, character: col }, end: { line: 1, character: col + 7 } });
+  assert.equal(edit.newText, 'username');
+  const fixed = source.replace('usernme', edit.newText);
+  assert.deepEqual((await runDiagnostics(fixed, '', { workspaceRoots: [REPO_ROOT] })).diagnostics, []);
+  assert.deepEqual(buildQuickFixes(uri, fixed, diagnostics), []);
+  assert.deepEqual(buildQuickFixes(uri, source.replace('println', '//     '), diagnostics), []);
+  assert.deepEqual(buildQuickFixes(uri, source, [{ ...diagnostics[0], source: 'other' }]), []);
+  const legacy = parseCompilerDiagnostics([
+    "[line 2, col " + (Buffer.byteLength(line.slice(0, col)) + 1) + "] Semantic error: Undefined variable 'usernme'",
+    '   |    ^~~~~~~', "   = help: did you mean 'username'?",
+  ].join('\n'), source);
+  assert.deepEqual(buildQuickFixes(uri, source, legacy)[0].edit.changes[uri][0], edit);
 });
