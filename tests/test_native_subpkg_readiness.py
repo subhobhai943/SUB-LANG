@@ -371,6 +371,11 @@ def test_input_and_uncaught_throw():
         assert r.returncode == 0
         assert r.stdout == "Name:alice:bob\n", f"unexpected input stdout: {r.stdout!r}"
 
+        long_line = "a" * 9000
+        for data, expected in [(long_line + "\r\nbob", long_line + ":bob"), ("", ":")]:
+            r = run_bin([exe_in], stdin_text=data)
+            assert r.returncode == 0 and r.stdout == f"Name:{expected}\n"
+
         sb_unc = os.path.join(d, "unc.sb")
         exe_unc = os.path.join(d, "unc_bin")
         with open(sb_unc, "w") as f:

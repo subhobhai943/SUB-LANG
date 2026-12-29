@@ -1180,6 +1180,12 @@ static void generate_expr_python(StringBuilder *sb, ASTNode *node) {
             sb_append(sb, ")");
             break;
         case AST_CALL_EXPR:
+            if (node->value && !strcmp(node->value, "input")) {
+                sb_append(sb, "_sub_input(");
+                if (node->child_count) generate_expr_python(sb, node->children[0]);
+                sb_append(sb, ")");
+                break;
+            }
             {
                 /* substring/char_at/contains/replace/split/join, in either
                    spelling; see str_builtin() above. */
@@ -1779,6 +1785,12 @@ char* codegen_python(ASTNode *ast, const char *source) {
     sb_append(sb, "\n\ndef _sub_pop(a):\n");
     sb_append(sb, "    if not a: _sub_die('pop from empty array')\n");
     sb_append(sb, "    return a.pop()");
+    sb_append(sb, "\n\ndef _sub_input(prompt=''):\n"
+                  "    sys.stdout.write(_sub_str(prompt))\n"
+                  "    sys.stdout.flush()\n"
+                  "    line = sys.stdin.readline()\n"
+                  "    if line.endswith('\\n'): line = line[:-1]\n"
+                  "    return line[:-1] if line.endswith('\\r') else line\n");
     sb_append(sb, "\n\ndef _sub_print(*a):\n");
     sb_append(sb, "    print(*[_sub_str(x) for x in a])\n\n");
     sb_append(sb, "def _sub_add(a, b):\n");
@@ -1921,6 +1933,12 @@ static void generate_expr_js(StringBuilder *sb, ASTNode *node) {
             sb_append(sb, ")");
             break;
         case AST_CALL_EXPR:
+            if (node->value && !strcmp(node->value, "input")) {
+                sb_append(sb, "_subInput(");
+                if (node->child_count) generate_expr_js(sb, node->children[0]);
+                sb_append(sb, ")");
+                break;
+            }
             {
                 /* substring/char_at/contains/replace/split/join, in either
                    spelling; see str_builtin() above. */
@@ -2447,6 +2465,34 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
     }
 }
 
+/* Read synchronously so input() also works inside ordinary SUB functions.
+   Keep unread bytes between calls and decode complete UTF-8 lines. */
+static void emit_js_input(StringBuilder *sb, int ts) {
+    sb_append(sb, "let _subPending = new Uint8Array(0);\n"
+                  "function _subInput(prompt%s = '') {\n"
+                  "    const message = _subStr(prompt);\n"
+                  "    if (typeof process === 'undefined') return globalThis.prompt(message) ?? '';\n"
+                  "    const fs = process.getBuiltinModule ? process.getBuiltinModule('fs') : require('fs');\n"
+                  "    if (message) fs.writeSync(1, message);\n"
+                  "    const decoder = new TextDecoder('utf-8', {ignoreBOM: true});\n"
+                  "    let text = '';\n"
+                  "    for (;;) {\n"
+                  "        const end = _subPending.indexOf(10);\n"
+                  "        if (end >= 0) {\n"
+                  "            text += decoder.decode(_subPending.subarray(0, end));\n"
+                  "            _subPending = _subPending.subarray(end + 1);\n"
+                  "            break;\n"
+                  "        }\n"
+                  "        text += decoder.decode(_subPending, {stream: true});\n"
+                  "        const chunk = new Uint8Array(4096);\n"
+                  "        const n = fs.readSync(0, chunk, 0, chunk.length, null);\n"
+                  "        _subPending = chunk.subarray(0, n);\n"
+                  "        if (!n) { text += decoder.decode(); break; }\n"
+                  "    }\n"
+                  "    return text.endsWith('\\r') ? text.slice(0, -1) : text;\n"
+                  "}\n\n", ts ? ": any" : "");
+}
+
 char* codegen_javascript(ASTNode *ast, const char *source) {
     g_rename_seq = 0;
     StringBuilder *sb = sb_create();
@@ -2464,6 +2510,7 @@ char* codegen_javascript(ASTNode *ast, const char *source) {
     /* printf's %g, as the interpreter prints floats. JavaScript has one
        number type, so which values get this treatment is decided at
        transpile time from the inferred type, not at runtime. */
+    emit_js_input(sb, 0);
     sb_append(sb, "function _subFmt(d) {\n");
     sb_append(sb, "    if (Number.isNaN(d)) return 'nan';\n");
     sb_append(sb, "    if (!Number.isFinite(d)) return d < 0 ? '-inf' : 'inf';\n");
@@ -2646,6 +2693,7 @@ char* codegen_typescript(ASTNode *ast, const char *source) {
     sb_append(sb, "declare const process: any;\n");
     sb_append(sb, "declare function require(mod: string): any;\n\n");
 
+    emit_js_input(sb, 1);
     sb_append(sb, "function _subFmt(d: number): string {\n");
     sb_append(sb, "    if (Number.isNaN(d)) return 'nan';\n");
     sb_append(sb, "    if (!Number.isFinite(d)) return d < 0 ? '-inf' : 'inf';\n");
@@ -4788,6 +4836,12 @@ static void generate_expr_ruby(StringBuilder *sb, ASTNode *node) {
             break;
 
         case AST_CALL_EXPR:
+            if (node->value && !strcmp(node->value, "input")) {
+                sb_append(sb, "_sub_input(");
+                if (node->child_count) generate_expr_ruby(sb, node->children[0]);
+                sb_append(sb, ")");
+                break;
+            }
             {
                 /* substring/char_at/contains/replace/split/join, in either
                    spelling; see str_builtin() above. */
@@ -5332,6 +5386,11 @@ char* codegen_ruby(ASTNode *ast, const char *source) {
     /* SUB prints a float with no fractional part as an integer (sqrt(81.0)
        is 9, not 9.0) and spells booleans true/false, which Ruby already
        does. Route printing through a helper for the float case. */
+    sb_append(sb, "\ndef _sub_input(prompt = '')\n"
+                  "  STDOUT.write(_sub_str(prompt))\n"
+                  "  STDOUT.flush\n"
+                  "  (STDIN.gets || '').chomp\n"
+                  "end\n");
     sb_append(sb, "\ndef _sub_str(v)\n");
     sb_append(sb, "  return \"null\" if v.nil?\n");
     /* printf's %g, matching the interpreter: six significant digits. */

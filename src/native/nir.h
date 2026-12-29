@@ -252,6 +252,7 @@ typedef enum {
     NRT_VAL_STR,
     NRT_ARR_STR,
     NRT_OBJ_STR,
+    NRT_INPUT,
     NRT_COUNT
 } NirRtId;
 

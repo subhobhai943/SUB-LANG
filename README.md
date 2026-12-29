@@ -197,10 +197,10 @@ MSVC). Platform handling is resolved at build time rather than assumed:
   ```
 
   Both macOS targets and the Windows ARM64 and 32-bit x86 targets are
-  experimental. Start with console programs that print output and exit.
+  experimental. Console programs can read lines with `input()` and print output.
   These four targets reject unsupported system operations such as file
-  access. Of these four, only Intel macOS supports `input()`. Command-line
-  arguments and environment access are unavailable on Windows ARM64 and x86. macOS executables include an ad hoc
+  access. Command-line arguments and environment access are unavailable on
+  Windows ARM64 and x86. macOS executables include an ad hoc
   signature for local execution. See [object targets](docs/EMBEDDED.md#object-targets)
   for the separate LLVM-based object workflow.
 - On hosts with a native emitter, a failed compilation returns a diagnostic.
@@ -690,7 +690,7 @@ ui.window(title="SUB App", width=800, height=600) {
 |---|---|---|
 | `print(x)` / `show(x)` | Prints expression with newline | `print("hi")` |
 | `println(a, b...)` | Prints space-separated arguments | `println("val:", 42)` |
-| `input(prompt)` | Reads string input from stdin | `let s = input("Enter: ")` |
+| `input()` / `input(prompt)` | Prints the optional prompt and reads one line without LF or CRLF. Returns `""` at EOF | `let s = input("Enter: ")` |
 | `str(x)` / `to_string(x)` | Converts value to string | `str(123)` |
 | `int(x)` | Converts value to integer | `int("42")` |
 | `float(x)` | Converts value to float | `float("3.14")` |

@@ -356,6 +356,32 @@ class Card {
 # 3. TYPESCRIPT TRANSPILER TESTS
 # ============================================================
 
+def test_console_input():
+    with tempfile.TemporaryDirectory() as d:
+        src = os.path.join(d, "lines.sb")
+        with open(src, "w") as f:
+            f.write('let a = input("Name:")\nlet b = input()\nprintln(a + ":" + b + ":" + input())\n')
+        # Split a multi-byte character at the Node reader's 4096-byte boundary.
+        line = b"x" * 4095 + ("y" if os.name == "nt" else "🙂").encode() + b"z" * 5000
+        commands = [("interpreter", [SUBI, src])]
+        for target, ext, runtime in [("python", "py", sys.executable),
+                                     ("javascript", "js", "node"), ("ruby", "rb", "ruby")]:
+            out = os.path.join(d, "lines." + ext)
+            result = run([SUB, src, target, out])
+            if result.returncode:
+                fail(target + " input generation", result.stderr)
+            elif shutil.which(runtime):
+                commands.append((target, [runtime, out]))
+            else:
+                skip(target + " input", runtime + " unavailable")
+        for target, cmd in commands:
+            result = subprocess.run(cmd, input=line + b"\r\nbob", capture_output=True, timeout=15)
+            if result.returncode or result.stdout.replace(b"\r\n", b"\n") != b"Name:" + line + b":bob:\n":
+                fail(target + " input", f"rc={result.returncode}, stdout length={len(result.stdout)}, {result.stderr[:200]!r}")
+            else:
+                ok(target + " input")
+
+
 def test_typescript():
     print("\n=== TypeScript Transpiler ===")
     has_node = shutil.which("node") is not None
@@ -523,6 +549,7 @@ def main():
         return 2
     test_assembly()
     test_css()
+    test_console_input()
     test_typescript()
     test_platform_targets()
     print(f"\nSummary: {passed} passed, {failed} failed, {skipped} skipped")

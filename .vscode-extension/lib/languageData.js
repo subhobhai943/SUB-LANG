@@ -110,7 +110,7 @@ const BUILTINS = [
   b('println', ['...values: auto'], 'void', 'Core', 'Writes values to stdout followed by a newline.'),
   b('eprintln', ['...values: auto'], 'void', 'Core', 'Writes values to stderr followed by a newline.'),
   b('show', ['...values: auto'], 'void', 'Core', 'Alias for `println(...)`.'),
-  b('input', ['prompt?: string'], 'string', 'Core', 'Reads a line of text from stdin (printing optional prompt).'),
+  b('input', ['prompt?: string'], 'string', 'Core', 'Prints an optional prompt and reads one line without the line ending. Returns an empty string at EOF.'),
   b('len', ['value: string | array | object'], 'int', 'Core', 'Returns the length of a string, array, or object key count.'),
   b('length', ['value: string | array | object'], 'int', 'Core', 'Alias for `len(value)`.'),
   b('range', ['start_or_end: int', 'end?: int', 'step?: int'], 'array', 'Core', 'Creates an integer range array `[start, ..., end)`.'),
@@ -324,10 +324,16 @@ const NATIVE_CROSS_TARGETS = [
   { label: 'riscv32-linux', description: 'Linux RISC-V 32-bit static ELF' },
   { label: 'x86-linux', description: 'Linux x86 32-bit static ELF' },
   { label: 'x86_64-windows', description: 'Windows x86-64 standalone PE32+ (.exe, zero MinGW)' },
+  { label: 'x86-windows', description: 'Windows x86 32-bit .exe (experimental)' },
+  { label: 'arm64-windows', description: 'Windows ARM64 .exe (experimental)' },
+  { label: 'x86_64-macos', description: 'macOS Intel Mach-O (experimental)' },
+  { label: 'arm64-macos', description: 'macOS Apple Silicon Mach-O (experimental)' },
   { label: 'aarch64-android', description: 'Android ARM64-v8a 16KB-page ELF (zero NDK)' },
   { label: 'arm32-android', description: 'Android armeabi-v7a ELF' },
   { label: 'x86_64-android', description: 'Android x86-64 ELF' },
   { label: 'x86-android', description: 'Android x86 ELF' },
+  { label: 'riscv64-android', description: 'Android RISC-V 64-bit ELF (experimental)' },
+  { label: 'wasm32', description: 'Standalone WebAssembly module (.wasm)' },
 ];
 
 const TRANSPILE_TARGETS = [

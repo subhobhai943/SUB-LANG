@@ -297,7 +297,7 @@ static DataType builtin_ret_type(LowerCtx *L, const char *name, ASTNode *call) {
         !strcmp(name, "trim") || !strcmp(name, "substr") || !strcmp(name, "substring") ||
         !strcmp(name, "char_at") || !strcmp(name, "replace") || !strcmp(name, "join") ||
         !strcmp(name, "chr") || !strcmp(name, "read_file") || !strcmp(name, "sha256") ||
-        !strcmp(name, "type"))
+        !strcmp(name, "input") || !strcmp(name, "type"))
         return TYPE_STRING;
     if (!strcmp(name, "int") || !strcmp(name, "len") || !strcmp(name, "find") ||
         !strcmp(name, "ord") || !strcmp(name, "push") || !strcmp(name, "append") ||
@@ -1022,6 +1022,16 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
         gen_expr(L, n->children[0]); nir_st_loc(L->F, s_a, V0);
         gen_as(L, n->children[1], TYPE_STRING);
         nir_ld_loc(L->F, V1, s_a); call_rt2(L, NRT_OBJ_DELETE, V0, V1, V0); *out_t = TYPE_BOOL; return 1;
+    }
+
+    if (!strcmp(name, "input")) {
+        if (n->child_count) {
+            gen_as(L, n->children[0], TYPE_STRING);
+            call_rt1(L, NRT_PUTS, V0, V0);
+        }
+        nir_call(L->F, V0, L->M->rt_id[NRT_INPUT], 0);
+        *out_t = TYPE_STRING;
+        return 1;
     }
 
     /* System & Crypto builtins */

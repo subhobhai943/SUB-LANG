@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const vscode = require('vscode');
+const { compileArgs, createToolTask } = require('./lib/commands');
 const { NATIVE_CROSS_TARGETS, TRANSPILE_TARGETS } = require('./lib/languageData');
 const { SEMANTIC_TOKEN_TYPES, SEMANTIC_TOKEN_MODIFIERS } = require('./lib/parser');
 const { findToolBinary } = require('./lib/diagnostics');
@@ -127,13 +128,6 @@ function getSubSettings() {
       openOutput: cfg.get('transpile.openOutput', true),
     },
   };
-}
-
-function shellQuote(arg) {
-  if (process.platform === 'win32') {
-    return `"${String(arg).replace(/"/g, '\\"')}"`;
-  }
-  return `'${String(arg).replace(/'/g, "'\\''")}'`;
 }
 
 let activeClient = null;
@@ -281,7 +275,7 @@ async function activate(context) {
     try {
       const initResult = await conn.sendRequest('initialize', {
         processId: process.pid,
-        clientInfo: { name: 'vscode-sub-language-support', version: '1.3.0' },
+        clientInfo: { name: 'vscode-sub-language-support', version: require('./package.json').version },
         rootUri: roots[0] ? vscode.Uri.file(roots[0]).toString() : null,
         workspaceFolders: (vscode.workspace.workspaceFolders || []).map((f) => ({
           uri: f.uri.toString(),
@@ -624,11 +618,12 @@ async function activate(context) {
     })
   );
 
-  // ── Helper to run commands in an integrated terminal ──
-  const getOrCreateTerminal = () => {
-    const existing = vscode.window.terminals.find((t) => t.name === 'SUB');
-    if (existing) return existing;
-    return vscode.window.createTerminal('SUB');
+  const launch = async (name, binary, args, file, interactive = false) => {
+    try {
+      await vscode.tasks.executeTask(createToolTask(vscode, name, binary, args, file, interactive));
+    } catch (err) {
+      vscode.window.showErrorMessage(`SUB ${name} failed to start: ${err.message}`);
+    }
   };
 
   const getActiveSubFile = async () => {
@@ -637,10 +632,14 @@ async function activate(context) {
       vscode.window.showWarningMessage('Open a SUB (.sb) file first.');
       return null;
     }
-    if (editor.document.isDirty) {
-      await editor.document.save();
+    const doc = editor.document;
+    if ((doc.isDirty || doc.isUntitled) && !(await doc.save())) return null;
+    const saved = doc.isUntitled ? vscode.window.activeTextEditor?.document : doc;
+    if (!saved || saved.languageId !== 'sub' || saved.uri.scheme !== 'file' || saved.isDirty) {
+      vscode.window.showWarningMessage('Save the SUB file to disk first.');
+      return null;
     }
-    return editor.document.uri.fsPath;
+    return saved.uri.fsPath;
   };
 
   // ── Commands ──
@@ -653,9 +652,7 @@ async function activate(context) {
         vscode.window.showErrorMessage('Could not find `subi`. Set `sub.subiPath` or add SUB to PATH.');
         return;
       }
-      const term = getOrCreateTerminal();
-      term.show(true);
-      term.sendText(`${shellQuote(subi)} ${shellQuote(filePath)}`);
+      return launch('Run', subi, [filePath], filePath, true);
     }),
 
     vscode.commands.registerCommand('sub.compileNative', async () => {
@@ -666,10 +663,7 @@ async function activate(context) {
         vscode.window.showErrorMessage('Could not find `subc`. Set `sub.subcPath` or add SUB to PATH.');
         return;
       }
-      const outPath = filePath.replace(/\.(sb|sub)$/i, '');
-      const term = getOrCreateTerminal();
-      term.show(true);
-      term.sendText(`${shellQuote(subc)} ${shellQuote(filePath)} -o ${shellQuote(outPath)}`);
+      return launch('Compile', subc, compileArgs(filePath), filePath);
     }),
 
     vscode.commands.registerCommand('sub.compileCrossTarget', async () => {
@@ -684,11 +678,7 @@ async function activate(context) {
         vscode.window.showErrorMessage('Could not find `subc`. Set `sub.subcPath` or add SUB to PATH.');
         return;
       }
-      const suffix = pick.label.includes('windows') ? '.exe' : '';
-      const outPath = `${filePath.replace(/\.(sb|sub)$/i, '')}_${pick.label}${suffix}`;
-      const term = getOrCreateTerminal();
-      term.show(true);
-      term.sendText(`${shellQuote(subc)} ${shellQuote(filePath)} --target ${pick.label} -o ${shellQuote(outPath)}`);
+      return launch('Compile ' + pick.label, subc, compileArgs(filePath, pick.label), filePath);
     }),
 
     vscode.commands.registerCommand('sub.transpile', async () => {
@@ -729,9 +719,7 @@ async function activate(context) {
         vscode.window.showErrorMessage('Could not find `subi`. Set `sub.subiPath` or add SUB to PATH.');
         return;
       }
-      const term = vscode.window.createTerminal('SUB REPL');
-      term.show(true);
-      term.sendText(shellQuote(subi));
+      return launch('REPL', subi, [], undefined, true);
     }),
 
     vscode.commands.registerCommand('sub.listPackages', () => {

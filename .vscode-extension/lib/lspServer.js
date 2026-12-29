@@ -31,7 +31,7 @@ const {
 const { runDiagnostics, buildQuickFixes } = require('./diagnostics');
 const { LspMessageReader, writeLspMessage } = require('./lspProtocol');
 
-const SERVER_VERSION = '1.3.0';
+const SERVER_VERSION = require('../package.json').version;
 
 // LSP SymbolKind enum
 const SYMBOL_KIND = {

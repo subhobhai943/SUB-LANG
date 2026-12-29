@@ -690,3 +690,43 @@ test('sub-lsp full stdio LSP 3.17 session (init, diagnostics, incremental sync, 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('native output names follow the selected target independently of the host', () => {
+  const { compileArgs } = require('../lib/commands');
+  const file = "My project's (demo) & $name.SUB";
+  const base = file.slice(0, -4);
+  assert.deepEqual(compileArgs(file, undefined, 'win32'), [file, '-o', base + '.exe']);
+  assert.deepEqual(compileArgs(file, undefined, 'linux'), [file, '-o', base]);
+  assert.notEqual(compileArgs('untitled', undefined, 'linux').at(-1), 'untitled');
+  const targets = new Set(NATIVE_CROSS_TARGETS.map(t => t.label));
+  assert.equal(targets.size, NATIVE_CROSS_TARGETS.length);
+  for (const label of ['x86-windows', 'arm64-windows', 'x86_64-macos', 'arm64-macos', 'riscv64-android', 'wasm32']) {
+    assert.ok(targets.has(label), label);
+  }
+  for (const target of targets) {
+    const suffix = target.endsWith('-windows') ? '.exe' : target === 'wasm32' ? '.wasm' : '';
+    assert.deepEqual(compileArgs(file, target, 'win32'),
+      [file, '--target', target, '-o', base + '_' + target + suffix]);
+  }
+});
+
+test('tool tasks preserve literal arguments and focus interactive processes', () => {
+  const { createToolTask } = require('../lib/commands');
+  const folder = { uri: { fsPath: REPO_ROOT } };
+  const vscode = {
+    workspace: { getWorkspaceFolder: () => folder },
+    Uri: { file: fsPath => ({ fsPath }) },
+    TaskScope: { Workspace: 2 }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Dedicated: 2 },
+    Task: class { constructor(def, scope, name, source, execution) { this.execution = execution; } },
+    ProcessExecution: class { constructor(bin, args, options) { Object.assign(this, { bin, args, options }); } },
+  };
+  const file = path.join(REPO_ROOT, "Bob's $demo & example.sb");
+  const bin = path.join(REPO_ROOT, 'SUB tools', 'subi');
+  const run = createToolTask(vscode, 'Run', bin, [file], file, true);
+  assert.equal(run.execution.bin, bin);
+  assert.deepEqual(run.execution.args, [file]);
+  assert.equal(run.execution.options.cwd, REPO_ROOT);
+  assert.equal(run.presentationOptions.focus, true);
+  assert.equal(createToolTask(vscode, 'Compile', bin, [file], file, false).presentationOptions.focus, false);
+  assert.deepEqual(createToolTask(vscode, 'REPL', bin, [], undefined, true).execution.args, []);
+});

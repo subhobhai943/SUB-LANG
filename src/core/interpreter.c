@@ -3358,17 +3358,29 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
                 print_val(prompt);
                 val_free(prompt);
             }
-            char buf[1024];
-            if (!fgets(buf, sizeof(buf), stdin)) {
-                SubVal empty = make_str("");
-                provenance_attach(&empty, node, "input() = \"\"", NULL, NULL, 1);
-                return empty;
+            fflush(stdout);
+            size_t cap = 256, len = 0;
+            char *buf = malloc(cap);
+            if (!buf) { runtime_error("input: out of memory"); return NULL_VAL; }
+            int ch;
+            while ((ch = fgetc(stdin)) != EOF && ch != '\n') {
+                if (len + 1 == cap) {
+                    char *next = cap <= SIZE_MAX / 2 ? realloc(buf, cap * 2) : NULL;
+                    if (!next) {
+                        free(buf);
+                        runtime_error("input: line too large for available memory");
+                        return NULL_VAL;
+                    }
+                    cap *= 2;
+                    buf = next;
+                }
+                buf[len++] = (char)ch;
             }
-            size_t l = strlen(buf);
-            if (l > 0 && buf[l - 1] == '\n') buf[l - 1] = '\0';
-            SubVal input = make_str(buf);
+            if (len && buf[len - 1] == '\r') len--;
+            buf[len] = '\0';
+            SubVal input = {VAL_STRING, {.sv = buf}, NULL};
             char label[1200];
-            snprintf(label, sizeof(label), "input() = %s", buf);
+            snprintf(label, sizeof(label), "input() = %s", len ? buf : "\"\"");
             provenance_attach(&input, node, label, NULL, NULL, 1);
             return input;
         }

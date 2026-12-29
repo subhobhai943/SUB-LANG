@@ -3629,11 +3629,24 @@ static char* generate_c_code(ASTNode *ast) {
     sb_append(sb, "    char ch[2]; ch[0] = s[idx]; ch[1] = 0;\n    return sub_strdup(ch);\n}\n\n");
 
     sb_append(sb, "/* Built-in Functions */\n");
-    sb_append(sb, "static inline char* sub_input(const char* prompt) {\n");
-    sb_append(sb, "    if (prompt) printf(\"%%s\", prompt);\n    char buf[1024];\n");
-    sb_append(sb, "    if (fgets(buf, sizeof(buf), stdin)) {\n");
-    sb_append(sb, "        size_t len = strlen(buf);\n        if (len > 0 && buf[len-1] == '\\n') buf[len-1] = '\\0';\n");
-    sb_append(sb, "        if (len > 1 && buf[len-2] == '\\r') buf[len-2] = '\\0';\n        return sub_strdup(buf);\n    }\n    return sub_strdup(\"\");\n}\n");
+    sb_append(sb, "static inline char* sub_input(const char* prompt) {\n"
+                  "    if (prompt) fputs(prompt, stdout);\n"
+                  "    fflush(stdout);\n"
+                  "    size_t cap = 256, len = 0;\n"
+                  "    char *buf = (char*)malloc(cap);\n"
+                  "    if (!buf) sub_die(\"input: out of memory\");\n"
+                  "    int ch;\n"
+                  "    while ((ch = fgetc(stdin)) != EOF && ch != '\\n') {\n"
+                  "        if (len + 1 == cap) {\n"
+                  "            char *next = cap <= SIZE_MAX / 2 ? (char*)realloc(buf, cap * 2) : NULL;\n"
+                  "            if (!next) { free(buf); sub_die(\"input: line too large for available memory\"); }\n"
+                  "            cap *= 2; buf = next;\n"
+                  "        }\n"
+                  "        buf[len++] = (char)ch;\n"
+                  "    }\n"
+                  "    if (len && buf[len-1] == '\\r') len--;\n"
+                  "    buf[len] = '\\0';\n"
+                  "    return buf;\n}\n");
     sb_append(sb, "static inline double sub_float_from_str(const char* s) { return s ? strtod(s, NULL) : 0.0; }\n");
     sb_append(sb, "static inline long long sub_int_from_str(const char* s) { return s ? strtoll(s, NULL, 10) : 0; }\n");
     sb_append(sb, "static inline char* sub_str_from_long(long long v) { char buf[64]; snprintf(buf, sizeof(buf), \"%%lld\", v); return sub_strdup(buf); }\n");

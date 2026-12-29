@@ -15,6 +15,7 @@
 
 #include "x64_internal.h"
 #include "desktop.h"
+#include "pe64.h"
 #include "native_asm.h"
 #include "windows_compat.h"
 #include <stdarg.h>
@@ -5404,16 +5405,22 @@ static void emit_http_read_req(NCtx *c) {
 /* rdi=prompt_or_0 -> rax=line string (strips trailing \n and optional \r). */
 static void emit_input(NCtx *c) {
     e_push(T, R12); e_push(T, R13); e_push(T, R14); e_push(T, R15);
+    if (c->os == X64_OS_WINDOWS) {
+        /* Win64 shadow space, fifth argument and a DWORD byte count. */
+        e_push(T, RBP);
+        e_mov_r_r(T, RBP, RSP);
+        e_and_r_imm(T, RSP, -16);
+        e_sub_r_imm(T, RSP, 48);
+    }
     e_test_r_r(T, RDI, RDI);
     size_t no_prompt = e_jcc(T, CC_E);
     nc_call_rt(c, RT_PUTSN);
     here(c, no_prompt);
 
     if (c->os == X64_OS_WINDOWS) {
-        nc_load_cstr(c, RAX, "");
-        e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
-        e_ret(T);
-        return;
+        e_mov_r_imm64(T, RCX, (uint64_t)(int64_t)-10); /* STD_INPUT_HANDLE */
+        nc_call_win(c, WIN_GET_STD_HANDLE);
+        e_mov_r_r(T, R15, RAX);
     }
 
     e_mov_r_imm64(T, R13, 256);          /* cap */
@@ -5427,7 +5434,6 @@ static void emit_input(NCtx *c) {
     e_lea_r_mem(T, RAX, R14, 1);
     e_cmp_r_r(T, RAX, R13);
     size_t have_room = e_jcc(T, CC_B);
-    e_mov_r_r(T, R15, R13);              /* old_cap */
     e_shl_r_imm8(T, R13, 1);             /* new_cap */
     e_mov_r_r(T, RDI, R13);
     nc_call_rt(c, RT_ALLOC);
@@ -5438,13 +5444,29 @@ static void emit_input(NCtx *c) {
     nc_call_rt(c, RT_MEMCPY);
     here(c, have_room);
 
-    /* read(0, buf + len, 1) */
-    e_xor_r_r(T, RDI, RDI);              /* fd 0 */
-    e_lea_r_mem(T, RSI, R12, 0);
-    e_add_r_r(T, RSI, R14);
-    e_mov_r_imm64(T, RDX, 1);
-    e_xor_r_r(T, RAX, RAX);              /* sys_read = 0 */
-    runtime_syscall(c, 3);
+    if (c->os == X64_OS_WINDOWS) {
+        e_mov_r_r(T, RCX, R15);
+        e_mov_r_r(T, RDX, R12);
+        e_add_r_r(T, RDX, R14);
+        e_mov_r_imm(T, R8, 1);
+        e_lea_r_mem(T, R9, RSP, 40);
+        e_xor_r_r(T, RAX, RAX);
+        e_mov_mem_r(T, RSP, 32, RAX);
+        e_mov_mem32_r(T, RSP, 40, RAX);
+        nc_call_win(c, WIN_READ_FILE);
+        e_test_r_r(T, RAX, RAX);
+        size_t failed = e_jcc(T, CC_E);
+        e_mov_r32_mem(T, RAX, RSP, 40);
+        here(c, failed);
+    } else {
+        /* read(0, buf + len, 1) */
+        e_xor_r_r(T, RDI, RDI);              /* fd 0 */
+        e_lea_r_mem(T, RSI, R12, 0);
+        e_add_r_r(T, RSI, R14);
+        e_mov_r_imm64(T, RDX, 1);
+        e_xor_r_r(T, RAX, RAX);              /* sys_read = 0 */
+        runtime_syscall(c, 3);
+    }
     e_cmp_r_imm(T, RAX, 1);
     size_t eof = e_jcc(T, CC_NE);
 
@@ -5477,6 +5499,10 @@ static void emit_input(NCtx *c) {
     e_mov_mem8_r(T, RAX, 0, RDX);
     e_mov_r_r(T, RAX, R12);
 
+    if (c->os == X64_OS_WINDOWS) {
+        e_mov_r_r(T, RSP, RBP);
+        e_pop(T, RBP);
+    }
     e_pop(T, R15); e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
     e_ret(T);
 }

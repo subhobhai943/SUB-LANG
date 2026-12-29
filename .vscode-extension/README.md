@@ -1,6 +1,6 @@
 # SUB Language Support & LSP Server (`sub-lsp`)
 
-[![Version](https://img.shields.io/badge/version-1.3.0-blue.svg)](https://github.com/subhobhai943/sub-lang)
+[![Version](https://img.shields.io/badge/version-1.4.0-blue.svg)](https://github.com/subhobhai943/sub-lang)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/subhobhai943/sub-lang/blob/main/LICENSE)
 
 Official Visual Studio Code extension and standalone **Language Server Protocol (LSP 3.17)** server (`sub-lsp`) for the **SUB Programming Language** (`.sb`, `.sub`).
@@ -15,8 +15,8 @@ Official Visual Studio Code extension and standalone **Language Server Protocol 
 - **Navigation & Refactoring**: Go to Definition (in-file, local `.sb`, and `stdlib/*.sb` symbols), Find References, Document Highlights, hierarchical Outline (`documentSymbol`), Workspace Symbol search, Safe Rename (`prepareRename` + `rename`), Semantic Tokens, Parameter Inlay Hints, Code Folding, and Brace-Aware Formatting (`Shift+Alt+F`).
 
 ### VS Code Extension Commands & Tasks
-- **Run SUB File** (`Ctrl+Alt+R` / editor play button) with `subi`
-- **Compile to Native Binary** (`subc`) and **Cross-Compile Native Target...** (11 targets: Linux, Windows `.exe`, Android 16KB ELF)
+- **Run SUB File** (`Ctrl+Alt+R` / editor play button) with `subi`. Run and REPL tasks focus the terminal for interactive input. Compile tasks leave focus in the editor.
+- **Compile to Native Binary** (`subc`) and **Cross-Compile Native Target...** (17 targets across Linux, Windows, macOS, Android and WebAssembly)
 - **Transpile to Target Language...** (16 targets with side-by-side preview)
 - **Interactive REPL**, **List Installed Packages**, **Check File Diagnostics**, **Restart SUB Language Server**, and `type: "sub"` VS Code Tasks
 
@@ -71,7 +71,7 @@ language-servers = ["sub-lsp"]
 cd .vscode-extension
 npm test
 npx @vscode/vsce package --no-dependencies
-code --install-extension sub-lang-1.3.0.vsix
+code --install-extension sub-lang-1.4.0.vsix
 ```
 
 ## License

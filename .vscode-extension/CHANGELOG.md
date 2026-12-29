@@ -1,5 +1,11 @@
 # Change Log
 
+## [1.4.0] - 2026-12-29
+
+- Added Windows x86 and ARM64, both macOS architectures, Android RISC-V and WebAssembly to the target picker.
+- Run, compile and REPL commands launch processes directly in VS Code tasks. Interactive commands focus the terminal for input.
+- Cancelling a save stops the command. Windows binaries and WebAssembly modules get the appropriate output suffix.
+
 ## [1.3.0] - 2026-12-12
 
 ### Added

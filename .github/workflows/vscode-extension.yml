@@ -131,6 +131,7 @@ jobs:
                   "extension/package.json",
                   "extension/extension.js",
                   "extension/lib/languageData.js",
+                  "extension/lib/commands.js",
                   "extension/lib/parser.js",
                   "extension/lib/diagnostics.js",
                   "extension/lib/lspProtocol.js",

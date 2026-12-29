@@ -259,6 +259,79 @@ static void build_putsn(NirModule *m) {
     nir_ret(f, V0);
 }
 
+/* Read exactly one line without consuming bytes from the next input().
+   Keep the buffer, length and capacity in locals across calls and syscalls. */
+static void build_input(NirModule *m) {
+    NirFunc *f = &m->funcs[m->rt_id[NRT_INPUT]];
+    int buf = nir_new_local(f), len = nir_new_local(f), cap = nir_new_local(f);
+    int loop = nir_new_label(f), read_byte = nir_new_label(f);
+    int done = nir_new_label(f), terminate = nir_new_label(f);
+
+    nir_imm(f, V0, 256);
+    nir_st_loc(f, cap, V0);
+    rt_call1(f, m, NRT_ALLOC, V0, V0);
+    nir_st_loc(f, buf, V0);
+    nir_imm(f, V0, 0);
+    nir_st_loc(f, len, V0);
+
+    nir_label(f, loop);
+    nir_ld_loc(f, V0, len);
+    nir_imm(f, V1, 1);
+    nir_bin(f, NIR_ADD, V2, V0, V1);
+    nir_ld_loc(f, V3, cap);
+    nir_bin(f, NIR_LT, V4, V2, V3);
+    nir_jnz(f, V4, read_byte);
+    nir_bin(f, NIR_SHL, V3, V3, V1);
+    nir_st_loc(f, cap, V3);
+    rt_call1(f, m, NRT_ALLOC, V2, V3);
+    nir_ld_loc(f, V1, buf);
+    nir_ld_loc(f, V0, len);
+    rt_call3(f, m, NRT_MEMCPY, V2, V2, V1, V0);
+    nir_st_loc(f, buf, V2);
+
+    nir_label(f, read_byte);
+    nir_ld_loc(f, V1, buf);
+    nir_ld_loc(f, V2, len);
+    nir_bin(f, NIR_ADD, V1, V1, V2);
+    nir_imm(f, V0, 0);
+    nir_imm(f, V2, 1);
+    nir_arg(f, 0, V0);
+    nir_arg(f, 1, V1);
+    nir_arg(f, 2, V2);
+    nir_sys(f, V0, NIR_SYS_READ, 3);
+    nir_imm(f, V1, 1);
+    nir_bin(f, NIR_NE, V2, V0, V1);
+    nir_jnz(f, V2, done);
+    nir_ld_loc(f, V0, buf);
+    nir_ld_loc(f, V1, len);
+    nir_bin(f, NIR_ADD, V2, V0, V1);
+    nir_ld8u(f, V3, V2, 0);
+    nir_imm(f, V4, '\n');
+    nir_bin(f, NIR_EQ, V2, V3, V4);
+    nir_jnz(f, V2, done);
+    nir_imm(f, V2, 1);
+    nir_bin(f, NIR_ADD, V1, V1, V2);
+    nir_st_loc(f, len, V1);
+    nir_jmp(f, loop);
+
+    nir_label(f, done);
+    nir_ld_loc(f, V0, buf);
+    nir_ld_loc(f, V1, len);
+    nir_bin(f, NIR_ADD, V2, V0, V1);
+    nir_jz(f, V1, terminate);
+    nir_imm(f, V4, 1);
+    nir_bin(f, NIR_SUB, V3, V2, V4);
+    nir_ld8u(f, V4, V3, 0);
+    nir_imm(f, V5, '\r');
+    nir_bin(f, NIR_NE, V1, V4, V5);
+    nir_jnz(f, V1, terminate);
+    nir_mov(f, V2, V3);
+    nir_label(f, terminate);
+    nir_imm(f, V1, 0);
+    nir_st8(f, V2, 0, V1);
+    nir_ret(f, V0);
+}
+
 /* NRT_DIE(msg) -> write(2, msg, strlen(msg)); exit_group(70) */
 static void build_die(NirModule *m) {
     NirFunc *f = &m->funcs[m->rt_id[NRT_DIE]];
@@ -2408,7 +2481,8 @@ void nir_emit_runtime(NirModule *m) {
         { NRT_SHA256,      "__rt_sha256",      1 },
         { NRT_VAL_STR,     "__rt_val_str",     2 },
         { NRT_ARR_STR,     "__rt_arr_str",     2 },
-        { NRT_OBJ_STR,     "__rt_obj_str",     1 }
+        { NRT_OBJ_STR,     "__rt_obj_str",     1 },
+        { NRT_INPUT,       "__rt_input",       0 }
     };
     for (int i = 0; i < NRT_COUNT; i++)
         m->rt_id[defs[i].id] = nir_add_func(m, defs[i].name, defs[i].nparams);
@@ -2419,6 +2493,7 @@ void nir_emit_runtime(NirModule *m) {
     build_strlen(m);
     build_puts(m);
     build_putsn(m);
+    build_input(m);
     build_die(m);
     build_i2s(m);
     build_f2s(m);
