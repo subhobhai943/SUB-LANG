@@ -12,6 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 SUBC = ROOT / ("subc.exe" if os.name == "nt" else "subc")
 PE = {"x86-windows": 0x14C, "arm64-windows": 0xAA64, "x86_64-windows": 0x8664}
 MACH = {"arm64-macos": 0x100000C, "x86_64-macos": 0x1000007}
+HOST_PE = {
+    "x86": 0x14C, "i386": 0x14C, "i486": 0x14C, "i586": 0x14C, "i686": 0x14C,
+    "amd64": 0x8664, "x86_64": 0x8664,
+    "arm64": 0xAA64, "aarch64": 0xAA64,
+}
+
+
+def _host_pe_machine(machine):
+    return HOST_PE.get(machine.lower())
 
 
 class DesktopNative(unittest.TestCase):
@@ -56,6 +65,12 @@ class DesktopNative(unittest.TestCase):
                             for i in range(0, limit, 4096))
         self.assertEqual(data[cd + hashes:], expected)
 
+    def test_windows_run_target_matches_host_architecture(self):
+        self.assertEqual(_host_pe_machine("AMD64"), 0x8664)
+        self.assertEqual(_host_pe_machine("i686"), 0x14C)
+        self.assertEqual(_host_pe_machine("ARM64"), 0xAA64)
+        self.assertIsNone(_host_pe_machine("unknown"))
+
     def test_executables(self):
         machine = platform.machine().lower()
         arm = machine in ("arm64", "aarch64")
@@ -70,7 +85,7 @@ class DesktopNative(unittest.TestCase):
                     if cpu != 0x8664:
                         for name in (b"msvcrt.dll", b"_read", b"_write", b"_exit"):
                             self.assertIn(name + b"\0", data)
-                    run = os.name == "nt" and (cpu == 0x14C or arm == (cpu == 0xAA64))
+                    run = os.name == "nt" and cpu == _host_pe_machine(machine)
                 else:
                     self.check_mach(data, cpu)
                     run = platform.system() == "Darwin" and arm == target.startswith("arm64")
