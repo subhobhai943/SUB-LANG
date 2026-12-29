@@ -131,6 +131,8 @@ fn call_node(p, callee, tok) {
     let node = tree("CALL_EXPR", tok, "")
     if callee.kind == "IDENTIFIER" {
         node.value = callee.value
+        node.line = callee.line
+        node.col = callee.col
     } elif callee.kind == "MEMBER_ACCESS" {
         switch callee.value {
             case "substring", "char_at", "contains", "replace", "split", "join":

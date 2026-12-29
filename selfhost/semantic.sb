@@ -121,7 +121,7 @@ fn hint(env: object, name, function_only) {
         }
     }
     if found == "" { return "" }
-    return " (did you mean '" + found + "'?)"
+    return "did you mean '" + found + "'?"
 }
 
 fn report(ctx, line, col, msg) {
@@ -135,12 +135,27 @@ fn undefined_name(ctx, env: object, node, is_fn: bool) {
     let name = node.value
     let category = is_fn ? "function" : "variable"
     let suggestion = hint(env, name, is_fn)
-    report(ctx, node.line, node.col, "Undefined " + category + " '" + name + "'" + suggestion)
+    report(ctx, node.line, node.col, "Undefined " + category + " '" + name + "'")
     if suggestion != "" {
-        println("   = help: " + substring(suggestion, 2, len(suggestion) - 1))
+        println("   = help: " + suggestion)
     } elif !is_fn {
         println("   = help: declare '" + name + "' with 'let " + name + " = ...' before using it")
+    } else {
+        println("   = help: check the spelling, define the function with fn, or import its module")
     }
+}
+
+fn type_hint(wanted) {
+    let example = ""
+    switch wanted {
+        case "int": example = "0"
+        case "float": example = "0.0"
+        case "string": example = "\"text\""
+        case "bool": example = "true"
+    }
+    let msg = "   = help: use a value of type " + wanted
+    if example != "" { msg = msg + ", for example " + example }
+    println(msg)
 }
 
 fn compatible(a, b) {
@@ -161,6 +176,13 @@ fn check_call(ctx, env: object, node) {
         let params = sym.decl.kids
         if len(params) != count {
             report(ctx, node.line, node.col, "Function '" + name + "' expects " + str(len(params)) + " arguments, got " + str(count))
+            let delta = len(params) - count
+            let missing = delta > 0
+            if !missing { delta = -delta }
+            let action = missing ? "add " : "remove "
+            let kind = missing ? " missing " : " extra "
+            let noun = delta == 1 ? "argument" : "arguments"
+            println("   = help: " + action + str(delta) + kind + noun + " in this call")
             return ""
         }
         for i in range(count) {
@@ -169,6 +191,7 @@ fn check_call(ctx, env: object, node) {
             let wanted = params[i].dtype
             if !compatible(wanted, actual) {
                 report(ctx, arg.line, arg.col, "Type error: Argument " + str(i + 1) + " to '" + name + "' expects " + wanted + ", got " + actual)
+                type_hint(wanted)
             }
         }
         return sym.dtype
@@ -194,7 +217,10 @@ fn check_expr(ctx, env: object, node) {
                 undefined_name(ctx, env, node, false)
                 return ""
             }
-            if !sym.ready { report(ctx, node.line, node.col, "Variable '" + name + "' used before initialization") }
+            if !sym.ready {
+                report(ctx, node.line, node.col, "Variable '" + name + "' used before initialization")
+                println("   = help: assign a value before reading this variable")
+            }
             return sym.dtype
         case "LITERAL": return node.dtype
         case "CALL_EXPR": return check_call(ctx, env, node)
@@ -284,7 +310,8 @@ fn check_stmt(ctx, env: object, node) {
             }
             let result = check_expr(ctx, env, node.right)
             if ctx.routine != null && !compatible(ctx.routine.dtype, result) {
-                report(ctx, node.line, 0, "Type error: Return type " + result + " does not match function return type " + ctx.routine.dtype)
+                report(ctx, node.right.line, node.right.col, "Type error: Return type " + result + " does not match function return type " + ctx.routine.dtype)
+                type_hint(ctx.routine.dtype)
             }
         case "BREAK_STMT":
             if ctx.loops == 0 && ctx.switches == 0 {
