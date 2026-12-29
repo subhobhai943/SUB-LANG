@@ -178,7 +178,7 @@ const BUILTINS = [
   b('set_env', ['name: string', 'value: string'], 'bool', 'FS/OS', 'Sets environment variable `name` to `value`.'),
   b('args', [], 'array', 'FS/OS', 'Returns command-line arguments passed to the SUB program.'),
   b('exit', ['code?: int'], 'void', 'FS/OS', 'Terminates the process with exit status `code` (default `0`).'),
-  b('exec', ['command: string'], 'object', 'FS/OS', 'Executes a shell command and returns `{ok, code, out}`.'),
+  b('exec', ['command: string'], 'object', 'FS/OS', 'Runs a literal shell command and returns `{code, out}`. Use exec_argv for dynamic arguments.'),
   b('exec_argv', ['argv: array'], 'object', 'FS/OS', 'Safely executes a program directly without a shell (zero shell injection) on POSIX, BSD, and Windows; returns `{ok, code, out, err}`.'),
   b('time_ms', [], 'int', 'FS/OS', 'Returns monotonic/wall-clock milliseconds as a 64-bit integer.'),
   b('sleep_ms', ['ms: int'], 'void', 'FS/OS', 'Sleeps for `ms` milliseconds.'),
@@ -233,10 +233,10 @@ const BUILTINS = [
   b('https_read_request', ['handle: int'], 'object', 'TLS/HTTPS', 'Reads and parses an HTTP/1.1 request over TLS (`{method, path, query, headers, body, tls_protocol, tls_cipher}`).'),
   b('https_send_response', ['handle: int', 'status: int', 'content_type: string', 'body: string'], 'bool', 'TLS/HTTPS', 'Sends an HTTPS response with HSTS and security headers.'),
   b('https_respond', ['handle: int', 'status: int', 'headers: object', 'body: string'], 'bool', 'TLS/HTTPS', 'Sends an HTTPS response with custom CRLF-sanitized headers.'),
-  b('https_request', ['method: string', 'url: string', 'headers?: object', 'body?: string', 'verify?: bool', 'ca_path?: string'], 'object', 'TLS/HTTPS', 'Performs an HTTPS request with redirect following and cross-origin credential stripping.'),
+  b('https_request', ['method: string', 'url: string', 'headers?: object', 'body?: string', 'verify?: bool', 'ca_path?: string'], 'object', 'TLS/HTTPS', 'Performs an HTTPS request with HTTPS-only redirect following and cross-origin credential stripping.'),
   b('https_fetch', ['url: string', 'verify?: bool', 'ca_path?: string'], 'object', 'TLS/HTTPS', 'Performs an HTTPS GET request.'),
   b('https_post', ['url: string', 'body: string', 'content_type?: string', 'verify?: bool', 'ca_path?: string'], 'object', 'TLS/HTTPS', 'Performs an HTTPS POST request.'),
-  b('https_download', ['url: string', 'dest_path: string', 'headers?: object', 'verify?: bool', 'ca_path?: string'], 'object', 'TLS/HTTPS', 'Streams a binary HTTPS download to `dest_path` with redirect support and SHA-256 digest (`{ok, status, bytes, sha256, error}`).'),
+  b('https_download', ['url: string', 'dest_path: string', 'headers?: object', 'verify?: bool', 'ca_path?: string'], 'object', 'TLS/HTTPS', 'Streams a binary HTTPS download to `dest_path` with HTTPS-only redirect support and SHA-256 digest (`{ok, status, bytes, sha256, error}`).'),
 
   // Databases (SQLite3 & PostgreSQL Wire v3.0)
   b('db_open', ['dsn: string'], 'int', 'Database', 'Opens a SQLite3 (`sqlite:path` / `:memory:`) or PostgreSQL (`postgres://...`) connection handle.'),

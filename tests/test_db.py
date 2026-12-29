@@ -172,13 +172,14 @@ class MockPostgresServer:
                 conn.sendall(pg_msg(b"R", struct.pack("!I", 0)))
 
             elif self.auth_mode == "md5":
-                salt = secrets.token_bytes(4)
+                # Fixed PostgreSQL wire compatibility vector for the synthetic
+                # bob fixture only. The mock never hashes a supplied password.
+                salt = b"SUB1"
                 conn.sendall(pg_msg(b"R", struct.pack("!I", 5) + salt))
                 mtype = recv_exact(conn, 1)
                 mlen = struct.unpack("!I", recv_exact(conn, 4))[0]
                 pw = recv_exact(conn, mlen - 4).rstrip(b"\x00").decode()
-                h1 = hashlib.md5((self.password + self.user).encode()).hexdigest()
-                expected = "md5" + hashlib.md5(h1.encode() + salt).hexdigest()
+                expected = "md5821cd55f273cee33a4e6bb2fdcb64548"
                 if mtype != b"p" or client_user != self.user or pw != expected:
                     conn.sendall(pg_error("28P01", "md5 authentication failed"))
                     return
@@ -463,7 +464,7 @@ def test_postgres_suite(runner_name, runner_fn, workdir, cert_path, key_path):
     srv_scram = MockPostgresServer(auth_mode="scram", password="s3cr3t@pass", user="alice",
                                    ssl_mode="on", ssl_ctx=ctx)
     # 2. MD5 + plaintext (prefer falls back to N)
-    srv_md5 = MockPostgresServer(auth_mode="md5", password="md5password", user="bob", ssl_mode="off")
+    srv_md5 = MockPostgresServer(auth_mode="md5", user="bob", ssl_mode="off")
     # 3. Cleartext + require SSL against no-SSL server (must fail!) + disable succeeds
     srv_clear = MockPostgresServer(auth_mode="cleartext", password="clearpass", user="carol", ssl_mode="off")
     # 4. SCRAM with forged server signature (must be REJECTED by client!)

@@ -4435,12 +4435,12 @@ static char* generate_c_code(ASTNode *ast) {
         sb_append(sb, "    if (!cur||!loc||!*loc||!out||oc<16) return 0;\n");
         sb_append(sb, "    for (const char* p=loc; *p; p++) if (*p=='\\r'||*p=='\\n') return 0;\n");
         sb_append(sb, "    int ch=0, cp=0; char cho[256], cpa[2048]; if (!sub_https_parse_url(cur,&ch,cho,sizeof cho,&cp,cpa,sizeof cpa)) return 0;\n");
-        sb_append(sb, "    if (strncmp(loc,\"https://\",8)==0||strncmp(loc,\"http://\",7)==0) { if (strlen(loc)>=oc) return 0; snprintf(out,oc,\"%%s\",loc); }\n");
-        sb_append(sb, "    else if (strncmp(loc,\"//\",2)==0) { int n=snprintf(out,oc,\"%%s:%%s\",ch?\"https\":\"http\",loc); if(n<=0||(size_t)n>=oc) return 0; }\n");
-        sb_append(sb, "    else if (loc[0]=='/') { int dp=ch?443:80; int n=(cp==dp)?snprintf(out,oc,\"%%s://%%s%%s\",ch?\"https\":\"http\",cho,loc):snprintf(out,oc,\"%%s://%%s:%%d%%s\",ch?\"https\":\"http\",cho,cp,loc); if(n<=0||(size_t)n>=oc) return 0; }\n");
+        sb_append(sb, "    if (strncmp(loc,\"https://\",8)==0) { if (strlen(loc)>=oc) return 0; snprintf(out,oc,\"%%s\",loc); }\n");
+        sb_append(sb, "    else if (!ch) return 0; else if (strncmp(loc,\"//\",2)==0) { int n=snprintf(out,oc,\"https:%%s\",loc); if(n<=0||(size_t)n>=oc) return 0; }\n");
+        sb_append(sb, "    else if (loc[0]=='/') { int dp=443; int n=(cp==dp)?snprintf(out,oc,\"https://%%s%%s\",cho,loc):snprintf(out,oc,\"https://%%s:%%d%%s\",cho,cp,loc); if(n<=0||(size_t)n>=oc) return 0; }\n");
         sb_append(sb, "    else { const char* col=strchr(loc,':'); const char* sl=strchr(loc,'/'); if (col&&(!sl||col<sl)) return 0;\n");
         sb_append(sb, "        char dir[2048]; snprintf(dir,sizeof dir,\"%%s\",cpa); char* ls=strrchr(dir,'/'); if(ls) ls[1]=0; else snprintf(dir,sizeof dir,\"/\");\n");
-        sb_append(sb, "        int dp=ch?443:80; int n=(cp==dp)?snprintf(out,oc,\"%%s://%%s%%s%%s\",ch?\"https\":\"http\",cho,dir,loc):snprintf(out,oc,\"%%s://%%s:%%d%%s%%s\",ch?\"https\":\"http\",cho,cp,dir,loc); if(n<=0||(size_t)n>=oc) return 0; }\n");
+        sb_append(sb, "        int dp=443; int n=(cp==dp)?snprintf(out,oc,\"https://%%s%%s%%s\",cho,dir,loc):snprintf(out,oc,\"https://%%s:%%d%%s%%s\",cho,cp,dir,loc); if(n<=0||(size_t)n>=oc) return 0; }\n");
         sb_append(sb, "    int nh=0, np=0; char nho[256], npa[2048]; if (!sub_https_parse_url(out,&nh,nho,sizeof nho,&np,npa,sizeof npa)) return 0;\n");
         sb_append(sb, "    if (xo) *xo = (nh!=ch || np!=cp || strcasecmp(nho,cho)!=0) ? 1 : 0; return 1;\n}\n");
         sb_append(sb, "static size_t sub_https_find_hend(const char* b, size_t n, size_t* sep) {\n");

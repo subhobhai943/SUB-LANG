@@ -1,5 +1,16 @@
 # Security Policy
 
+## Process and redirect handling
+
+`exec()` accepts only a literal shell command. Pass dynamic arguments separately
+with `exec_argv(["git", "status", "--", filename])`. A shell still interprets
+any script explicitly passed to it. Only run named package scripts from trusted
+manifests.
+
+`https_request` and `https_download` follow redirects only to HTTPS. A blocked
+redirect returns the redirect response for requests and a failed download for
+downloads. Use an HTTPS starting URL and leave certificate verification enabled.
+
 ## Supported versions
 
 Fixes land on `main` and go out in the next release. Only the latest release

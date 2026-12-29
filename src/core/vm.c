@@ -536,6 +536,8 @@ static int vm_ast_supported(ASTNode *node, int depth) {
         /* guard() can attach SUB predicate closures that run inside the tree-walker env.
            Polyglot bridge builtins produce VAL_FOREIGN handles handled by the tree-walker. */
         if (node->value && (strcmp(node->value, "guard") == 0 ||
+                            /* exec must inspect the original literal before evaluation. */
+                            strcmp(node->value, "exec") == 0 ||
                             strcmp(node->value, "kw") == 0 ||
                             strncmp(node->value, "foreign_", 8) == 0)) return 0;
         break;

@@ -718,7 +718,7 @@ ui.window(title="SUB App", width=800, height=600) {
 | `remove(path)` / `rename(from, to)` | Remove a file/empty directory or rename a path | `rename("a", "b")` |
 | `env(name)` / `args()` | Read an environment value or script arguments | `args()` |
 | `exit(code)` | Terminates with the supplied status | `exit(1)` |
-| `exec(command)` | Runs a shell command and returns `{code, out}` | `exec("tar -tf archive.tar")` |
+| `exec(command)` | Runs a literal shell command and returns `{code, out}`. Use `exec_argv` for computed arguments | `exec("tar -tf archive.tar")` |
 
 These system builtins are currently implemented by the interpreter. `exec`
 deliberately uses the platform shell, so callers must never pass unsanitized

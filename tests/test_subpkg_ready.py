@@ -140,6 +140,9 @@ def make_pkg_tarball(pkg_name, version):
 
 def test_exec_and_exec_argv(workdir):
     print("\n[1] exec & safe exec_argv (subi + subc)")
+    computed = run_subi('let command = "echo hello"\nlet result = exec(command)\n', workdir)
+    check(computed.returncode != 0 and "exec_argv" in computed.stderr,
+          "exec requires a literal and suggests exec_argv", computed.stderr)
     py_exe = sb_str_path(sys.executable)
     missing_bin = "C:/nonexistent/subpkg-missing-bin-xyz.exe" if os.name == "nt" else "/nonexistent/subpkg-missing-bin-xyz"
     code = f'''
@@ -498,7 +501,12 @@ def test_https_redirects_and_mini_subpkg(workdir):
             pass
 
         def do_GET(self):
-            if self.path == "/redirect-auth":
+            if self.path == "/plain-redirect":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{reg_port}/plain")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            elif self.path == "/redirect-auth":
                 self.send_response(302)
                 self.send_header("Location", f"https://127.0.0.1:{cdn_port}/echo-auth")
                 self.send_header("Content-Length", "0")
@@ -559,6 +567,8 @@ import "json"
 import "https"
 
 let hdrs = {{ "Authorization": "Bearer top-secret-token", "Cookie": "sid=secret123" }}
+let blocked = https_request("GET", "https://127.0.0.1:{reg_port}/plain-redirect", {{}}, "", true, "{ca_crt_sb}")
+println("blocked_status=" + str(blocked["status"]))
 let resp = https_request("GET", "https://127.0.0.1:{reg_port}/redirect-auth", hdrs, "", true, "{ca_crt_sb}")
 let parsed = json_parse(resp["body"])
 println("redir_status=" + str(resp["status"]))
@@ -575,6 +585,7 @@ println("dl_file_sha_match=" + str(sha256_file("{dl_sb}") == "{tarball_sha}"))
 '''
 
         expected_redir = "\n".join([
+            "blocked_status=302",
             "redir_status=200",
             "has_auth=false",
             "has_cookie=false",

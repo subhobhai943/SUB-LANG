@@ -242,6 +242,7 @@ println("HTTPS_SRV_DONE:" + str(count))
                 fail(f"tls_version/key check ({mode})", f"ver={ossl_ver!r} err={mismatch_err!r}")
 
             ctx = ssl.create_default_context(cafile=pki["ca_cert"])
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
 
             # 1. GET / with XSS payload in query + security header check
             c = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=5)
@@ -466,6 +467,7 @@ println("MTLS_OK")
 
             # Client WITHOUT client cert -> must fail handshake
             no_cert_ctx = ssl.create_default_context(cafile=pki["ca_cert"])
+            no_cert_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             rejected = False
             try:
                 c = http.client.HTTPSConnection("127.0.0.1", port, context=no_cert_ctx, timeout=5)
@@ -477,6 +479,7 @@ println("MTLS_OK")
 
             # Client WITH valid CA-signed client cert -> must succeed
             mtls_ctx = ssl.create_default_context(cafile=pki["ca_cert"])
+            mtls_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             mtls_ctx.load_cert_chain(certfile=pki["cli_crt"], keyfile=pki["cli_key"])
             c = http.client.HTTPSConnection("127.0.0.1", port, context=mtls_ctx, timeout=5)
             c.request("GET", "/secure")
@@ -542,6 +545,7 @@ def run_example_and_native_decline_check(pki):
         )
         try:
             ctx = ssl.create_default_context(cafile=pki["ca_cert"])
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             # Wait for port to accept connections
             ready = False
             for _ in range(50):

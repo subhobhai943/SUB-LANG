@@ -31,8 +31,10 @@ compiled backends refuse their unsupported dynamic/system operations explicitly.
 The interpreter also provides the system layer needed by a future package
 manager: `read_file`, `write_file`, `append_file`, `file_exists`, `is_dir`,
 `mkdir`, `list_dir`, `remove`, `rename`, `env`, `args`, `exit`, and `exec`.
-`exec(command)` invokes a shell and returns an object with `code` and `out`;
-callers must not interpolate untrusted input into the command.
+`exec("echo hello")` requires a single string literal and returns `code` and
+`out`. For dynamic arguments, use `exec_argv(["git", "status", "--", path])`.
+It passes each argument directly to the executable and returns `ok`, `code`,
+`out` and `err`. Keep the executable name trusted.
 
 ## json
 

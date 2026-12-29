@@ -497,7 +497,7 @@ println(arr[1])
             fail("web target generation", f"rc={r.returncode} err={r.stderr}")
         else:
             html = open(html_path).read()
-            m = re.search(r"<script>(.*)</script>", html, re.S)
+            m = re.search(r"<script>(.*?)</script>", html, re.S | re.I)
             if not m or "<style>" not in html:
                 fail("web target structure", "missing <style> or <script>")
             elif shutil.which("node"):

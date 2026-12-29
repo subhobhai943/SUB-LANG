@@ -866,6 +866,12 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     node->data_type = TYPE_ARRAY;
                     return TYPE_ARRAY;
                 }
+                if (fn_name && !strcmp(fn_name, "exec") &&
+                    (node->child_count != 1 || node->children[0]->type != AST_LITERAL ||
+                     node->children[0]->data_type != TYPE_STRING)) {
+                    semantic_report_error_ex("exec requires a single string literal", node->line,
+                                             node->column, 4, "use exec_argv([program, arg]) for dynamic arguments");
+                }
                 if (fn_name && (strcmp(fn_name, "exec") == 0 ||
                                 strcmp(fn_name, "exec_argv") == 0 ||
                                 strcmp(fn_name, "gc_stats") == 0 ||

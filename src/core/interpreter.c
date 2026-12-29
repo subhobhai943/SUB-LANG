@@ -4228,9 +4228,12 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
         }
 
         if (fn && strcmp(fn, "exec") == 0) {
-            if (node->child_count < 1) runtime_error("exec needs a command");
-            SubVal cv = eval(node->children[0], env);
-            const char *command = cv.type == VAL_STRING && cv.sv ? cv.sv : "";
+            if (node->child_count != 1 || node->children[0]->type != AST_LITERAL ||
+                node->children[0]->data_type != TYPE_STRING || !node->children[0]->value) {
+                runtime_error("exec requires a string literal; use exec_argv for dynamic arguments");
+                return NULL_VAL;
+            }
+            const char *command = node->children[0]->value;
 #ifdef _WIN32
             FILE *pipe = _popen(command, "r");
 #else
@@ -4238,10 +4241,8 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
 #endif
             if (!pipe) {
                 runtime_error("exec: cannot run command '%s': %s", command, strerror(errno));
-                val_free(cv);
                 return NULL_VAL;
             }
-            val_free(cv);
             size_t cap = 4096, len = 0;
             char *out = malloc(cap);
             if (!out) runtime_error("exec: out of memory");
@@ -7971,17 +7972,20 @@ static int https_resolve_redirect(const char *cur_url, const char *location,
     if (!https_parse_url_parts(cur_url, &cur_https, cur_host, sizeof(cur_host),
                                &cur_port, cur_path, sizeof(cur_path))) return 0;
 
-    if (strncmp(location, "https://", 8) == 0 || strncmp(location, "http://", 7) == 0) {
+    if (strncmp(location, "https://", 8) == 0) {
         if (strlen(location) >= out_cap) return 0;
         snprintf(out_url, out_cap, "%s", location);
+    } else if (!cur_https) {
+        /* A plain HTTP origin may only redirect to an explicit HTTPS URL. */
+        return 0;
     } else if (strncmp(location, "//", 2) == 0) {
-        int n = snprintf(out_url, out_cap, "%s:%s", cur_https ? "https" : "http", location);
+        int n = snprintf(out_url, out_cap, "https:%s", location);
         if (n <= 0 || (size_t)n >= out_cap) return 0;
     } else if (location[0] == '/') {
-        int defp = cur_https ? 443 : 80;
+        int defp = 443;
         int n = (cur_port == defp)
-            ? snprintf(out_url, out_cap, "%s://%s%s", cur_https ? "https" : "http", cur_host, location)
-            : snprintf(out_url, out_cap, "%s://%s:%d%s", cur_https ? "https" : "http", cur_host, cur_port, location);
+            ? snprintf(out_url, out_cap, "https://%s%s", cur_host, location)
+            : snprintf(out_url, out_cap, "https://%s:%d%s", cur_host, cur_port, location);
         if (n <= 0 || (size_t)n >= out_cap) return 0;
     } else {
         /* Reject non-http(s) schemes like file://, javascript:, ftp:// */
@@ -7993,10 +7997,10 @@ static int https_resolve_redirect(const char *cur_url, const char *location,
         char *last_sl = strrchr(dir, '/');
         if (last_sl) last_sl[1] = '\0';
         else snprintf(dir, sizeof(dir), "/");
-        int defp = cur_https ? 443 : 80;
+        int defp = 443;
         int n = (cur_port == defp)
-            ? snprintf(out_url, out_cap, "%s://%s%s%s", cur_https ? "https" : "http", cur_host, dir, location)
-            : snprintf(out_url, out_cap, "%s://%s:%d%s%s", cur_https ? "https" : "http", cur_host, cur_port, dir, location);
+            ? snprintf(out_url, out_cap, "https://%s%s%s", cur_host, dir, location)
+            : snprintf(out_url, out_cap, "https://%s:%d%s%s", cur_host, cur_port, dir, location);
         if (n <= 0 || (size_t)n >= out_cap) return 0;
     }
 

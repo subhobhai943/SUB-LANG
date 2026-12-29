@@ -1,3 +1,8 @@
+#ifndef _WIN32
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
 #include "desktop.h"
 #include "sub_fast.h"
 #include <stdio.h>
@@ -32,10 +37,10 @@ static int save(const char *path, Buf *b) {
     int failed = !out;
     if (out) {
         failed = fwrite(b->data, 1, b->len, out) != b->len;
-        if (fclose(out)) failed = 1;
 #ifndef _WIN32
-        if (!failed && chmod(path, 0755)) failed = 1;
+        if (!failed && (fflush(out) || fchmod(fileno(out), 0755))) failed = 1;
 #endif
+        if (fclose(out)) failed = 1;
     }
     buf_free(b);
     return failed;
