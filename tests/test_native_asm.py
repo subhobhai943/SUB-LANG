@@ -139,10 +139,40 @@ int main(void) {
             "src/native/native_asm.c", "src/native/native_asm_kernels.S",
             "-o", exe,
         ]
-        run(cmd)
-        out = run([exe]).stdout.strip()
-        assert out.startswith("ASM_KERNELS_OK"), f"Unexpected output: {out}"
-        print(f"  [PASS] Standalone .S assembly kernel unit tests ({out})")
+        for flags in ([], ["-DSUB_DISABLE_ASM"]):
+            run(cmd + flags)
+            out = run([exe]).stdout.strip()
+            assert out.startswith("ASM_KERNELS_OK"), f"Unexpected output: {out}"
+            if flags:
+                assert out.endswith("arch=portable-c"), out
+            print(f"  [PASS] Kernel unit tests ({out})")
+
+
+def test_kernel_selection():
+    """Check feature selection without requiring a cross assembler."""
+    cc = os.environ.get("CC") or "gcc"
+    cases = [
+        ("__x86_64__ __SSE2__", "x86_64-sse2"),
+        ("__x86_64__ __SSE2__ __ILP32__", "portable-c"),
+        ("__x86_64__", "portable-c"),
+        ("__aarch64__", "portable-c"),
+        ("__aarch64__ __ARM_NEON", "aarch64-neon"),
+        ("__riscv __riscv_xlen=64", "portable-c"),
+        ("__riscv __riscv_xlen=64 __riscv_mul", "riscv64-asm"),
+        ("__riscv __riscv_xlen=64 __riscv_zmmul", "riscv64-asm"),
+        ("__arm__ __ARM_ARCH=7", "arm32-asm"),
+        ("__arm__ __ARM_ARCH=7 __thumb__", "portable-c"),
+        ("__arm__ __ARM_ARCH=6", "portable-c"),
+        ("__arm__ __ARM_ARCH=7 __ARMEB__", "portable-c"),
+        ("__i386__", "x86-asm"),
+    ]
+    for features, expected in cases:
+        flags = ["-D" + macro for macro in features.split()]
+        macros = run([cc, "-E", "-dM", "-undef", "-D__GNUC__=1", *flags,
+                      "-x", "c", "src/native/native_asm_target.h"]).stdout
+        assert f'#define SUB_ASM_NAME "{expected}"' in macros, features
+        assert ("#define SUB_ASM_SOURCE " in macros) == (expected != "portable-c"), features
+    print(f"  [PASS] Kernel selection ({len(cases)} target configurations)")
 
 
 def test_standalone_asm_files():
@@ -162,7 +192,11 @@ def test_standalone_asm_files():
 
     asm_obj = os.path.join(ROOT, "src/native/native_asm_kernels.o")
     assert os.path.isfile(asm_obj), "Missing assembled object src/native/native_asm_kernels.o"
-    syms = run(["nm", "-g", "--defined-only", asm_obj]).stdout
+    c_obj = os.path.join(ROOT, "src/native/native_asm.o")
+    # The C object exports the kernels only on fallback builds.
+    symbols = [run(["nm", "-g", "--defined-only", obj]).stdout.split()
+               for obj in (asm_obj, c_obj)]
+    provider = int("sub_asm_fnv1a_32" in symbols[1])
     for sym in (
         "sub_asm_fnv1a_32",
         "sub_asm_fnv1a_64",
@@ -173,8 +207,8 @@ def test_standalone_asm_files():
         "sub_asm_scan_eol",
         "sub_asm_scan_digits",
     ):
-        assert sym in syms, f"Expected exported assembly symbol {sym} in {asm_obj}"
-    print(f"  [PASS] Standalone .S assembly files & exported symbols ({len(expected_files)} files, 8 kernels)")
+        assert sym in symbols[provider] and sym not in symbols[1 - provider], sym
+    print(f"  [PASS] Kernel exports from {('assembly', 'portable C')[provider]} (8 kernels)")
 
 
 def test_codegen_semantics():
@@ -330,6 +364,7 @@ def test_baseline_x86_portability():
 
 def main():
     print("Running native assembly & optimization test suite...")
+    test_kernel_selection()
     test_standalone_asm_files()
     test_c_asm_kernels()
     test_codegen_semantics()

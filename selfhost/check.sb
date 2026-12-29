@@ -1,0 +1,5 @@
+import "semantic"
+
+let argv = args()
+if len(argv) != 1 { exit(2) }
+if analyze(parse_file(argv[0], {})) > 0 { exit(1) }

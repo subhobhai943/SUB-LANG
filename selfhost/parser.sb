@@ -1,0 +1,449 @@
+import "lexer"
+
+# Recursive descent for the braced SUB-core syntax used by the bootstrap.
+# Nodes own an ordered child list plus named edges, as in the seed AST.
+fn tree(kind, tok, value) {
+    return {kind: kind, value: value, line: tok.line, col: tok.col,
+            dtype: "", left: null, right: null, cond: null, body: null, follow: null, kids: []}
+}
+
+fn current(p) {
+    return p.stream[p.pos]
+}
+
+fn fail_parse(p, msg) {
+    let tok = current(p)
+    println(str(tok.line) + ":" + str(tok.col) + " " + msg + " near " + tok.value)
+    exit(1)
+}
+
+fn consume(p) {
+    let tok = current(p)
+    if tok.kind == "EOF" { fail_parse(p, "unexpected end of source") }
+    p.pos += 1
+    return tok
+}
+
+fn at(p, kind) {
+    return current(p).kind == kind
+}
+
+fn accept(p, kind) {
+    if !at(p, kind) { return false }
+    consume(p)
+    return true
+}
+
+fn expect(p, kind) {
+    if !at(p, kind) { fail_parse(p, "expected " + kind) }
+    return consume(p)
+}
+
+fn lines(p) {
+    while accept(p, "NEWLINE") {}
+}
+
+fn separators(p) {
+    while accept(p, "NEWLINE") || accept(p, "SEMICOLON") {}
+}
+
+# Keep the seed's precedence, including shifts below bitwise OR.
+fn precedence(op) {
+    switch op {
+        case "=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>=": return 1
+        case "||": return 3
+        case "&&": return 4
+        case "<<", ">>": return 5
+        case "|": return 6
+        case "^": return 7
+        case "&": return 8
+        case "==", "!=": return 9
+        case "<", ">", "<=", ">=": return 10
+        case "+", "-": return 11
+        case "*", "/", "%": return 12
+        case "**": return 14
+    }
+    return 0
+}
+
+fn expr_list(p, node, closing) {
+    lines(p)
+    while !at(p, closing) {
+        if node.kind == "OBJECT_LITERAL" {
+            let key = consume(p)
+            let pair = tree("VAR_DECL", key, key.value)
+            expect(p, "COLON")
+            pair.right = expression(p, 1)
+            push(node.kids, pair)
+        } else {
+            let item = expression(p, 1)
+            push(node.kids, item)
+        }
+        lines(p)
+        if !accept(p, "COMMA") { break }
+        lines(p)
+    }
+    expect(p, closing)
+}
+
+fn atom(p) {
+    let tok = consume(p)
+    let node = tree("LITERAL", tok, tok.value)
+    switch tok.kind {
+        case "LPAREN":
+            lines(p)
+            node = expression(p, 1)
+            lines(p)
+            expect(p, "RPAREN")
+        case "LBRACKET":
+            node = tree("ARRAY_LITERAL", tok, "")
+            expr_list(p, node, "RBRACKET")
+        case "LBRACE":
+            node = tree("OBJECT_LITERAL", tok, "")
+            expr_list(p, node, "RBRACE")
+        case "IDENTIFIER", "INT", "FLOAT", "STRING_TYPE", "BOOL", "UI":
+            node.kind = "IDENTIFIER"
+        case "WHY":
+            node.kind = "WHY_EXPR"
+            node.right = expression(p, 13)
+        case "STRING_LITERAL": node.dtype = "string"
+        case "TRUE", "FALSE": node.dtype = "bool"
+        case "NULL": node.dtype = "null"
+        case "NUMBER":
+            node.dtype = "int"
+            let v = tok.value
+            if !contains(v, "x") && !contains(v, "X") && (contains(v, ".") || contains(v, "e") || contains(v, "E")) {
+                node.dtype = "float"
+            }
+        case "OPERATOR":
+            switch tok.value {
+                case "!", "-", "+", "~", "++", "--":
+                    node.kind = "UNARY_EXPR"
+                    node.right = expression(p, 13)
+                default: fail_parse(p, "invalid prefix operator")
+            }
+        default: fail_parse(p, "expected expression")
+    }
+    return node
+}
+
+fn call_node(p, callee, tok) {
+    let node = tree("CALL_EXPR", tok, "")
+    if callee.kind == "IDENTIFIER" {
+        node.value = callee.value
+    } elif callee.kind == "MEMBER_ACCESS" {
+        switch callee.value {
+            case "substring", "char_at", "contains", "replace", "split", "join":
+                node.value = callee.value
+                push(node.kids, callee.left)
+            default: node.left = callee
+        }
+    } else {
+        node.left = callee
+    }
+    expr_list(p, node, "RPAREN")
+    return node
+}
+
+fn expression(p, minimum) {
+    let lhs = atom(p)
+    while true {
+        let tok = current(p)
+        if accept(p, "LPAREN") {
+            lhs = call_node(p, lhs, tok)
+        } elif accept(p, "LBRACKET") {
+            let index = tree("ARRAY_ACCESS", tok, "")
+            index.left = lhs
+            index.right = expression(p, 1)
+            expect(p, "RBRACKET")
+            lhs = index
+        } elif accept(p, "DOT") {
+            let member = tree("MEMBER_ACCESS", tok, consume(p).value)
+            member.left = lhs
+            lhs = member
+        } elif minimum <= 2 && accept(p, "QUESTION") {
+            let choice = tree("TERNARY_EXPR", tok, "")
+            choice.cond = lhs
+            choice.left = expression(p, 1)
+            expect(p, "COLON")
+            choice.right = expression(p, 1)
+            lhs = choice
+        } elif tok.kind == "OPERATOR" {
+            if minimum == 1 && (tok.value == "++" || tok.value == "--") {
+                consume(p)
+                let post = tree("UNARY_EXPR", tok, tok.value)
+                post.left = lhs
+                return post
+            }
+            let prec = precedence(tok.value)
+            if prec < minimum { break }
+            consume(p)
+            lines(p)
+            let op = tree("BINARY_EXPR", tok, tok.value)
+            let limit = prec + 1
+            if prec == 1 {
+                op.kind = "ASSIGN_STMT"
+                limit = 1
+            }
+            if prec == 14 { limit = 13 }
+            op.left = lhs
+            op.right = expression(p, limit)
+            lhs = op
+        } else {
+            break
+        }
+    }
+    return lhs
+}
+
+fn block(p) {
+    separators(p)
+    let node = tree("BLOCK", expect(p, "LBRACE"), "")
+    statements(p, node, false)
+    expect(p, "RBRACE")
+    return node
+}
+
+fn parse_branch(p) {
+    let node = tree("IF_STMT", consume(p), "")
+    node.cond = expression(p, 1)
+    node.body = block(p)
+    separators(p)
+    if at(p, "ELIF") {
+        node.right = parse_branch(p)
+    } elif accept(p, "ELSE") {
+        separators(p)
+        if at(p, "IF") { node.right = parse_branch(p) }
+        else { node.right = block(p) }
+    }
+    return node
+}
+
+fn parse_loop(p) {
+    let node = tree("FOR_STMT", consume(p), expect(p, "IDENTIFIER").value)
+    if expect(p, "IDENTIFIER").value != "in" { fail_parse(p, "expected in") }
+    let seq = expression(p, 1)
+    if seq.kind == "CALL_EXPR" && seq.value == "range" {
+        if len(seq.kids) < 1 || len(seq.kids) > 2 { fail_parse(p, "invalid range") }
+        let span = tree("RANGE_EXPR", node, "range")
+        span.left = seq.kids[0]
+        if len(seq.kids) == 2 { span.right = seq.kids[1] }
+        push(node.kids, span)
+    } else {
+        node.cond = seq
+    }
+    node.body = block(p)
+    return node
+}
+
+fn parse_switch(p) {
+    let node = tree("SWITCH_STMT", consume(p), "")
+    node.cond = expression(p, 1)
+    separators(p)
+    expect(p, "LBRACE")
+    separators(p)
+    while !accept(p, "RBRACE") {
+        let tag = expect(p, "IDENTIFIER")
+        let arm = tree("CASE_CLAUSE", tag, "")
+        if tag.value == "case" {
+            while true {
+                lines(p)
+                let val = expression(p, 1)
+                push(arm.kids, val)
+                if !accept(p, "COMMA") { break }
+            }
+        } elif tag.value == "default" {
+            arm.kind = "DEFAULT_CLAUSE"
+            arm.value = "default"
+        } else { fail_parse(p, "expected case or default") }
+        if !accept(p, "ARROW") { expect(p, "COLON") }
+        separators(p)
+        let body = tree("BLOCK", current(p), "")
+        statements(p, body, true)
+        # SUB cases never fall through. The seed removes a trailing break.
+        let count = len(body.kids)
+        if count > 0 && body.kids[count - 1].kind == "BREAK_STMT" { pop(body.kids) }
+        arm.body = body
+        push(node.kids, arm)
+    }
+    return node
+}
+
+fn declaration(p, kind) {
+    let name = expect(p, "IDENTIFIER")
+    let node = tree(kind, name, name.value)
+    if accept(p, "COLON") { node.dtype = consume(p).value }
+    return node
+}
+
+fn parse_try(p) {
+    let attempt = tree("TRY_STMT", consume(p), "")
+    attempt.body = block(p)
+    separators(p)
+    if at(p, "CATCH") {
+        let handler = tree("CATCH_CLAUSE", consume(p), "")
+        let parens = accept(p, "LPAREN")
+        if at(p, "IDENTIFIER") { handler.value = consume(p).value }
+        if parens { expect(p, "RPAREN") }
+        handler.body = block(p)
+        attempt.right = handler
+        separators(p)
+    }
+    if at(p, "FINALLY") {
+        let cleanup = tree("FINALLY_CLAUSE", consume(p), "")
+        cleanup.body = block(p)
+        if attempt.right == null { attempt.right = cleanup }
+        else { attempt.right.follow = cleanup }
+    }
+    return attempt
+}
+
+fn statement(p) {
+    let tok = current(p)
+    switch tok.kind {
+        case "VAR", "LET", "CONST":
+            consume(p)
+            let decl = declaration(p, tok.kind == "CONST" ? "CONST_DECL" : "VAR_DECL")
+            decl.line = tok.line
+            decl.col = tok.col
+            if at(p, "OPERATOR") && current(p).value == "=" {
+                consume(p)
+                decl.right = expression(p, 1)
+            }
+            return decl
+        case "FUNCTION":
+            consume(p)
+            let func = declaration(p, "FUNCTION_DECL")
+            func.line = tok.line
+            func.col = tok.col
+            expect(p, "LPAREN")
+            lines(p)
+            while !at(p, "RPAREN") {
+                let param = declaration(p, "PARAM_DECL")
+                push(func.kids, param)
+                if !accept(p, "COMMA") { break }
+                lines(p)
+            }
+            expect(p, "RPAREN")
+            if at(p, "COLON") || at(p, "ARROW") {
+                consume(p)
+                func.dtype = consume(p).value
+            }
+            func.body = block(p)
+            return func
+        case "CLASS":
+            consume(p)
+            let cls = tree("CLASS_DECL", tok, expect(p, "IDENTIFIER").value)
+            cls.body = block(p)
+            return cls
+        case "TX":
+            let transaction = tree("TX_STMT", consume(p), "")
+            while !at(p, "LBRACE") && !at(p, "NEWLINE") {
+                let target = expression(p, 1)
+                push(transaction.kids, target)
+                if !accept(p, "COMMA") { break }
+            }
+            transaction.body = block(p)
+            return transaction
+        case "THROW":
+            let thrown = tree("THROW_STMT", consume(p), "")
+            thrown.right = expression(p, 1)
+            return thrown
+        case "TRY": return parse_try(p)
+        case "IF": return parse_branch(p)
+        case "WHILE":
+            let loop = tree("WHILE_STMT", consume(p), "")
+            loop.cond = expression(p, 1)
+            loop.body = block(p)
+            return loop
+        case "DO":
+            let repeat = tree("DO_WHILE_STMT", consume(p), "")
+            repeat.body = block(p)
+            separators(p)
+            expect(p, "WHILE")
+            repeat.cond = expression(p, 1)
+            return repeat
+        case "FOR": return parse_loop(p)
+        case "RETURN":
+            let ret = tree("RETURN_STMT", consume(p), "")
+            if !at(p, "NEWLINE") && !at(p, "SEMICOLON") && !at(p, "RBRACE") && !at(p, "EOF") {
+                ret.right = expression(p, 1)
+            }
+            return ret
+        case "BREAK": return tree("BREAK_STMT", consume(p), "")
+        case "CONTINUE": return tree("CONTINUE_STMT", consume(p), "")
+        case "IDENTIFIER":
+            if tok.value == "switch" || tok.value == "match" { return parse_switch(p) }
+    }
+    return expression(p, 1)
+}
+
+fn statements(p, parent, clause) {
+    separators(p)
+    while !at(p, "EOF") && !at(p, "RBRACE") {
+        let tok = current(p)
+        if clause && tok.kind == "IDENTIFIER" && (tok.value == "case" || tok.value == "default") { break }
+        let stmt = statement(p)
+        push(parent.kids, stmt)
+        separators(p)
+    }
+}
+
+fn folder_of(path: string): string {
+    let i = len(path)
+    while i > 0 && path[i - 1] != "/" { i-- }
+    return substring(path, 0, i)
+}
+
+fn import_module(p, root, folder: string, seen) {
+    let start = consume(p)
+    let spec = consume(p)
+    let name = spec.value
+    if contains(name, ":") {
+        let parts = split(name, ":")
+        if consume(p).value != "as" { fail_parse(p, "expected foreign alias") }
+        let alias = expect(p, "IDENTIFIER")
+        let decl = tree("VAR_DECL", start, alias.value)
+        decl.dtype = "auto"
+        let call = tree("CALL_EXPR", start, "foreign_import")
+        for part in parts {
+            let arg = tree("LITERAL", spec, part)
+            arg.dtype = "string"
+            push(call.kids, arg)
+        }
+        decl.right = call
+        push(root.kids, decl)
+        return
+    }
+    let path = folder + name + ".sb"
+    if !file_exists(path) { path = "stdlib/" + name + ".sb" }
+    if !file_exists(path) { fail_parse(p, "missing module " + name) }
+    if has_key(seen, path) {
+        if seen[path] == 1 { fail_parse(p, "import cycle " + name) }
+        return
+    }
+    let module = parse_file(path, seen)
+    for item in module.kids { push(root.kids, item) }
+}
+
+fn parse_file(path: string, seen) {
+    if !file_exists(path) { exit(1) }
+    seen[path] = 1
+    let tokens = tokenize(read_file(path))
+    if len(tokens) == 0 { exit(1) }
+    let p = {stream: tokens, pos: 0}
+    let root = tree("PROGRAM", current(p), "program")
+    let folder = folder_of(path)
+    separators(p)
+    while !at(p, "EOF") {
+        if at(p, "IMPORT") {
+            import_module(p, root, folder, seen)
+        } else {
+            let stmt = statement(p)
+            push(root.kids, stmt)
+        }
+        separators(p)
+    }
+    seen[path] = 2
+    return root
+}

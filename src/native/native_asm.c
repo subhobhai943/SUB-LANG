@@ -15,36 +15,13 @@
 #include "native_asm.h"
 #include <string.h>
 
-#if (defined(__GNUC__) || defined(__clang__)) && ( \
-        defined(__x86_64__) || \
-        defined(__aarch64__) || \
-        (defined(__riscv) && (__riscv_xlen == 64)) || \
-        (defined(__arm__) && !defined(__thumb__)) || \
-        defined(__i386__))
-#  define SUB_HAS_STANDALONE_ASM 1
-#else
-#  define SUB_HAS_STANDALONE_ASM 0
-#endif
+#include "native_asm_target.h"
 
 const char *sub_asm_arch_name(void) {
-#if SUB_HAS_STANDALONE_ASM
-#  if defined(__x86_64__)
-    return "x86_64-sse2";
-#  elif defined(__aarch64__)
-    return "aarch64-neon";
-#  elif defined(__riscv) && (__riscv_xlen == 64)
-    return "riscv64-asm";
-#  elif defined(__arm__) && !defined(__thumb__)
-    return "arm32-asm";
-#  elif defined(__i386__)
-    return "x86-asm";
-#  endif
-#else
-    return "portable-c";
-#endif
+    return SUB_ASM_NAME;
 }
 
-#if !SUB_HAS_STANDALONE_ASM
+#ifndef SUB_ASM_SOURCE
 
 static inline int is_hws_byte(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\r';
@@ -111,4 +88,4 @@ size_t sub_asm_scan_digits(const char *p, size_t rem) {
     return i;
 }
 
-#endif /* !SUB_HAS_STANDALONE_ASM */
+#endif /* !defined(SUB_ASM_SOURCE) */

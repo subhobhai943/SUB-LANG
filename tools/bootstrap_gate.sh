@@ -51,7 +51,13 @@ else
   gate_skip G1 "no probes yet"
 fi
 
-for g in G2 G3 G4 G5 G6; do gate_skip "$g" "not implemented yet"; done
+run_gate_cmd G2 "lexer_parity" python3 tests/bootstrap/run_frontend.py tokens
+run_gate_cmd G3 "parser_parity" python3 tests/bootstrap/run_frontend.py ast
+
+run_gate_cmd G4 "semantic_parity" python3 tests/bootstrap/run_frontend.py check
+
+gate_skip G5 "full conformance and example ELF parity pending"
+gate_skip G6 "manual only (make bootstrap)"
 
 echo "== summary =="
 echo "PASS=$PASS FAIL=$FAIL SKIP=$SKIP"

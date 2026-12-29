@@ -9,8 +9,8 @@
                  SysV AMD64 & Win64 ABIs; zero AVX/BMI/POPCNT)
      - AArch64:  src/native/asm/native_asm_aarch64.S (ARMv8-A + NEON;
                  Linux ELF & macOS Apple Silicon Mach-O)
-     - RISC-V64: src/native/asm/native_asm_riscv64.S (RV64GC)
-     - ARM32:    src/native/asm/native_asm_arm32.S (ARMv7)
+     - RISC-V64: src/native/asm/native_asm_riscv64.S (RV64 with M or Zmmul)
+     - ARM32:    src/native/asm/native_asm_arm32.S (little-endian ARMv7+, ARM mode)
      - x86-32:   src/native/asm/native_asm_x86.S (i686)
      - Other:    portable C11 fallback in src/native/native_asm.c
 

@@ -1,0 +1,50 @@
+# Little-endian ELF64 executable with a single read/execute segment.
+fn put16(buf, value) {
+    push(buf, value & 255)
+    push(buf, (value >> 8) & 255)
+}
+
+fn put32(buf, value) {
+    put16(buf, value)
+    put16(buf, value >> 16)
+}
+
+fn put64(buf, value) {
+    put32(buf, value)
+    put32(buf, value >> 32)
+}
+
+fn emit_bytes(buf, bytes) {
+    for byte in bytes { push(buf, byte) }
+}
+
+fn write_elf(path: string, code) {
+    let image = [127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let base = 0x400000
+    let header = 64 + 56
+    let size = header + len(code)
+    put16(image, 2)
+    put16(image, 62)
+    put32(image, 1)
+    put64(image, base + header)
+    put64(image, 64)
+    put64(image, 0)
+    put32(image, 0)
+    put16(image, 64)
+    put16(image, 56)
+    put16(image, 1)
+    put16(image, 0)
+    put16(image, 0)
+    put16(image, 0)
+    put32(image, 1)
+    put32(image, 5)
+    put64(image, 0)
+    put64(image, base)
+    put64(image, base)
+    put64(image, size)
+    put64(image, size)
+    put64(image, 4096)
+    emit_bytes(image, code)
+    if len(image) != size || write_bytes(path, image) != size { exit(1) }
+    if !chmod(path, 0o755) { exit(1) }
+}

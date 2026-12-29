@@ -1,0 +1,333 @@
+# SUB bootstrap lexer. Positions are one-based byte coordinates.
+fn word_kind(word) {
+    switch word {
+        case "var": return "VAR"
+        case "const": return "CONST"
+        case "let": return "LET"
+        case "function": return "FUNCTION"
+        case "fn": return "FUNCTION"
+        case "def": return "FUNCTION"
+        case "return": return "RETURN"
+        case "if": return "IF"
+        case "elif": return "ELIF"
+        case "else": return "ELSE"
+        case "for": return "FOR"
+        case "while": return "WHILE"
+        case "do": return "DO"
+        case "end": return "END"
+        case "break": return "BREAK"
+        case "continue": return "CONTINUE"
+        case "try": return "TRY"
+        case "catch": return "CATCH"
+        case "finally": return "FINALLY"
+        case "throw": return "THROW"
+        case "why": return "WHY"
+        case "tx": return "TX"
+        case "embed": return "EMBED"
+        case "endembed": return "ENDEMBED"
+        case "cpp": return "CPP"
+        case "python": return "PYTHON"
+        case "javascript": return "JAVASCRIPT"
+        case "rust": return "RUST"
+        case "import": return "IMPORT"
+        case "ffi": return "FFI"
+        case "ui": return "UI"
+        case "class": return "CLASS"
+        case "extends": return "EXTENDS"
+        case "implements": return "IMPLEMENTS"
+        case "new": return "NEW"
+        case "this": return "THIS"
+        case "super": return "SUPER"
+        case "static": return "STATIC"
+        case "private": return "PRIVATE"
+        case "public": return "PUBLIC"
+        case "protected": return "PROTECTED"
+        case "async": return "ASYNC"
+        case "await": return "AWAIT"
+        case "yield": return "YIELD"
+        case "int": return "INT"
+        case "float": return "FLOAT"
+        case "string": return "STRING_TYPE"
+        case "bool": return "BOOL"
+        case "auto": return "AUTO"
+        case "void": return "VOID"
+        case "true": return "TRUE"
+        case "false": return "FALSE"
+        case "null": return "NULL"
+        case "nil": return "NULL"
+    }
+    return "IDENTIFIER"
+}
+
+fn emit_token(tokens, kind, value, line, col) {
+    push(tokens, {kind: kind, value: value, line: line, col: col})
+}
+
+fn peek_byte(s, offset) {
+    let pos = s.i + offset
+    if pos >= s.size { return "" }
+    return s.src[pos]
+}
+
+fn take_byte(s) {
+    let ch = s.src[s.i]
+    s.i += 1
+    if ch == "\n" {
+        s.line += 1
+        s.col = 1
+    } else {
+        s.col += 1
+    }
+    return ch
+}
+
+fn letter(ch) {
+    if ch == "" { return false }
+    let c = ord(ch)
+    return ch == "_" || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn digit_value(ch) {
+    if ch == "" { return 16 }
+    let c = ord(ch)
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return 16
+}
+
+fn digits(s, base) {
+    let start = s.i
+    let sep = false
+    while s.i < s.size {
+        let ch = peek_byte(s, 0)
+        if ch == "_" && s.i > start && !sep {
+            sep = true
+        } elif digit_value(ch) < base {
+            sep = false
+        } else {
+            break
+        }
+        take_byte(s)
+    }
+    if sep { s.failed = true }
+    return s.i - start
+}
+
+fn number_text(s) {
+    let start = s.i
+    let base = 10
+    if peek_byte(s, 0) == "0" {
+        switch peek_byte(s, 1) {
+            case "x", "X": base = 16
+            case "b", "B": base = 2
+            case "o", "O": base = 8
+        }
+    }
+    if base != 10 {
+        take_byte(s)
+        take_byte(s)
+        if digits(s, base) == 0 { s.failed = true }
+    } else {
+        digits(s, 10)
+        if peek_byte(s, 0) == "." && peek_byte(s, 1) != "." {
+            take_byte(s)
+            digits(s, 10)
+        }
+        let exp = peek_byte(s, 0)
+        if exp == "e" || exp == "E" {
+            take_byte(s)
+            let sign = peek_byte(s, 0)
+            if sign == "+" || sign == "-" { take_byte(s) }
+            if digits(s, 10) == 0 { s.failed = true }
+        }
+    }
+    return replace(substring(s.src, start, s.i), "_", "")
+}
+
+fn punctuation(s, tokens) {
+    let line = s.line
+    let col = s.col
+    let op = take_byte(s)
+    let pair = op + peek_byte(s, 0)
+    switch pair {
+        case "**", "<<", ">>":
+            op = op + take_byte(s)
+            if peek_byte(s, 0) == "=" { op = op + take_byte(s) }
+        case "..", "+=", "++", "-=", "--", "->", "*=", "/=", "%=", "==", "=>", "!=", "<=", ">=", "&&", "&=", "||", "|=", "^=":
+            op = op + take_byte(s)
+    }
+    let kind = "OPERATOR"
+    switch op {
+        case "(": kind = "LPAREN"
+        case ")": kind = "RPAREN"
+        case "{": kind = "LBRACE"
+        case "}": kind = "RBRACE"
+        case "[": kind = "LBRACKET"
+        case "]": kind = "RBRACKET"
+        case ",": kind = "COMMA"
+        case ";": kind = "SEMICOLON"
+        case "?": kind = "QUESTION"
+        case ":": kind = "COLON"
+        case ".": kind = "DOT"
+        case "=>": kind = "ARROW"
+    }
+    emit_token(tokens, kind, op, line, col)
+}
+
+fn block_comment(s) {
+    let depth = 1
+    take_byte(s)
+    take_byte(s)
+    while s.i < s.size {
+        let ch = take_byte(s)
+        if ch == "/" && peek_byte(s, 0) == "*" {
+            take_byte(s)
+            depth++
+        } elif ch == "*" && peek_byte(s, 0) == "/" {
+            take_byte(s)
+            depth--
+            if depth == 0 { return }
+        }
+    }
+    s.failed = true
+}
+
+fn escaped_byte(s) {
+    if s.i >= s.size {
+        s.failed = true
+        return ""
+    }
+    let ch = take_byte(s)
+    switch ch {
+        case "n": return "\n"
+        case "r": return "\r"
+        case "t": return "\t"
+        case "b": return chr(8)
+        case "f": return chr(12)
+        case "0": return ""
+        case "\\", "'", '"', "$": return ch
+        case "x":
+            let hi = digit_value(peek_byte(s, 0))
+            let lo = digit_value(peek_byte(s, 1))
+            if hi < 16 && lo < 16 {
+                take_byte(s)
+                take_byte(s)
+                return chr(hi * 16 + lo)
+            }
+    }
+    s.failed = true
+    return ch
+}
+
+# Lower interpolated strings to (literal + str(expression) + ...).
+fn quoted(s, tokens) {
+    let line = s.line
+    let col = s.col
+    let quote = take_byte(s)
+    let parts = 0
+    while s.i < s.size {
+        let row = s.line
+        let column = s.col
+        let text = ""
+        let truncated = false
+        while s.i < s.size && peek_byte(s, 0) != quote {
+            if quote == '"' && peek_byte(s, 0) == "$" && peek_byte(s, 1) == "{" { break }
+            let ch = take_byte(s)
+            if ch == "\\" {
+                ch = escaped_byte(s)
+                if ch == "" { truncated = true }
+            }
+            if !truncated { text = text + ch }
+        }
+        if s.i >= s.size { break }
+        if parts == 0 && peek_byte(s, 0) == quote {
+            take_byte(s)
+            emit_token(tokens, "STRING_LITERAL", text, line, col)
+            return
+        }
+        if parts == 0 { emit_token(tokens, "LPAREN", "(", line, col) }
+        if text != "" {
+            if parts > 0 { emit_token(tokens, "OPERATOR", "+", row, column) }
+            emit_token(tokens, "STRING_LITERAL", text, row, column)
+            parts++
+        }
+        if peek_byte(s, 0) == quote {
+            emit_token(tokens, "RPAREN", ")", s.line, s.col)
+            take_byte(s)
+            return
+        }
+        if parts > 0 { emit_token(tokens, "OPERATOR", "+", s.line, s.col) }
+        emit_token(tokens, "IDENTIFIER", "str", s.line, s.col)
+        emit_token(tokens, "LPAREN", "(", s.line, s.col)
+        take_byte(s)
+        take_byte(s)
+        let before = len(tokens)
+        scan_range(s, tokens, true)
+        if len(tokens) == before || s.i >= s.size {
+            s.failed = true
+            return
+        }
+        emit_token(tokens, "RPAREN", ")", s.line, s.col)
+        take_byte(s)
+        parts++
+    }
+    s.failed = true
+}
+
+fn scan_range(s, tokens, nested) {
+    let depth = 0
+    while s.i < s.size && !s.failed {
+        let start = s.i
+        let line = s.line
+        let col = s.col
+        let ch = peek_byte(s, 0)
+        let next = peek_byte(s, 1)
+        if ch == "\n" {
+            if !nested { emit_token(tokens, "NEWLINE", "", line, col) }
+            take_byte(s)
+        } elif ch == " " || ch == "\r" || ch == "\t" {
+            take_byte(s)
+        } elif ch == "#" && substring(s.src, start, start + 6) == "#embed" {
+            emit_token(tokens, "EMBED", "embed", line, col)
+            s.i += 6
+            s.col += 6
+        } elif ch == "#" && substring(s.src, start, start + 9) == "#endembed" {
+            emit_token(tokens, "ENDEMBED", "endembed", line, col)
+            s.i += 9
+            s.col += 9
+        } elif ch == "#" || (ch == "/" && next == "/") {
+            while s.i < s.size && peek_byte(s, 0) != "\n" { take_byte(s) }
+        } elif ch == "/" && next == "*" {
+            block_comment(s)
+        } elif ch == '"' || ch == "'" || ch == chr(96) {
+            quoted(s, tokens)
+        } elif letter(ch) {
+            take_byte(s)
+            while letter(peek_byte(s, 0)) || digit_value(peek_byte(s, 0)) < 10 { take_byte(s) }
+            let word = substring(s.src, start, s.i)
+            emit_token(tokens, word_kind(word), word, line, col)
+        } elif digit_value(ch) < 10 || (ch == "." && digit_value(next) < 10) {
+            let num = number_text(s)
+            emit_token(tokens, "NUMBER", num, line, col)
+        } else {
+            if ch == "}" && nested && depth == 0 { return }
+            if ch == "{" { depth++ }
+            if ch == "}" { depth-- }
+            if !contains("(){}[],;?:@.+-*/%=!<>&|^~", ch) {
+                s.failed = true
+                return
+            }
+            punctuation(s, tokens)
+        }
+    }
+}
+
+fn tokenize(src) {
+    let s = {src: src, size: len(src), i: 0, line: 1, col: 1, failed: false}
+    let tokens = []
+    scan_range(s, tokens, false)
+    if s.failed { return [] }
+    emit_token(tokens, "EOF", "", s.line, s.col)
+    return tokens
+}

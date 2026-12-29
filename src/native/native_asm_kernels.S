@@ -7,18 +7,12 @@
    builds require zero architecture-specific Makefile overrides.
    ========================================================================= */
 
-#if defined(__x86_64__)
-#  include "asm/native_asm_x86_64.S"
-#elif defined(__aarch64__)
-#  include "asm/native_asm_aarch64.S"
-#elif defined(__riscv) && (__riscv_xlen == 64)
-#  include "asm/native_asm_riscv64.S"
-#elif defined(__arm__) && !defined(__thumb__)
-#  include "asm/native_asm_arm32.S"
-#elif defined(__i386__)
-#  include "asm/native_asm_x86.S"
+#include "native_asm_target.h"
+
+#ifdef SUB_ASM_SOURCE
+#  include SUB_ASM_SOURCE
 #else
-/* Unknown / Thumb host: portable C11 implementations in native_asm.c are used. */
+/* native_asm.c provides the portable kernels. */
 #  if defined(__ELF__) && defined(__linux__)
 .section .note.GNU-stack,"",%progbits
 #  endif

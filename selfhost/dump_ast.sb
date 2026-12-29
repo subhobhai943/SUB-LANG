@@ -1,0 +1,16 @@
+import "parser"
+
+fn dump_node(node, edge) {
+    println(edge + " " + node.kind + " " + str(node.line) + " " + str(node.col) + " " + node.dtype + " " + str(len(node.value)) + ":" + node.value)
+    if node.cond != null { dump_node(node.cond, "condition") }
+    if node.left != null { dump_node(node.left, "left") }
+    if node.right != null { dump_node(node.right, "right") }
+    for child in node.kids { dump_node(child, "child") }
+    if node.body != null { dump_node(node.body, "body") }
+    if node.follow != null { dump_node(node.follow, "follow") }
+    println(".")
+}
+
+let argv = args()
+if len(argv) != 1 { exit(2) }
+dump_node(parse_file(argv[0], {}), "root")

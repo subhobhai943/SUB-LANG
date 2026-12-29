@@ -1,0 +1,150 @@
+# Compile these runtime routines through the same parser and backend as user
+# functions. Only this internal module can call the raw storage primitives.
+fn prelude_source() {
+    return `
+fn rt_find(obj, key) {
+    let i = 0
+    while i < raw_count(obj) {
+        if raw_get(obj, i) == key { return i }
+        i = i + 2
+    }
+    return -1
+}
+fn rt_get(obj, key) {
+    let tag = raw_tag(obj)
+    if tag >= 2 { return char_at(obj, key) }
+    if tag == -2 {
+        let pos = rt_find(obj, key)
+        if pos < 0 { return null }
+        return raw_get(obj, pos + 1)
+    }
+    if key < 0 { key = key + raw_count(obj) }
+    return raw_get(obj, key)
+}
+fn rt_set(obj, key, value) {
+    if raw_tag(obj) == -2 {
+        let pos = rt_find(obj, key)
+        if pos < 0 {
+            raw_push(obj, key)
+            raw_push(obj, value)
+            return value
+        }
+        key = pos + 1
+    } elif key < 0 { key = key + raw_count(obj) }
+    raw_set(obj, key, value)
+    return value
+}
+fn has_key(obj, key) { return rt_find(obj, key) >= 0 }
+fn keys(obj) {
+    let result = []
+    let i = 0
+    while i < raw_count(obj) {
+        raw_push(result, raw_get(obj, i))
+        i = i + 2
+    }
+    return result
+}
+fn len(value) {
+    let tag = raw_tag(value)
+    if tag >= 2 { return tag - 2 }
+    if tag == -2 { return raw_count(value) >> 1 }
+    return raw_count(value)
+}
+fn char_at(text, index) {
+    let n = len(text)
+    if index < 0 { index = n + index }
+    if index < 0 || index >= n { exit(70) }
+    return substring(text, index, index + 1)
+}
+fn rt_format(value, depth) {
+    let tag = raw_tag(value)
+    if tag >= 0 { return str(value) }
+    if tag == -3 { return "null" }
+    if depth > 32 { exit(70) }
+    let result = tag == -1 ? "[" : "{"
+    let i = 0
+    while i < raw_count(value) {
+        if i > 0 { result = result + ", " }
+        if tag == -2 {
+            result = result + raw_get(value, i) + ": "
+            i = i + 1
+        }
+        result = result + rt_format(raw_get(value, i), depth + 1)
+        i = i + 1
+    }
+    return result + (tag == -1 ? "]" : "}")
+}
+fn rt_string(value) { return rt_format(value, 0) }
+fn join(items, separator) {
+    let result = ""
+    for i in range(len(items)) {
+        if i > 0 { result = result + separator }
+        result = result + rt_string(raw_get(items, i))
+    }
+    return result
+}
+fn rt_case(text, low, delta) {
+    let result = ""
+    for i in range(len(text)) {
+        let c = ord(char_at(text, i))
+        if c >= low && c < low + 26 { c = c + delta }
+        result = result + chr(c)
+    }
+    return result
+}
+fn upper(text) { return rt_case(text, 97, -32) }
+fn lower(text) { return rt_case(text, 65, 32) }
+fn contains(text, pattern) {
+    let n = len(pattern)
+    let i = 0
+    while i + n <= len(text) {
+        if substring(text, i, i + n) == pattern { return true }
+        i = i + 1
+    }
+    return false
+}
+fn replace(text, old, replacement) {
+    let n = len(old)
+    if n == 0 { return text }
+    let result = ""
+    let start = 0
+    let i = 0
+    while i + n <= len(text) {
+        if substring(text, i, i + n) == old {
+            result = result + substring(text, start, i) + replacement
+            i = i + n
+            start = i
+        } else { i = i + 1 }
+    }
+    return result + substring(text, start, len(text))
+}
+fn split(text, sep) {
+    let result = []
+    let n = len(sep)
+    if n == 0 {
+        for i in range(len(text)) { raw_push(result, char_at(text, i)) }
+        return result
+    }
+    let start = 0
+    let i = 0
+    while n > 0 && i + n <= len(text) {
+        if substring(text, i, i + n) == sep {
+            raw_push(result, substring(text, start, i))
+            i = i + n
+            start = i
+        } else { i = i + 1 }
+    }
+    raw_push(result, substring(text, start, len(text)))
+    return result
+}
+fn args() {
+    let result = []
+    let i = 1
+    while i < raw_argc() {
+        raw_push(result, raw_arg(i))
+        i = i + 1
+    }
+    return result
+}
+`
+}

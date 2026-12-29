@@ -3633,19 +3633,19 @@ static void gen_do_while(ASTNode *n) {
 
 /* Compare the scrutinee, held in `sw`, against the value in RAX and leave the
    flags set so that CC_E means "these match". */
-static void gen_switch_cmp(Local *sw, DataType st) {
+static void gen_switch_cmp(int32_t sw_disp, DataType st) {
     if (st == TYPE_STRING) {
         e_mov_r_r(T, RSI, RAX);
-        e_mov_r_mem(T, RDI, RBP, slot_disp(sw));
+        e_mov_r_mem(T, RDI, RBP, sw_disp);
         nc_call_rt(C, RT_STRCMP);
         e_cmp_r_imm(T, RAX, 0);
     } else if (st == TYPE_FLOAT) {
-        e_mov_r_mem(T, RCX, RBP, slot_disp(sw));
+        e_mov_r_mem(T, RCX, RBP, sw_disp);
         e_movq_x_r(T, XMM0, RCX);
         e_movq_x_r(T, XMM1, RAX);
         e_ucomisd(T, XMM0, XMM1);
     } else {
-        e_mov_r_mem(T, RCX, RBP, slot_disp(sw));
+        e_mov_r_mem(T, RCX, RBP, sw_disp);
         e_cmp_r_r(T, RCX, RAX);
     }
 }
@@ -3661,8 +3661,11 @@ static void gen_switch(ASTNode *n) {
     /* The scrutinee is evaluated once, into a slot the case tests read. */
     Local *sw = loc_add_hidden("sw");
     sw->type = st;
+    /* Generating a case body can reallocate F.locals. The stack offset
+       stays fixed even when the Local pointer becomes invalid. */
+    int32_t sw_disp = slot_disp(sw);
     gen_as(n->condition, st);
-    e_mov_mem_r(T, RBP, slot_disp(sw), RAX);
+    e_mov_mem_r(T, RBP, sw_disp, RAX);
 
     ASTNode *deflt = switch_default_clause(n);
 
@@ -3680,7 +3683,7 @@ static void gen_switch(ASTNode *n) {
         size_t *hits = NULL; int nhit = 0, chit = 0;
         for (int j = 0; j < c->child_count; j++) {
             gen_as(c->children[j], st);
-            gen_switch_cmp(sw, st);
+            gen_switch_cmp(sw_disp, st);
             push_site(&hits, &nhit, &chit, e_jcc(T, CC_E));
         }
         size_t miss = e_jmp(T);
@@ -3711,12 +3714,12 @@ static void gen_for(ASTNode *n) {
     if (!range && n->condition && coll == TYPE_STRING) {
         int str_s, len_s, idx_s, v_idx;
         {
-            Local *s = loc_add_hidden("str");
-            Local *ln = loc_add_hidden("slen");
-            Local *i = loc_add_hidden("idx");
+            str_s = loc_add_hidden("str")->slot;
+            len_s = loc_add_hidden("slen")->slot;
+            idx_s = loc_add_hidden("idx")->slot;
             Local *v = loc_declare(n->value ? n->value : "ch", TYPE_STRING);
             v->type = TYPE_STRING;
-            str_s = s->slot; len_s = ln->slot; idx_s = i->slot; v_idx = (int)(v - F.locals);
+            v_idx = (int)(v - F.locals);
         }
         gen_as(n->condition, TYPE_STRING);
         e_mov_mem_r(T, RBP, disp(str_s), RAX);
@@ -3756,12 +3759,12 @@ static void gen_for(ASTNode *n) {
         DataType elem = elem_type_of(n->condition);
         int arr, idx, v_idx;
         {
-            Local *a = loc_add_hidden("arr");
-            Local *i = loc_add_hidden("idx");
+            arr = loc_add_hidden("arr")->slot;
+            idx = loc_add_hidden("idx")->slot;
             Local *v = loc_declare(n->value ? n->value : "item", elem);
             v->type = elem;
             if (elem == TYPE_ARRAY) v->elem = TYPE_INT;
-            arr = a->slot; idx = i->slot; v_idx = (int)(v - F.locals);
+            v_idx = (int)(v - F.locals);
         }
 
         gen_expr(n->condition);

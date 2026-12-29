@@ -178,7 +178,8 @@ endif
 # Standalone multi-architecture assembly kernels (src/native/native_asm_kernels.S
 # dispatches to src/native/asm/native_asm_{x86_64,aarch64,riscv64,arm32,x86}.S).
 NATIVE_ASM_OBJ = src/native/native_asm_kernels.o
-ASFLAGS = -Isrc/native -I. $(ARCH_CFLAGS)
+# Keep native_asm_target.h feature checks consistent between C and .S.
+ASFLAGS = -Isrc/native -I. $(ARCH_CFLAGS) $(filter -m% -DSUB_DISABLE_ASM%,$(EXTRA_CFLAGS))
 
 # Retargetable multi-architecture native backends (zero GCC/as/ld required):
 # Linux/Android static ELF (x86-64, AArch64, ARM32, RISC-V 64/32, x86-32)
@@ -247,7 +248,7 @@ else
     CFLAGS += -DLINUX
 endif
 
-.PHONY: all clean test compiler native_compiler interpreter rust-test install install-tools \
+.PHONY: all clean test bootstrap compiler native_compiler interpreter rust-test install install-tools \
         install-doc install-desktop uninstall help
 
 # Default target - build all three
@@ -286,6 +287,10 @@ ifeq ($(OS),Windows_NT)
     endif
 endif
 PYTHON ?= python3
+
+# Linux x86-64 self-hosting build. Keep the seed tools untouched.
+bootstrap: native_compiler interpreter
+	$(PYTHON) tests/bootstrap/run_backend.py --output-dir target/bootstrap
 
 # Run the regression and subpkg readiness test suites.
 test: all
@@ -478,6 +483,7 @@ help:
 	@echo "  native_compiler  - Build the native compiler (subc)"
 	@echo "  interpreter      - Build the interpreter (subi)"
 	@echo "  test             - Build and run the test suites"
+	@echo "  bootstrap        - Build and verify three self-hosting stages (Linux x86-64)"
 	@echo "  rust-test        - Run Rust runtime tests"
 ifeq ($(OS),Windows_NT)
 	@echo "  install          - Install under LOCALAPPDATA/sub-lang by default"

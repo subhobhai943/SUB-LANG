@@ -138,6 +138,25 @@ This builds the three primary CLI tools:
 - `./subi` — Direct AST interpreter & REPL
 - `./sub` — Multi-language transpiler
 
+### Bootstrap on Linux x86-64
+
+The three-stage build is manual. Normal builds, tests, and CI skip it.
+With Python 3 installed, run `make bootstrap` to build the experimental
+[compiler written in SUB](selfhost/subc.sb). The existing `subc` seeds the
+first stage. Each subsequent stage recompiles the compiler from SUB source.
+The target compares stages 2 and 3 byte for byte and tests generated programs.
+
+```bash
+make bootstrap
+target/bootstrap/subc2 tests/conformance/04_recursion.sb target/fib
+./target/fib
+```
+
+Use the two positional arguments `SOURCE OUTPUT` with the bootstrap compiler.
+It supports the subset needed to build itself. The regular `subc` remains
+the primary compiler. See [bootstrap status](docs/BOOTSTRAP_STATUS.md) for
+coverage and limitations.
+
 ### Platform notes
 
 The toolchain builds and runs on Linux, macOS and Windows (MinGW/MSYS2 or
@@ -146,6 +165,12 @@ MSVC). Platform handling is resolved at build time rather than assumed:
 - Build the compiler itself with a C toolchain. `make CC=clang USE_RUST=0`
   selects Clang and the portable runtime. The Makefile respects `CC` and
   otherwise uses the system `cc`, which can be GCC.
+- The lexer and native compiler use CPU-specific helpers in `src/native/asm/`
+  to scan source text, hash and compare strings, and copy machine code.
+  The build selects helpers for the CPU running the toolchain, independently
+  of the program's output target. If the required instructions are unavailable,
+  it uses portable C. To test that path, run `make clean` followed by
+  `make EXTRA_CFLAGS=-DSUB_DISABLE_ASM`. Clean again before switching back.
 - The Makefile checks CPU architecture, operating system, and ABI in the
   C and Rust target triples before automatically selecting the Rust runtime.
   For a Rust cross-build, pass `RUST_TARGET=<triple>` and install that Rust

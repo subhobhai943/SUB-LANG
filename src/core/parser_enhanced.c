@@ -265,6 +265,11 @@ static DataType data_type_from_token(Token *tok) {
         case TOKEN_BOOL: return TYPE_BOOL;
         case TOKEN_VOID: return TYPE_VOID;
         case TOKEN_AUTO: return TYPE_AUTO;
+        case TOKEN_IDENTIFIER:
+            /* Collection names are types only in annotation position. */
+            if (tok->value && !strcmp(tok->value, "object")) return TYPE_OBJECT;
+            if (tok->value && !strcmp(tok->value, "array")) return TYPE_ARRAY;
+            return TYPE_UNKNOWN;
         default: return TYPE_UNKNOWN;
     }
 }

@@ -1750,6 +1750,23 @@ static void infer_var_decls_pass(ASTNode *node, AstSet *seen, int allow_fallback
         }
     }
 
+    /* A helper may populate an initially empty array by reference. Carry
+       its writes back to the caller before inferring loops and returns.
+       Only use the callee's own observations, never a same-named global. */
+    if (node->type == AST_CALL_EXPR && node->value) {
+        ASTNode *fn = fn_lookup(node->value);
+        for (int i = 0; fn && i < fn->child_count && i < node->child_count; i++) {
+            ASTNode *arg = node->children[i], *param = fn->children[i];
+            if (!arg || arg->type != AST_IDENTIFIER || !arg->value ||
+                !param || !param->value || infer_expr_type(arg) != TYPE_ARRAY)
+                continue;
+            DataType written = var_tab_lookup(&g_elems, fn, param->value);
+            if (!type_is_unresolved(written) && written != TYPE_GENERIC &&
+                type_is_unresolved(infer_elem_type_strict(arg)))
+                elem_record(arg->value, written);
+        }
+    }
+
     /* Track the enclosing function so initializers that mention parameters
        resolve the same way return expressions do. */
     ASTNode *saved = g_current_fn;
@@ -1988,6 +2005,7 @@ int exponent_is_negative(ASTNode *expr) {
 int expr_is_null_literal(ASTNode *expr) {
     if (!expr) return 0;
     if (expr->data_type == TYPE_NULL) return 1;
+    if (expr->data_type == TYPE_STRING) return 0; /* "null" and "nil" are text. */
     return expr->type == AST_LITERAL && expr->value &&
            (strcmp(expr->value, "null") == 0 || strcmp(expr->value, "nil") == 0);
 }
@@ -2188,7 +2206,10 @@ void infer_function_signatures(ASTNode *program) {
                 bind_element_names(fn->body, param->value, names,
                                    MAX_TRACKED_VARS, &n, &seen);
 
-                DataType acc = TYPE_UNKNOWN;
+                /* An empty array passed to an output parameter has no
+                   element type at the call site. Include push/append
+                   observations from this function only. */
+                DataType acc = var_tab_lookup(&g_elems, fn, param->value);
                 g_current_fn = fn;
                 for (int k = 0; k < n; k++) {
                     WALK_RESET(seen);

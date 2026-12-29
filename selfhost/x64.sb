@@ -1,0 +1,533 @@
+import "parser"
+import "prelude"
+import "linux"
+
+# Bootstrap backend. Expressions leave the value in RAX and its tag in RDX.
+# Callers push arguments left-to-right, then remove them after the call.
+fn unsupported(node) {
+    println("Unsupported at line " + str(node.line) + " " + node.kind + " " + node.value)
+    exit(1)
+}
+
+fn literal_number(node) {
+    let text = node.value
+    let base = 10
+    if len(text) > 2 && text[0] == "0" {
+        switch text[1] {
+            case "x", "X": base = 16
+            case "b", "B": base = 2
+            case "o", "O": base = 8
+        }
+    }
+    let result = 0
+    let i = base == 10 ? 0 : 2
+    while i < len(text) {
+        let digit = digit_value(text[i])
+        if digit >= base { unsupported(node) }
+        result = result * base + digit
+        i++
+    }
+    return result
+}
+
+fn frame_slot(frame, name) {
+    frame.size += 16
+    let offset = 0 - frame.size
+    frame.slots[name] = offset
+    return offset
+}
+
+fn load_slot(code, offset) {
+    emit_bytes(code, [0x48, 0x8b, 0x85])
+    put32(code, offset)
+    emit_bytes(code, [0x48, 0x8b, 0x95])
+    put32(code, offset + 8)
+}
+
+fn store_slot(code, offset) {
+    emit_bytes(code, [0x48, 0x89, 0x85])
+    put32(code, offset)
+    emit_bytes(code, [0x48, 0x89, 0x95])
+    put32(code, offset + 8)
+}
+
+fn comparison(node) {
+    switch node.value {
+        case "==": return 0x94
+        case "!=": return 0x95
+        case "<": return 0x9c
+        case "<=": return 0x9e
+        case ">": return 0x9f
+        case ">=": return 0x9d
+    }
+    unsupported(node)
+    return 0
+}
+
+fn binary_code(unit: object, node) {
+    let code = unit.code
+    # RAX = left, RCX = right
+    switch node.value {
+        case "+":
+            emit_call(unit, " add")
+            return
+        case "==", "!=":
+            emit_call(unit, " equal")
+            if node.value == "!=" { emit_bytes(code, [0x48, 0x83, 0xf0, 1]) }
+            return
+        case ">>": emit_bytes(code, [0x48, 0xd3, 0xf8])
+        case "<<": emit_bytes(code, [0x48, 0xd3, 0xe0])
+        case "-": emit_bytes(code, [0x48, 0x29, 0xc8])
+        case "*": emit_bytes(code, [0x48, 0x0f, 0xaf, 0xc1])
+        case "%":
+            # Reject zero and avoid idiv overflow on INT64_MIN % -1.
+            emit_bytes(code, [0x48, 0x85, 0xc9, 0x75, 12])
+            emit_bytes(code, [0xbf, 70, 0, 0, 0, 0xb8, 60, 0, 0, 0, 0x0f, 5])
+            emit_bytes(code, [0x48, 0x83, 0xf9, 0xff, 0x75, 4, 0x31, 0xc0, 0xeb, 8])
+            emit_bytes(code, [0x48, 0x99, 0x48, 0xf7, 0xf9, 0x48, 0x89, 0xd0])
+        case "&": emit_bytes(code, [0x48, 0x21, 0xc8])
+        case "|": emit_bytes(code, [0x48, 0x09, 0xc8])
+        case "^": emit_bytes(code, [0x48, 0x31, 0xc8])
+        default:
+            emit_bytes(code, [0x48, 0x39, 0xc8, 0x0f, comparison(node), 0xc0, 0x0f, 0xb6, 0xc0])
+            emit_bytes(code, [0xba, 1, 0, 0, 0])
+            return
+    }
+    emit_bytes(code, [0x31, 0xd2])
+}
+
+fn emit_expr(unit: object, frame: object, node: object) {
+    let code = unit.code
+    let name = node.value
+    switch node.kind {
+        case "OBJECT_LITERAL", "ARRAY_LITERAL": emit_collection(unit, frame, node)
+        case "MEMBER_ACCESS", "ARRAY_ACCESS":
+            emit_expr(unit, frame, node.left)
+            save_value(code)
+            key_code(unit, frame, node)
+            save_value(code)
+            invoke(unit, "rt_get", 2)
+        case "TERNARY_EXPR":
+            emit_expr(unit, frame, node.cond)
+            let miss = jump_zero(code)
+            emit_expr(unit, frame, node.left)
+            push(code, 0xe9)
+            let done = reserve32(code)
+            link_jump(code, miss, len(code))
+            emit_expr(unit, frame, node.right)
+            link_jump(code, done, len(code))
+        case "LITERAL":
+            if node.dtype == "null" {
+                emit_bytes(code, [0x31, 0xc0, 0x48, 0xc7, 0xc2, 0xfd, 255, 255, 255])
+            } elif node.dtype == "string" {
+                text_literal(code, name)
+            } elif node.dtype == "bool" {
+                push(code, 0xb8)
+                put32(code, name == "true" ? 1 : 0)
+                emit_bytes(code, [0xba, 1, 0, 0, 0])
+            } elif node.dtype == "int" {
+                emit_bytes(code, [0x31, 0xd2, 0x48, 0xb8])
+                put64(code, literal_number(node))
+            } else { unsupported(node) }
+        case "IDENTIFIER":
+            if !has_key(frame.slots, name) { unsupported(node) }
+            load_slot(code, frame.slots[name])
+        case "UNARY_EXPR":
+            if name == "!" {
+                emit_expr(unit, frame, node.right)
+                emit_bytes(code, [0x48, 0x85, 0xc0, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xba, 1, 0, 0, 0])
+                return
+            }
+            if name != "-" || node.right == null { unsupported(node) }
+            emit_expr(unit, frame, node.right)
+            emit_bytes(code, [0x48, 0xf7, 0xd8])
+        case "BINARY_EXPR":
+            if name == "&&" || name == "||" {
+                emit_logic(unit, frame, node)
+                return
+            }
+            emit_expr(unit, frame, node.left)
+            emit_bytes(code, [0x52, 0x50])
+            emit_expr(unit, frame, node.right)
+            emit_bytes(code, [0x48, 0x89, 0xc1, 0x48, 0x89, 0xd6, 0x58, 0x5a])
+            binary_code(unit, node)
+        case "CALL_EXPR":
+            if name == "str" && len(node.kids) == 1 {
+                emit_expr(unit, frame, node.kids[0])
+                if unit.internal { emit_call(unit, " str") }
+                else {
+                    save_value(code)
+                    invoke(unit, "rt_string", 1)
+                }
+                return
+            }
+            if !unit.internal && (substring(name, 0, 4) == "raw_" || substring(name, 0, 3) == "rt_") { unsupported(node) }
+            if !has_key(unit.arity, name) { unsupported(node) }
+            let argc = len(node.kids)
+            let tail = name == "substring" && argc == 2
+            let optional = (name == "split" || name == "join") && argc == 1
+            if !tail && !optional && unit.arity[name] != argc { unsupported(node) }
+            for arg in node.kids {
+                emit_expr(unit, frame, arg)
+                emit_bytes(code, [0x52, 0x50])
+            }
+            if tail {
+                emit_bytes(code, [0x31, 0xd2, 0xb8, 255, 255, 255, 127])
+                save_value(code)
+                argc++
+            }
+            if optional {
+                text_literal(code, name == "split" ? " " : "")
+                save_value(code)
+                argc++
+            }
+            invoke(unit, name, argc)
+        default: unsupported(node)
+    }
+}
+
+fn child_frame(frame: object) {
+    let slots = {}
+    for key in keys(frame.slots) { slots[key] = frame.slots[key] }
+    return {slots: slots, size: frame.size, breaks: frame.breaks, continues: frame.continues}
+}
+
+fn loop_frame(frame: object) {
+    let local = child_frame(frame)
+    local.breaks = []
+    local.continues = []
+    return local
+}
+
+fn end_loop(code, parent: object, local: object, step) {
+    for pos in local.breaks { link_jump(code, pos, len(code)) }
+    for pos in local.continues { link_jump(code, pos, step) }
+    parent.size = local.size
+}
+
+fn emit_range(unit: object, parent: object, node: object) {
+    if len(node.kids) != 1 { unsupported(node) }
+    let frame = loop_frame(parent)
+    let span = node.kids[0]
+    let code = unit.code
+    let cursor = frame_slot(frame, node.value)
+    let stop = frame_slot(frame, " limit")
+    if span.right == null {
+        emit_bytes(code, [0x31, 0xc0, 0x31, 0xd2])
+        store_slot(code, cursor)
+        emit_expr(unit, parent, span.left)
+    } else {
+        emit_expr(unit, parent, span.left)
+        store_slot(code, cursor)
+        emit_expr(unit, parent, span.right)
+    }
+    store_slot(code, stop)
+    let top = len(code)
+    load_slot(code, cursor)
+    emit_bytes(code, [0x48, 0x3b, 0x85])
+    put32(code, stop)
+    emit_bytes(code, [0x0f, 0x8d])
+    let done = reserve32(code)
+    emit_stmt(unit, frame, node.body)
+    let step = len(code)
+    emit_bytes(code, [0x48, 0xff, 0x85])
+    put32(code, cursor)
+    push(code, 0xe9)
+    let back = reserve32(code)
+    link_jump(code, back, top)
+    link_jump(code, done, len(code))
+    end_loop(code, parent, frame, step)
+}
+
+fn emit_stmt(unit: object, frame: object, node: object) {
+    let code = unit.code
+    switch node.kind {
+        case "BLOCK":
+            let block_env = child_frame(frame)
+            for stmt in node.kids { emit_stmt(unit, block_env, stmt) }
+            frame.size = block_env.size
+        case "VAR_DECL", "CONST_DECL":
+            if node.right == null { unsupported(node) }
+            emit_expr(unit, frame, node.right)
+            store_slot(code, frame_slot(frame, node.value))
+        case "ASSIGN_STMT": emit_assign(unit, frame, node)
+        case "SWITCH_STMT": switch_code(unit, frame, node)
+        case "UNARY_EXPR":
+            if node.left == null || node.left.kind != "IDENTIFIER" || (node.value != "++" && node.value != "--") { unsupported(node) }
+            if !has_key(frame.slots, node.left.value) { unsupported(node) }
+            emit_bytes(code, [0x48, 0xff, node.value == "++" ? 0x85 : 0x8d])
+            put32(code, frame.slots[node.left.value])
+        case "RETURN_STMT":
+            if node.right == null { emit_bytes(code, [0x31, 0xc0, 0x31, 0xd2]) }
+            else { emit_expr(unit, frame, node.right) }
+            emit_bytes(code, [0xc9, 0xc3])
+        case "IF_STMT":
+            emit_expr(unit, frame, node.cond)
+            let miss = jump_zero(code)
+            emit_stmt(unit, frame, node.body)
+            if node.right == null {
+                link_jump(code, miss, len(code))
+            } else {
+                push(code, 0xe9)
+                let done = reserve32(code)
+                link_jump(code, miss, len(code))
+                emit_stmt(unit, frame, node.right)
+                link_jump(code, done, len(code))
+            }
+        case "FOR_STMT":
+            if node.cond == null { emit_range(unit, frame, node) }
+            else { emit_each(unit, frame, node) }
+        case "WHILE_STMT":
+            let top = len(code)
+            emit_expr(unit, frame, node.cond)
+            let stop = jump_zero(code)
+            let loop_env = loop_frame(frame)
+            emit_stmt(unit, loop_env, node.body)
+            push(code, 0xe9)
+            let back = reserve32(code)
+            link_jump(code, back, top)
+            link_jump(code, stop, len(code))
+            end_loop(code, frame, loop_env, top)
+        case "BREAK_STMT", "CONTINUE_STMT":
+            push(code, 0xe9)
+            let site = reserve32(code)
+            if node.kind == "BREAK_STMT" { push(frame.breaks, site) }
+            else { push(frame.continues, site) }
+        case "CALL_EXPR":
+            if node.value == "println" && len(node.kids) == 1 {
+                emit_expr(unit, frame, node.kids[0])
+                save_value(code)
+                invoke(unit, "rt_string", 1)
+                emit_call(unit, " print")
+            } else {
+                emit_expr(unit, frame, node)
+            }
+        default: unsupported(node)
+    }
+}
+
+fn emit_routine(unit: object, node: object) {
+    let code = unit.code
+    let frame = {slots: {}, size: 0, breaks: [], continues: []}
+    emit_bytes(code, [0x55, 0x48, 0x89, 0xe5, 0x48, 0x81, 0xec])
+    let allocation = reserve32(code)
+    if node.kind == "PROGRAM" {
+        for item in node.kids {
+            if item.kind != "FUNCTION_DECL" { emit_stmt(unit, frame, item) }
+        }
+        emit_bytes(code, [0x31, 0xff, 0xb8, 60, 0, 0, 0, 0x0f, 5])
+    } else {
+        let offset = 16 * len(node.kids)
+        for param in node.kids {
+            frame.slots[param.value] = offset
+            offset -= 16
+        }
+        emit_stmt(unit, frame, node.body)
+        emit_bytes(code, [0x31, 0xc0, 0xc9, 0xc3])
+    }
+    patch32(code, allocation, frame.size)
+}
+
+fn compile_program(root, path: string) {
+    let unit = {code: [], calls: [], arity: {}, labels: {}, internal: true}
+    let stream = tokenize(prelude_source())
+    let state = {stream: stream, pos: 0}
+    let prelude = tree("PROGRAM", current(state), "program")
+    statements(state, prelude, false)
+    for helper in prelude.kids { unit.arity[helper.value] = len(helper.kids) }
+    # Keep the initial process stack for args(), then jump over the runtime.
+    emit_bytes(unit.code, [0x49, 0x89, 0xe6, 0xe9])
+    let entry = reserve32(unit.code)
+    emit_storage(unit)
+    emit_strings(unit)
+    emit_linux(unit)
+    for helper in prelude.kids {
+        unit.labels[helper.value] = len(unit.code)
+        emit_routine(unit, helper)
+    }
+    unit.internal = false
+    link_jump(unit.code, entry, len(unit.code))
+    for item in root.kids {
+        if item.kind == "FUNCTION_DECL" {
+            if has_key(unit.arity, item.value) { unsupported(item) }
+            unit.arity[item.value] = len(item.kids)
+        }
+    }
+    # Cache the initial process break in R15 for the string helpers.
+    emit_bytes(unit.code, [0x31, 0xff, 0xb8, 12, 0, 0, 0, 0x0f, 5, 0x49, 0x89, 0xc7])
+    emit_routine(unit, root)
+    unit.labels[" str"] = len(unit.code)
+    emit_to_text(unit.code)
+    unit.labels[" add"] = len(unit.code)
+    emit_add(unit)
+    unit.labels[" print"] = len(unit.code)
+    emit_print(unit)
+    for routine in root.kids {
+        if routine.kind == "FUNCTION_DECL" {
+            unit.labels[routine.value] = len(unit.code)
+            emit_routine(unit, routine)
+        }
+    }
+    for fixup in unit.calls {
+        if !has_key(unit.labels, fixup.name) { exit(1) }
+        link_jump(unit.code, fixup.pos, unit.labels[fixup.name])
+    }
+    write_elf(path, unit.code)
+}
+
+fn save_value(code) {
+    emit_bytes(code, [0x52, 0x50])
+}
+
+fn invoke(unit: object, name: string, argc) {
+    emit_call(unit, name)
+    emit_bytes(unit.code, [0x48, 0x81, 0xc4])
+    put32(unit.code, argc * 16)
+}
+
+fn key_code(unit: object, frame: object, node: object) {
+    if node.kind == "MEMBER_ACCESS" {
+        text_literal(unit.code, node.value)
+    } else {
+        emit_expr(unit, frame, node.right)
+    }
+}
+
+fn emit_collection(unit: object, frame: object, node: object) {
+    let code = unit.code
+    let obj = node.kind == "OBJECT_LITERAL"
+    emit_call(unit, " new")
+    emit_bytes(code, [0x48, 0xc7, 0xc2])
+    put32(code, obj ? -2 : -1)
+    for elem in node.kids {
+        save_value(code)
+        save_value(code)
+        if obj {
+            text_literal(code, elem.value)
+            save_value(code)
+            emit_expr(unit, frame, elem.right)
+            save_value(code)
+            invoke(unit, "rt_set", 3)
+        } else {
+            emit_expr(unit, frame, elem)
+            save_value(code)
+            invoke(unit, "push", 2)
+        }
+        emit_bytes(code, [0x58, 0x5a])
+    }
+}
+
+fn emit_assign(unit: object, frame: object, node: object) {
+    let code = unit.code
+    let target = node.left
+    let name = target.value
+    let compound = node.value != "="
+    if target.kind == "IDENTIFIER" {
+        if !has_key(frame.slots, name) { unsupported(node) }
+        if compound { load_slot(code, frame.slots[name]) }
+    } elif target.kind == "MEMBER_ACCESS" || target.kind == "ARRAY_ACCESS" {
+        emit_expr(unit, frame, target.left)
+        save_value(code)
+        key_code(unit, frame, target)
+        save_value(code)
+        if compound {
+            # Copy the two argument pairs so both get and set use the same key.
+            for i in range(4) { emit_bytes(code, [0xff, 0x74, 0x24, 24]) }
+            invoke(unit, "rt_get", 2)
+        }
+    } else { unsupported(node) }
+    if compound { save_value(code) }
+    emit_expr(unit, frame, node.right)
+    if compound {
+        emit_bytes(code, [0x48, 0x89, 0xc1, 0x48, 0x89, 0xd6, 0x58, 0x5a])
+        let op = tree("BINARY_EXPR", node, substring(node.value, 0, len(node.value) - 1))
+        binary_code(unit, op)
+    }
+    if target.kind == "IDENTIFIER" {
+        store_slot(code, frame.slots[name])
+    } else {
+        save_value(code)
+        invoke(unit, "rt_set", 3)
+    }
+}
+
+fn emit_logic(unit: object, frame: object, node: object) {
+    let code = unit.code
+    emit_expr(unit, frame, node.left)
+    emit_bytes(code, [0x48, 0x85, 0xc0, 0x0f])
+    push(code, node.value == "&&" ? 0x84 : 0x85)
+    let done = reserve32(code)
+    emit_expr(unit, frame, node.right)
+    link_jump(code, done, len(code))
+    emit_bytes(code, [0x48, 0x85, 0xc0, 0x0f, 0x95, 0xc0, 0x0f, 0xb6, 0xc0, 0xba, 1, 0, 0, 0])
+}
+
+fn emit_each(unit: object, parent: object, node: object) {
+    let frame = loop_frame(parent)
+    let code = unit.code
+    let seq = frame_slot(frame, " collection")
+    let index = frame_slot(frame, " index")
+    let elem = frame_slot(frame, node.value)
+    emit_expr(unit, parent, node.cond)
+    store_slot(code, seq)
+    emit_bytes(code, [0x31, 0xc0, 0x31, 0xd2])
+    store_slot(code, index)
+    let top = len(code)
+    load_slot(code, seq)
+    save_value(code)
+    invoke(unit, "len", 1)
+    emit_bytes(code, [0x48, 0x3b, 0x85])
+    put32(code, index)
+    emit_bytes(code, [0x0f, 0x8e])
+    let stop = reserve32(code)
+    load_slot(code, seq)
+    save_value(code)
+    load_slot(code, index)
+    save_value(code)
+    invoke(unit, "rt_get", 2)
+    store_slot(code, elem)
+    emit_stmt(unit, frame, node.body)
+    let step = len(code)
+    emit_bytes(code, [0x48, 0xff, 0x85])
+    put32(code, index)
+    push(code, 0xe9)
+    let back = reserve32(code)
+    link_jump(code, back, top)
+    link_jump(code, stop, len(code))
+    end_loop(code, parent, frame, step)
+}
+
+fn switch_code(unit: object, frame: object, node: object) {
+    let code = unit.code
+    let slot = frame_slot(frame, " switch")
+    emit_expr(unit, frame, node.cond)
+    store_slot(code, slot)
+    let local = child_frame(frame)
+    local.breaks = []
+    let fallback = null
+    for arm in node.kids {
+        if arm.kind == "DEFAULT_CLAUSE" {
+            fallback = arm.body
+            continue
+        }
+        let hits = []
+        for val in arm.kids {
+            emit_expr(unit, frame, val)
+            emit_bytes(code, [0x48, 0x89, 0xc1, 0x48, 0x89, 0xd6])
+            load_slot(code, slot)
+            emit_call(unit, " equal")
+            emit_bytes(code, [0x48, 0x85, 0xc0, 0x0f, 0x85])
+            push(hits, reserve32(code))
+        }
+        push(code, 0xe9)
+        let miss = reserve32(code)
+        for hit in hits { link_jump(code, hit, len(code)) }
+        emit_stmt(unit, local, arm.body)
+        push(code, 0xe9)
+        push(local.breaks, reserve32(code))
+        link_jump(code, miss, len(code))
+    }
+    if fallback != null { emit_stmt(unit, local, fallback) }
+    for pos in local.breaks { link_jump(code, pos, len(code)) }
+    frame.size = local.size
+}

@@ -50,6 +50,45 @@ def build_d2_locals_source():
 
 CASES = [
     (
+        "d7_switch_local_table_growth",
+        'fn choose(s) { switch s { case "a":\n'
+        + "".join(f"let a{i} = {i}\n" for i in range(23))
+        + 'return a22\ncase "b": return 77\n} return 0 }\nprintln(choose("b"))\n',
+        0,
+        None,
+        None,
+    ),
+    (
+        "d7_quoted_null_spellings",
+        '''
+println("nil", "null", "nil" == "nil", "null" == "nil")
+println(["null", "nil"])
+''',
+        0,
+        None,
+        None,
+    ),
+    (
+        "d7_array_output_parameter",
+        """
+fn add_record(out, name) {
+    push(out, {label: name, row: 3})
+}
+fn add_word(out, word) {
+    append(out, word)
+}
+let records = []
+let words = []
+add_record(records, "token")
+add_word(words, "hello")
+println(records)
+println(words)
+""",
+        0,
+        None,
+        None,
+    ),
+    (
         "d1_operators_and_literals",
         """
 let h = 0x7f454c46

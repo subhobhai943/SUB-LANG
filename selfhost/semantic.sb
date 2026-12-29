@@ -1,0 +1,339 @@
+import "parser"
+
+# Builtin names are independent of user declarations. Keep the suggestion
+# list in seed order so ties give the same diagnostic.
+fn known_builtin(name: string): bool {
+    switch name {
+        case "abs", "append", "append_file", "args", "bool", "ceil": return true
+        case "char_at", "chmod", "chr", "clear", "contains", "ct_equal": return true
+        case "cwd", "db_begin", "db_close", "db_commit", "db_driver", "db_exec": return true
+        case "db_last_error", "db_open", "db_query", "db_rollback", "db_sqlite_available", "db_sqlite_version": return true
+        case "delete_key", "diff", "ends_with", "env", "eprint", "eprintln": return true
+        case "exec", "exec_argv", "exit", "fast_backend", "fast_base64_decode", "fast_base64_encode": return true
+        case "fast_hex_decode", "fast_hex_encode", "fast_http_parse", "fast_runtime_info", "fast_sort", "fast_url_decode": return true
+        case "fast_url_encode", "ffi_alloc", "ffi_call", "ffi_call_float", "ffi_call_int", "ffi_call_str": return true
+        case "ffi_call_void", "ffi_close", "ffi_error", "ffi_free", "ffi_open", "ffi_read_str": return true
+        case "ffi_sym", "ffi_write_bytes", "file_exists", "find", "fingerprint", "float": return true
+        case "floor", "foreign_bind", "foreign_call", "foreign_call_c", "foreign_eval", "foreign_import": return true
+        case "foreign_install", "foreign_new", "foreign_rust_crate", "foreign_type", "freeze", "gc_collect": return true
+        case "gc_stats", "gc_threshold", "gpu_available", "gpu_backend", "gpu_device_name", "gpu_info": return true
+        case "gpu_matmul", "gpu_relu", "gpu_vec_add", "gpu_vec_dot", "gpu_vec_mul", "gpu_vec_scale": return true
+        case "guard", "guards", "has_key", "history", "hmac_sha256", "http_read_request": return true
+        case "http_respond", "http_send_response", "https_download", "https_read_request", "https_request", "https_respond": return true
+        case "https_send_response", "input", "int", "is_dir", "is_frozen", "join": return true
+        case "json_valid", "keys", "kw", "len", "list_dir", "lower": return true
+        case "matmul", "max", "min", "mkdir", "net_download", "net_fetch": return true
+        case "net_post", "object_keys", "ord", "pg_connect", "pop", "print": return true
+        case "println", "push", "range", "read_bytes", "read_file", "redo": return true
+        case "regex_find", "regex_match", "remove", "rename", "replace", "restore": return true
+        case "round", "sha256", "sha256_file", "show", "sizeof", "sleep_ms": return true
+        case "slice", "snapshot", "split", "sqlite_open", "sqrt", "starts_with": return true
+        case "str", "substr", "substring", "tcp_accept", "tcp_close", "tcp_connect": return true
+        case "tcp_listen", "tcp_peer", "tcp_port", "tcp_read", "tcp_write", "time_ms": return true
+        case "timeline", "tls_accept", "tls_available", "tls_close", "tls_connect", "tls_info": return true
+        case "tls_last_error", "tls_listen", "tls_peer", "tls_port", "tls_read", "tls_version": return true
+        case "tls_write", "to_string", "trim", "type", "undo", "upper": return true
+        case "vec_cosine", "vec_dot", "vec_norm", "vec_softmax", "vec_stats", "write_bytes": return true
+        case "write_file": return true
+    }
+    return false
+}
+
+fn suggested_builtins() {
+    return [
+        "print", "println", "show", "input", "str", "to_string",
+        "int", "float", "bool", "len", "length", "type",
+        "range", "abs", "sqrt", "pow", "min", "max",
+        "floor", "ceil", "round", "sin", "cos", "tan",
+        "log", "exp", "push", "append", "pop", "keys",
+        "values", "contains", "split", "join", "trim", "upper",
+        "lower", "replace", "substring", "char_at", "ord", "chr",
+        "starts_with", "ends_with", "index_of", "read_file", "write_file", "file_exists",
+        "mkdir", "list_dir", "env_get", "env_set", "cwd", "exec",
+        "exec_argv", "json_parse", "json_stringify", "net_fetch", "net_post", "tcp_listen",
+        "tcp_accept", "tls_listen", "http_read_request", "http_respond", "http_respond_json", "db_open",
+        "db_exec", "db_query", "db_close", "sha256", "sha256_file", "time_ms",
+        "sleep_ms", "exit", "assert",
+    ]
+}
+
+
+fn bind_name(env: object, name: string, dtype: string, ready, fixed, decl: object): object {
+    let symbol = {dtype: dtype, ready: ready, fixed: fixed, decl: decl}
+    env.symbols[name] = symbol
+    return symbol
+}
+
+fn resolve(env: object, name: string): object {
+    let frame = env
+    while frame != null {
+        if has_key(frame.symbols, name) { return frame.symbols[name] }
+        frame = frame.outer
+    }
+    return null
+}
+
+fn distance(a: string, b: string) {
+    let row = []
+    for j in range(len(b) + 1) { push(row, j) }
+    for i in range(len(a)) {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in range(len(b)) {
+            let old = row[j + 1]
+            let cost = a[i] == b[j] ? 0 : 1
+            let best = diagonal + cost
+            if old + 1 < best { best = old + 1 }
+            if row[j] + 1 < best { best = row[j] + 1 }
+            row[j + 1] = best
+            diagonal = old
+        }
+    }
+    return row[len(b)]
+}
+
+fn hint(env: object, name, function_only) {
+    if len(name) < 2 || len(name) > 48 { return "" }
+    let best = len(name) <= 3 ? 2 : (len(name) <= 6 ? 3 : 4)
+    let found = ""
+    let frame = env
+    while frame != null {
+        let names = keys(frame.symbols)
+        let i = len(names)
+        while i > 0 {
+            i--
+            let candidate = names[i]
+            let sym = frame.symbols[candidate]
+            if function_only && sym.decl == null { continue }
+            let d = distance(name, candidate)
+            if d > 0 && d < best {
+                best = d
+                found = candidate
+            }
+        }
+        frame = frame.outer
+    }
+    for candidate in suggested_builtins() {
+        let d = distance(name, candidate)
+        if d > 0 && d < best {
+            best = d
+            found = candidate
+        }
+    }
+    if found == "" { return "" }
+    return " (did you mean '" + found + "'?)"
+}
+
+fn report(ctx, line, col, msg) {
+    let where = "[line " + str(line)
+    if col > 0 { where = where + ", col " + str(col) }
+    println(where + "] Semantic error: " + msg)
+    ctx.errors += 1
+}
+
+fn undefined_name(ctx, env: object, node, is_fn: bool) {
+    let name = node.value
+    let category = is_fn ? "function" : "variable"
+    let suggestion = hint(env, name, is_fn)
+    report(ctx, node.line, node.col, "Undefined " + category + " '" + name + "'" + suggestion)
+    if suggestion != "" {
+        println("   = help: " + substring(suggestion, 2, len(suggestion) - 1))
+    } elif !is_fn {
+        println("   = help: declare '" + name + "' with 'let " + name + " = ...' before using it")
+    }
+}
+
+fn compatible(a, b) {
+    if a == b || a == "" || b == "" || a == "auto" || b == "auto" { return true }
+    if a == "null" || b == "null" { return true }
+    return (a == "int" && b == "float") || (b == "int" && a == "float")
+}
+
+fn check_call(ctx, env: object, node) {
+    let name = node.value
+    let sym = resolve(env, name)
+    if name != "" && !known_builtin(name) && sym == null {
+        undefined_name(ctx, env, node, true)
+        return ""
+    }
+    let count = len(node.kids)
+    if sym != null && sym.decl != null {
+        let params = sym.decl.kids
+        if len(params) != count {
+            report(ctx, node.line, node.col, "Function '" + name + "' expects " + str(len(params)) + " arguments, got " + str(count))
+            return ""
+        }
+        for i in range(count) {
+            let arg = node.kids[i]
+            let actual = check_expr(ctx, env, arg)
+            let wanted = params[i].dtype
+            if !compatible(wanted, actual) {
+                report(ctx, arg.line, arg.col, "Type error: Argument " + str(i + 1) + " to '" + name + "' expects " + wanted + ", got " + actual)
+            }
+        }
+        return sym.dtype
+    }
+    for child in node.kids { check_expr(ctx, env, child) }
+    switch name {
+        case "len", "int", "ord": return "int"
+        case "str", "substring", "chr", "read_file", "replace", "join": return "string"
+        case "float": return "float"
+        case "bool", "contains", "has_key": return "bool"
+        case "keys", "split", "args": return "array"
+    }
+    return ""
+}
+
+fn check_expr(ctx, env: object, node) {
+    if node == null { return "" }
+    let name = node.value
+    switch node.kind {
+        case "IDENTIFIER":
+            let sym = resolve(env, name)
+            if sym == null {
+                undefined_name(ctx, env, node, false)
+                return ""
+            }
+            if !sym.ready { report(ctx, node.line, node.col, "Variable '" + name + "' used before initialization") }
+            return sym.dtype
+        case "LITERAL": return node.dtype
+        case "CALL_EXPR": return check_call(ctx, env, node)
+        case "ARRAY_LITERAL":
+            for elem in node.kids { check_expr(ctx, env, elem) }
+            return "array"
+        case "OBJECT_LITERAL":
+            for pair in node.kids { check_expr(ctx, env, pair.right) }
+            return "object"
+    }
+    check_expr(ctx, env, node.cond)
+    let a = check_expr(ctx, env, node.left)
+    let b = check_expr(ctx, env, node.right)
+    if node.kind == "BINARY_EXPR" {
+        switch name {
+            case "==", "!=", "<", ">", "<=", ">=", "&&", "||": return "bool"
+        }
+        if name == "+" && (a == "string" || b == "string") { return "string" }
+        if a == "float" || b == "float" { return "float" }
+        if a == "int" && b == "int" { return "int" }
+    }
+    if node.kind == "UNARY_EXPR" && name == "!" { return "bool" }
+    return ""
+}
+
+fn check_decl(ctx, env: object, node) {
+    let name = node.value
+    if has_key(env.symbols, name) {
+        report(ctx, node.line, 0, "Variable '" + name + "' already declared in this scope")
+        return
+    }
+    let fixed = node.kind == "CONST_DECL"
+    let sym = bind_name(env, name, node.dtype, false, fixed, null)
+    if node.right == null {
+        if fixed { report(ctx, node.line, 0, "Const declaration requires initializer") }
+        return
+    }
+    sym.dtype = check_expr(ctx, env, node.right)
+    sym.ready = true
+}
+
+fn check_assignment(ctx, env: object, node) {
+    let target = node.left
+    if target.kind == "IDENTIFIER" {
+        let sym = resolve(env, target.value)
+        if sym == null {
+            sym = bind_name(env, target.value, "", true, false, null)
+        } elif sym.fixed {
+            report(ctx, node.line, target.col, "Cannot assign to const variable '" + target.value + "'")
+            println("   = help: declare '" + target.value + "' with 'let' instead of 'const' if it needs to be reassigned")
+            return
+        }
+        sym.ready = true
+        sym.dtype = check_expr(ctx, env, node.right)
+    } elif target.kind == "MEMBER_ACCESS" || target.kind == "ARRAY_ACCESS" {
+        check_expr(ctx, env, target)
+        check_expr(ctx, env, node.right)
+    } else {
+        report(ctx, node.line, 0, "Assignment target must be identifier or member access")
+    }
+}
+
+fn check_function(ctx, env: object, node) {
+    let local = {outer: env, symbols: {}}
+    for param in node.kids {
+        bind_name(local, param.value, param.dtype, true, false, null)
+    }
+    # A nested function cannot break or continue its enclosing loop.
+    let inner = {loops: 0, switches: 0, routine: node, errors: 0}
+    check_stmt(inner, local, node.body)
+    ctx.errors += inner.errors
+}
+
+fn check_stmt(ctx, env: object, node) {
+    if node == null { return }
+    let kind = node.kind
+    switch kind {
+        case "BLOCK":
+            let local = {outer: env, symbols: {}}
+            for child in node.kids { check_stmt(ctx, local, child) }
+        case "FUNCTION_DECL": check_function(ctx, env, node)
+        case "VAR_DECL", "CONST_DECL": check_decl(ctx, env, node)
+        case "ASSIGN_STMT": check_assignment(ctx, env, node)
+        case "RETURN_STMT":
+            if ctx.routine == null {
+                report(ctx, node.line, node.col, "'return' is only valid inside a function")
+            }
+            let result = check_expr(ctx, env, node.right)
+            if ctx.routine != null && !compatible(ctx.routine.dtype, result) {
+                report(ctx, node.line, 0, "Type error: Return type " + result + " does not match function return type " + ctx.routine.dtype)
+            }
+        case "BREAK_STMT":
+            if ctx.loops == 0 && ctx.switches == 0 {
+                report(ctx, node.line, node.col, "'break' is only valid inside a loop or switch")
+            }
+        case "CONTINUE_STMT":
+            if ctx.loops == 0 { report(ctx, node.line, node.col, "'continue' is only valid inside a loop") }
+        case "WHILE_STMT", "DO_WHILE_STMT", "FOR_STMT":
+            check_expr(ctx, env, node.cond)
+            let loop_env = {outer: env, symbols: {}}
+            if kind == "FOR_STMT" {
+                bind_name(loop_env, node.value, "", true, false, null)
+                for span in node.kids { check_expr(ctx, env, span) }
+            }
+            ctx.loops += 1
+            check_stmt(ctx, loop_env, node.body)
+            ctx.loops -= 1
+        case "SWITCH_STMT":
+            check_expr(ctx, env, node.cond)
+            ctx.switches += 1
+            for arm in node.kids {
+                for label in arm.kids { check_expr(ctx, env, label) }
+                check_stmt(ctx, env, arm.body)
+            }
+            ctx.switches -= 1
+        case "IF_STMT", "TRY_STMT", "FINALLY_CLAUSE", "CLASS_DECL", "TX_STMT":
+            check_expr(ctx, env, node.cond)
+            for target in node.kids { check_expr(ctx, env, target) }
+            check_stmt(ctx, env, node.body)
+            check_stmt(ctx, env, node.right)
+        case "CATCH_CLAUSE":
+            let handler = {outer: env, symbols: {}}
+            if node.value != "" { bind_name(handler, node.value, "", true, false, null) }
+            check_stmt(ctx, handler, node.body)
+            check_stmt(ctx, env, node.follow)
+        default: check_expr(ctx, env, node)
+    }
+}
+
+fn analyze(root) {
+    let ctx = {loops: 0, switches: 0, routine: null, errors: 0}
+    let env = {outer: null, symbols: {}}
+    for item in root.kids {
+        if item.kind == "FUNCTION_DECL" {
+            bind_name(env, item.value, item.dtype, true, false, item)
+        } elif item.kind == "CLASS_DECL" {
+            bind_name(env, item.value, "object", true, false, null)
+        }
+    }
+    for stmt in root.kids { check_stmt(ctx, env, stmt) }
+    return ctx.errors
+}

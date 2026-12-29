@@ -1,0 +1,9 @@
+import "lexer"
+
+let argv = args()
+if len(argv) != 1 { exit(2) }
+let tokens = tokenize(read_file(argv[0]))
+if len(tokens) == 0 { exit(1) }
+for tok in tokens {
+    println(str(tok.line) + " " + str(tok.col) + " " + tok.kind + " " + str(len(tok.value)) + ":" + tok.value)
+}

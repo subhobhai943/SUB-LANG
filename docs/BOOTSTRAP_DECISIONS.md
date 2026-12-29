@@ -22,3 +22,18 @@ Not allowed in `selfhost/`: classes with methods, closures, `try/catch` (use ret
 - **Reference semantics (D3)**: Arrays and objects pass and assign by reference identically in `subi`, `subc --native`, and `subc --via-c` (documented in [docs/LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) and tested in `tests/conformance/26_reference_semantics.sb`).
 - **Bootstrap stdlib & file I/O (D6)**: Implemented `ord`, `chr`, `keys`/`object_keys`, `has_key`, `args`, `env`, `exit`, `eprint`/`eprintln`, `read_file`, `write_file`, `append_file`, `read_bytes`, `write_bytes`, `file_exists`, `is_dir`, `mkdir`, `list_dir`, `remove`, `rename`, and `chmod` across `subi`, `subc --native`, and `subc --via-c` (`read_file`/`read_bytes` return `null` on missing files; POSIX headers in generated C are gated by `ast_uses_sys_builtin` for Windows compatibility).
 - **Parser & type inference (D7)**: Enabled multiline `&&`/`||`, `}\n elif`/`else`, and trailing commas/newlines in array and object literals; added C/C++ forward prototypes for mutual recursion; pre-seeded variable/object property schemas with strict unknown-element handling and re-inference passes so nested ASTs and symbol tables infer without false `int` defaults.
+
+## Standalone compiler and executable comparisons
+
+The SUB backend generates a single read/execute ELF segment and uses a
+two-word value representation for dynamic values. It compiles the runtime
+helpers in `selfhost/prelude.sb` with its own parser and emits Linux system
+calls directly. The C seed has a different calling convention, optimization
+pipeline, and runtime layout. These differences change instruction sequences
+and addresses even when the program behaves identically.
+
+The backend suite therefore checks stdout and exit status against the seed for
+its selected programs. It requires exact byte equality for the same SUB compiler
+running under the interpreter and stages 2 and 3. The compiler itself must
+also reproduce byte for byte between stages 2 and 3. Full G5 parity remains
+open while the SUB backend covers a subset of the language.

@@ -1,7 +1,7 @@
-name: Bootstrap & Self-Hosting Gates
+name: Bootstrap Readiness
 
 # Tracks SUB's self-hosting and standalone pure-SUB tooling readiness:
-# - G0 / G1a / G1 bootstrap gate harness (`tools/bootstrap_gate.sh`)
+# - G0 / G1a / G1 / G2 / G3 / G4 bootstrap gate harness (`tools/bootstrap_gate.sh`)
 # - Standalone compiled pure-SUB `subpkg` readiness (`tests/test_subpkg_ready.py`)
 # - Zero-GCC cross-architecture native verification
 
@@ -10,6 +10,9 @@ on:
     branches: [main]
     paths:
       - 'src/**'
+      - 'selfhost/**'
+      - 'tests/conformance/**'
+      - 'examples/**'
       - 'stdlib/**'
       - 'tests/bootstrap/**'
       - 'tests/test_subpkg_ready.py'
@@ -19,6 +22,9 @@ on:
   pull_request:
     paths:
       - 'src/**'
+      - 'selfhost/**'
+      - 'tests/conformance/**'
+      - 'examples/**'
       - 'stdlib/**'
       - 'tests/bootstrap/**'
       - 'tests/test_subpkg_ready.py'
@@ -36,12 +42,12 @@ permissions:
 
 jobs:
   bootstrap-gates:
-    name: Bootstrap Gates (G0 / G1a / G1) & subpkg Readiness
+    name: Bootstrap Gates (G0 / G1a / G1 / G2 / G3 / G4) & subpkg Readiness
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
 
-      - name: Run bootstrap gate suite (tools/bootstrap_gate.sh)
+      - name: Run readiness checks (tools/bootstrap_gate.sh)
         run: |
           set -o pipefail
           bash tools/bootstrap_gate.sh | tee bootstrap-gate.log

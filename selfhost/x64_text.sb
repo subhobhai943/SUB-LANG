@@ -1,0 +1,105 @@
+import "elf"
+
+fn reserve32(code) {
+    let pos = len(code)
+    put32(code, 0)
+    return pos
+}
+
+fn patch32(code, pos, value) {
+    for i in range(4) { code[pos + i] = (value >> (8 * i)) & 255 }
+}
+
+fn link_jump(code, pos, target) {
+    patch32(code, pos, target - pos - 4)
+}
+
+fn jump_zero(code) {
+    emit_bytes(code, [0x48, 0x85, 0xc0, 0x0f, 0x84])
+    return reserve32(code)
+}
+
+fn emit_call(unit, name: string) {
+    push(unit.code, 0xe8)
+    let pos = reserve32(unit.code)
+    push(unit.calls, {pos: pos, name: name})
+}
+
+# Values occupy two words. RAX holds a signed integer, a boolean or a
+# string address. RDX holds 0, 1 or the UTF-8 byte count plus 2 respectively.
+# Only immutable strings are allocated, and live until the process exits.
+fn text_literal(code, text: string) {
+    # lea rax,[rip+5] points past the near jump around the literal.
+    emit_bytes(code, [0x48, 0x8d, 5, 5, 0, 0, 0, 0xe9])
+    put32(code, len(text))
+    for ch in text { push(code, ord(ch) & 255) }
+    push(code, 0xba)
+    put32(code, len(text) + 2)
+}
+
+# Linux brk. R15 holds the current end, RDI is the requested byte count.
+# Leave the old end in RAX and fail instead of writing past a refused break.
+fn allocate_text(code) {
+    emit_bytes(code, [0x4c, 0x01, 0xff, 0xb8, 12, 0, 0, 0, 0x0f, 5])
+    emit_bytes(code, [0x48, 0x39, 0xf8, 0x74, 12])
+    emit_bytes(code, [0xbf, 70, 0, 0, 0, 0xb8, 60, 0, 0, 0, 0x0f, 5])
+    emit_bytes(code, [0x4c, 0x89, 0xf8, 0x49, 0x89, 0xff])
+}
+
+fn emit_to_text(code) {
+    # A collection descriptor must never be used as a string pointer.
+    emit_bytes(code, [0x48, 0x85, 0xd2, 0x79, 12])
+    emit_bytes(code, [0xbf, 70, 0, 0, 0, 0xb8, 60, 0, 0, 0, 0x0f, 5])
+    # Strings are already in the result registers.
+    emit_bytes(code, [0x48, 0x83, 0xfa, 2, 0x72, 1, 0xc3])
+    emit_bytes(code, [0x48, 0x85, 0xd2, 0x0f, 0x84])
+    let integer = reserve32(code)
+    let no = jump_zero(code)
+    text_literal(code, "true")
+    push(code, 0xc3)
+    link_jump(code, no, len(code))
+    text_literal(code, "false")
+    push(code, 0xc3)
+
+    # Build digits backwards, using unsigned division for INT64_MIN.
+    link_jump(code, integer, len(code))
+    emit_bytes(code, [0x50, 0xbf, 32, 0, 0, 0])
+    allocate_text(code)
+    emit_bytes(code, [0x58, 0x4c, 0x89, 0xfe, 0x49, 0x89, 0xc0, 0x48, 0x85, 0xc0])
+    emit_bytes(code, [0x79, 3, 0x48, 0xf7, 0xd8, 0xb9, 10, 0, 0, 0])
+    let again = len(code)
+    emit_bytes(code, [0x31, 0xd2, 0x48, 0xf7, 0xf1, 0x80, 0xc2, 48])
+    emit_bytes(code, [0x48, 0xff, 0xce, 0x88, 0x16, 0x48, 0x85, 0xc0, 0x0f, 0x85])
+    let back = reserve32(code)
+    link_jump(code, back, again)
+    emit_bytes(code, [0x4d, 0x85, 0xc0, 0x79, 6, 0x48, 0xff, 0xce, 0xc6, 0x06, 45])
+    emit_bytes(code, [0x48, 0x89, 0xf0, 0x49, 0x8d, 0x57, 2, 0x48, 0x29, 0xf2, 0xc3])
+}
+
+fn emit_print(unit: object) {
+    let code = unit.code
+    emit_call(unit, " str")
+    # write(1, address, tag-2), then write a newline.
+    emit_bytes(code, [0x48, 0x89, 0xc6, 0x48, 0x83, 0xea, 2])
+    emit_bytes(code, [0xb8, 1, 0, 0, 0, 0x89, 0xc7, 0x0f, 5])
+    emit_bytes(code, [0x6a, 10, 0x48, 0x89, 0xe6, 0x89, 0xf8, 0x89, 0xfa, 0x0f, 5, 0x58, 0xc3])
+}
+
+fn emit_add(unit: object) {
+    let code = unit.code
+    # Left in RAX:RDX, right in RCX:RSI. Either string selects concatenation.
+    emit_bytes(code, [0x48, 0x89, 0xd7, 0x48, 0x09, 0xf7, 0x48, 0x83, 0xff, 2])
+    emit_bytes(code, [0x73, 6, 0x48, 0x01, 0xc8, 0x31, 0xd2, 0xc3])
+    emit_bytes(code, [0x56, 0x51])
+    emit_call(unit, " str")
+    # Exchange the converted left operand with the saved right operand.
+    emit_bytes(code, [0x48, 0x87, 4, 0x24, 0x48, 0x87, 0x54, 0x24, 8])
+    emit_call(unit, " str")
+    # R8/R9 preserve the right pointer and count. RSI/RCX hold the left.
+    emit_bytes(code, [0x49, 0x89, 0xc0, 0x4c, 0x8d, 0x4a, 0xfe, 0x5e, 0x59])
+    emit_bytes(code, [0x48, 0x83, 0xe9, 2, 0x4a, 0x8d, 0x3c, 9, 0x51])
+    allocate_text(code)
+    emit_bytes(code, [0x59, 0x48, 0x89, 0xc7, 0xf3, 0xa4])
+    emit_bytes(code, [0x4c, 0x89, 0xc6, 0x4c, 0x89, 0xc9, 0xf3, 0xa4])
+    emit_bytes(code, [0x48, 0x29, 0xc7, 0x48, 0x8d, 0x57, 2, 0xc3])
+}
