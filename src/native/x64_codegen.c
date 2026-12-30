@@ -196,16 +196,6 @@ static void loc_release(int mark) {
     F.nloc = mark;
 }
 
-/* Locals only. A global is never what a declaration or a parameter inside a
-   function means -- `fn takes(shadowed)` binds the parameter, and a `let` of
-   the name binds a new local -- so this must not see one. */
-static Local *loc_find_local(const char *name) {
-    if (!name) return NULL;
-    for (int i = F.nloc - 1; i >= 0; i--)
-        if (strcmp(F.locals[i].name, name) == 0) return &F.locals[i];
-    return NULL;
-}
-
 static Local *loc_alloc_slot(const char *name, DataType t, int allow_reg) {
     if (F.nloc == F.cloc) F.locals = grow(F.locals, &F.cloc, sizeof(Local));
     Local *e = &F.locals[F.nloc];
@@ -234,14 +224,7 @@ static Local *loc_alloc_slot(const char *name, DataType t, int allow_reg) {
     return e;
 }
 
-static Local *loc_add(const char *name, DataType t) {
-    Local *e = loc_find_local(name);
-    if (e) { if (e->type == TYPE_UNKNOWN) e->type = t; return e; }
-    return loc_alloc_slot(name, t, 1);
-}
-
-/* A fresh slot even when the name is already taken: what a loop variable
-   needs, so that assigning to it cannot reach the outer one. */
+/* Declarations get fresh slots even if an outer name is visible. */
 static Local *loc_declare(const char *name, DataType t) {
     return loc_alloc_slot(name, t, 1);
 }
@@ -3262,7 +3245,9 @@ static ASTNode *block_first(ASTNode *n) {
 }
 
 static void gen_block(ASTNode *n) {
+    int mark = loc_mark();
     for (ASTNode *s = block_first(n); s; s = s->next) gen_stmt(s);
+    loc_release(mark);
 }
 
 static int ast_mutates_name(ASTNode *n, const char *name) {
@@ -3766,16 +3751,12 @@ static void gen_for(ASTNode *n) {
 
     DataType coll = n->condition ? ty(n->condition) : TYPE_UNKNOWN;
     if (!range && n->condition && coll == TYPE_STRING) {
-        int str_s, len_s, idx_s, v_idx;
-        {
-            str_s = loc_add_hidden("str")->slot;
-            len_s = loc_add_hidden("slen")->slot;
-            idx_s = loc_add_hidden("idx")->slot;
-            Local *v = loc_declare(n->value ? n->value : "ch", TYPE_STRING);
-            v->type = TYPE_STRING;
-            v_idx = (int)(v - F.locals);
-        }
+        int str_s = loc_add_hidden("str")->slot;
+        int len_s = loc_add_hidden("slen")->slot;
+        int idx_s = loc_add_hidden("idx")->slot;
         gen_as(n->condition, TYPE_STRING);
+        int v_idx = F.nloc;
+        loc_declare(n->value ? n->value : "ch", TYPE_STRING);
         e_mov_mem_r(T, RBP, disp(str_s), RAX);
         e_mov_r_r(T, RDI, RAX);
         nc_call_rt(C, RT_STRLEN);
@@ -3811,17 +3792,11 @@ static void gen_for(ASTNode *n) {
     if (!range && n->condition &&
         (coll == TYPE_ARRAY || coll == TYPE_UNKNOWN)) {
         DataType elem = elem_type_of(n->condition);
-        int arr, idx, v_idx;
-        {
-            arr = loc_add_hidden("arr")->slot;
-            idx = loc_add_hidden("idx")->slot;
-            Local *v = loc_declare(n->value ? n->value : "item", elem);
-            v->type = elem;
-            if (elem == TYPE_ARRAY) v->elem = TYPE_INT;
-            v_idx = (int)(v - F.locals);
-        }
-
+        int arr = loc_add_hidden("arr")->slot;
+        int idx = loc_add_hidden("idx")->slot;
         gen_expr(n->condition);
+        int v_idx = F.nloc;
+        loc_declare(n->value ? n->value : "item", elem);
         e_mov_mem_r(T, RBP, disp(arr), RAX);
         e_xor_r_r(T, RAX, RAX);
         e_mov_mem_r(T, RBP, disp(idx), RAX);
@@ -3872,28 +3847,21 @@ static void gen_for(ASTNode *n) {
     ASTNode *start = range->right ? range->left  : NULL;
     ASTNode *end   = range->right ? range->right : range->left;
 
-    int v_idx;
-    {
-        Local *l = loc_declare(n->value ? n->value : "i", TYPE_INT);
-        l->type = TYPE_INT;
-        v_idx = (int)(l - F.locals);
-    }
-
+    /* The loop name is visible only after both bounds are evaluated. */
     int64_t end_imm = 10;
     int end_is_const = (!end) || (try_const_int(end, &end_imm) && fits_i32(end_imm));
     int end_slot = -1;
-    if (!end_is_const) {
-        Local *es = loc_add_hidden("end");
-        end_slot = es->slot;
-    }
-
     if (start) gen_as(start, TYPE_INT);
     else       e_xor_r_r(T, RAX, RAX);
-    var_store(&F.locals[v_idx], RAX);
     if (!end_is_const) {
+        end_slot = loc_add_hidden("end")->slot;
+        e_push(T, RAX);
         gen_as(end, TYPE_INT);
         e_mov_mem_r(T, RBP, disp(end_slot), RAX);
+        e_pop(T, RAX);
     }
+    int v_idx = F.nloc;
+    var_store(loc_declare(n->value ? n->value : "i", TYPE_INT), RAX);
 
     /* Capture once before the back edge. Enclosing buffers remain live. */
     ScratchMark iteration_mark = loop_scratch(n);
@@ -3976,13 +3944,9 @@ static void gen_try(ASTNode *n) {
         else if (c->type == AST_FINALLY_CLAUSE && !finally_node) finally_node = c;
     }
 
-    int ex_flag_s, ex_val_s, ex_kind_s;
-    {
-        Local *fl = loc_add_hidden("exf");
-        Local *vl = loc_add_hidden("exv");
-        Local *kl = loc_add_hidden("exk");
-        ex_flag_s = fl->slot; ex_val_s = vl->slot; ex_kind_s = kl->slot;
-    }
+    int ex_flag_s = loc_add_hidden("exf")->slot;
+    int ex_val_s = loc_add_hidden("exv")->slot;
+    int ex_kind_s = loc_add_hidden("exk")->slot;
     e_xor_r_r(T, RAX, RAX);
     e_mov_mem_r(T, RBP, disp(ex_flag_s), RAX);
 
@@ -4250,30 +4214,24 @@ static void gen_stmt(ASTNode *n) {
         }
         DataType t = (rt == TYPE_ARRAY) ? TYPE_ARRAY :
                      (vt == TYPE_GENERIC || rt == TYPE_GENERIC) ? TYPE_GENERIC : concrete(vt);
-        /* At the top level this declaration *is* the global's, so it fills
-           in the BSS cell the functions already resolve to. Anywhere else a
-           `let` of the same name is a new local. */
-        Local *l = globals_is_decl(&g_globals, n) ? glob_find(n->value)
-                                                  : loc_add(n->value, t);
-        if (!l) l = loc_add(n->value, t);
-        l->type = t;
+        DataType elem = TYPE_INT;
         if (t == TYPE_ARRAY) {
-            /* What the variable is later pushed to beats what the literal
-               shows, which for an empty literal is nothing. */
+            /* Later pushes can determine the representation of an empty array. */
             DataType shared = infer_elem_type_of_var(n->value);
             DataType rhs_elem = elem_type_of(n->right);
-            l->elem = (rhs_elem == TYPE_GENERIC) ? TYPE_GENERIC :
-                      (shared != TYPE_UNKNOWN) ? shared : rhs_elem;
-            g_literal_elem = l->elem;
+            elem = (rhs_elem == TYPE_GENERIC) ? TYPE_GENERIC :
+                   (shared != TYPE_UNKNOWN) ? shared : rhs_elem;
+            g_literal_elem = elem;
         }
-        if (n->right) {
-            gen_bind(n->right, t);
-            g_literal_elem = TYPE_UNKNOWN;
-            var_store(l, RAX);
-        } else {
-            e_xor_r_r(T, RAX, RAX);
-            var_store(l, RAX);
-        }
+        /* Evaluate the initializer before introducing the new binding. */
+        if (n->right) gen_bind(n->right, t);
+        else e_xor_r_r(T, RAX, RAX);
+        g_literal_elem = TYPE_UNKNOWN;
+        Local *l = globals_is_decl(&g_globals, n) ? glob_find(n->value) : NULL;
+        if (!l) l = loc_declare(n->value, t);
+        l->type = t;
+        l->elem = elem;
+        var_store(l, RAX);
         break;
     }
 

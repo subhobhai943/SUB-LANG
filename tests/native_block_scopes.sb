@@ -1,0 +1,72 @@
+# Only a direct top-level declaration should update a global.
+let count = 3
+if count > 0 {
+    let count = 9
+    println(count)
+}
+for k in range(2) {
+    let count = k + 20
+    println(count)
+}
+println(count)
+
+# A block's locals disappear at every exit, including continue and break.
+fn shadow(n) {
+    let x = 7
+    if n > 0 {
+        let x = 8
+        println(x)
+    }
+    println(x)
+    let i = 0
+    while i < n {
+        let x = i
+        i += 1
+        switch (x) {
+            case 0:
+                continue
+            default:
+                println(x)
+                break
+        }
+    }
+    println(x)
+    do {
+        let x = 10
+        println(x)
+        break
+    } while (1)
+    println(x)
+    for y in range(n) {
+        let x = y
+        println(x)
+    }
+    return x
+}
+println(shadow(2))
+
+# The iterable and bounds must see the outer name.
+fn bounds(limit) {
+    let result = 0
+    for limit in range(limit) {
+        result += limit
+    }
+    for limit in range(limit - 1, limit + 1) {
+        result += limit
+    }
+    return result + limit
+}
+println(bounds(4))
+
+fn items() {
+    let words = [3, 6]
+    for words in words {
+        println(words)
+    }
+    let msg = "hi"
+    for msg in msg {
+        println(msg)
+    }
+    return len(words) + len(msg)
+}
+println(items())

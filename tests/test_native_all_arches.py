@@ -1762,6 +1762,7 @@ ARCHES = [
 TEST_CASES = [
     "tests/native_lifetime.sb",
     "tests/native_loop_lifetime.sb",
+    "tests/native_block_scopes.sb",
     "tests/agent_vectors.sb",
     "examples/agent_routing.sb",
     "tests/conformance/01_basics.sb",
@@ -1825,6 +1826,22 @@ def main():
         cases = [(rel, os.path.join(ROOT, rel)) for rel in TEST_CASES]
         cases.append(("sha256_vectors.sb", sha_path))
 
+        # Grow the locals table while a counter is live, then exceed the
+        # old fixed loop stack. Every nested loop runs just once.
+        depth = 72
+        scope_path = os.path.join(tmp, "large_scopes.sb")
+        with open(scope_path, "w") as f:
+            f.write("fn wide(n) {\nlet result = 0\nfor idx in range(n) {\n")
+            for k in range(140):
+                f.write(f"let var{k} = idx + {k}\n")
+            f.write("result += var139\n}\nreturn result\n}\nprintln(wide(3))\n")
+            f.write("fn nested() {\nlet total = 0\n")
+            for i in range(depth):
+                f.write(f"for i{i} in range(1) {{\n")
+            f.write("total += 1\n" + "}\n" * depth)
+            f.write("return total\n}\nprintln(nested())\n")
+        cases.append(("large_scopes.sb", scope_path))
+
         # Reference output from subi
         refs = {}
         for label, src in cases:
@@ -1835,6 +1852,10 @@ def main():
             refs[label] = (r.returncode, r.stdout)
 
         no_gcc_env = {"PATH": "/nonexistent"}
+        # Keep sanitizer failures fatal when CI instruments the compiler.
+        for option in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
+            if option in os.environ:
+                no_gcc_env[option] = os.environ[option]
         total = 0
         failures = []
 

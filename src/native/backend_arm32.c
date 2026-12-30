@@ -706,8 +706,8 @@ static int nir_emit_arm32_os(const NirModule *m, const char *out_path,
     arm_addr_off(&C, AR_R2, AR_SP, 4);              /* r2 = argv */
     arm_st64(&C, AR_R2, AR_R1, AR_BSS, NIR_BSS_ARGV);
     arm_dp_imm(&C, ARM_AL, 4, 0, AR_R0, AR_R0, 1);  /* add r0, r0, #1 */
-    emit32(&C, (ARM_AL << 28) | (13u << 21) | (AR_R0 << 12) | (2u << 7) | AR_R0); /* lsl r0, r0, #2 */
-    emit32(&C, (ARM_AL << 28) | (4u << 21) | (AR_R2 << 16) | (AR_R2 << 12) | AR_R0); /* add r2, r2, r0 */
+    emit32(&C, ((uint32_t)ARM_AL << 28) | (13u << 21) | (AR_R0 << 12) | (2u << 7) | AR_R0); /* lsl r0, r0, #2 */
+    arm_dp(&C, ARM_AL, 4, 0, AR_R2, AR_R2, AR_R0);  /* add r2, r2, r0 */
     arm_st64(&C, AR_R2, AR_R1, AR_BSS, NIR_BSS_ENVP);
     arm_dp_imm(&C, ARM_AL, 13, 0, AR_R0, 0, 4);     /* mov r0, #4 */
     arm_st64(&C, AR_R0, AR_R1, AR_BSS, NIR_BSS_PTRSZ);

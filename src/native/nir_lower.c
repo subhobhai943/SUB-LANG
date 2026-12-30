@@ -41,10 +41,10 @@ typedef struct {
     ASTNode    *node;
 } NFn;
 
-typedef struct {
+typedef struct NLoop {
+    struct NLoop *parent;
     int break_lbl;
-    int cont_lbl;
-    int is_switch;
+    int cont_lbl; /* negative for switch */
 } NLoop;
 
 typedef struct {
@@ -75,10 +75,10 @@ typedef struct {
     /* Current function locals (lexical stack) */
     NVar       *locs;
     int         nlocs, clocs;
+    int         block_depth;
 
-    /* Active loop/switch stack */
-    NLoop       loops[64];
-    int         nloops;
+    /* Frames live in gen_stmt alongside the enclosing syntax nodes. */
+    NLoop      *loop;
 } LowerCtx;
 
 static uint32_t str_hash(const char *s) {
@@ -206,21 +206,7 @@ static NVar *loc_find(LowerCtx *L, const char *name) {
     return glb_find(L, name);
 }
 
-static NVar *loc_add(LowerCtx *L, const char *name, DataType t, DataType elem) {
-    if (L->nlocs == L->clocs) {
-        L->clocs = L->clocs ? L->clocs * 2 : 64;
-        L->locs = realloc(L->locs, (size_t)L->clocs * sizeof(NVar));
-    }
-    NVar *v = &L->locs[L->nlocs++];
-    memset(v, 0, sizeof(*v));
-    v->name = name;
-    v->slot = nir_new_local(L->F);
-    v->type = t;
-    v->elem = elem;
-    return v;
-}
-
-static NVar *loc_add_param(LowerCtx *L, const char *name, int slot, DataType t, DataType elem) {
+static NVar *loc_bind_slot(LowerCtx *L, const char *name, int slot, DataType t, DataType elem) {
     if (L->nlocs == L->clocs) {
         L->clocs = L->clocs ? L->clocs * 2 : 64;
         L->locs = realloc(L->locs, (size_t)L->clocs * sizeof(NVar));
@@ -232,6 +218,10 @@ static NVar *loc_add_param(LowerCtx *L, const char *name, int slot, DataType t, 
     v->type = t;
     v->elem = elem;
     return v;
+}
+
+static NVar *loc_add(LowerCtx *L, const char *name, DataType t, DataType elem) {
+    return loc_bind_slot(L, name, nir_new_local(L->F), t, elem);
 }
 
 /* ------------------------------------------------------------------------
@@ -1539,11 +1529,13 @@ static DataType gen_expr(LowerCtx *L, ASTNode *n) {
 static void gen_block(LowerCtx *L, ASTNode *n) {
     if (!n || L->M->failed) return;
     int mark = L->nlocs;
+    L->block_depth++;
     if (n->child_count > 0) {
         for (int i = 0; i < n->child_count; i++) gen_stmt(L, n->children[i]);
     } else {
         for (ASTNode *s = block_first(n); s; s = s->next) gen_stmt(L, s);
     }
+    L->block_depth--;
     L->nlocs = mark;
 }
 
@@ -1660,8 +1652,9 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
             n->right->elem_type = TYPE_FLOAT;
         if (n->right) gen_as(L, n->right, concrete(decl_t));
         else          nir_imm(L->F, V0, 0);
-        /* Top-level declarations in main become globals if already registered */
-        NVar *gv = (L->F == &L->M->funcs[L->M->entry_func]) ? glb_find(L, name) : NULL;
+        /* A nested declaration can shadow a global, including in main. */
+        NVar *gv = (!L->block_depth && L->F == &L->M->funcs[L->M->entry_func])
+                   ? glb_find(L, name) : NULL;
         if (gv) {
             gv->type = concrete(decl_t);
             gv->elem = elem;
@@ -1914,7 +1907,8 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         /* Loop inversion: test once before entering, single conditional back-branch at bottom. */
         int mark = loop_scratch(L, n);
         int L_body = nir_new_label(L->F), L_cond = nir_new_label(L->F), L_end = nir_new_label(L->F);
-        L->loops[L->nloops++] = (NLoop){ L_end, L_cond, 0 };
+        NLoop loop = { L->loop, L_end, L_cond };
+        L->loop = &loop;
         gen_as(L, n->condition, TYPE_BOOL);
         nir_jz(L->F, V0, L_end);
         nir_label(L->F, L_body);
@@ -1925,14 +1919,15 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         nir_jnz(L->F, V0, L_body);
         nir_label(L->F, L_end);
         release_scratch(L, mark);
-        L->nloops--;
+        L->loop = loop.parent;
         break;
     }
 
     case AST_DO_WHILE_STMT: {
         int mark = loop_scratch(L, n);
         int L_top = nir_new_label(L->F), L_cond = nir_new_label(L->F), L_end = nir_new_label(L->F);
-        L->loops[L->nloops++] = (NLoop){ L_end, L_cond, 0 };
+        NLoop loop = { L->loop, L_end, L_cond };
+        L->loop = &loop;
         nir_label(L->F, L_top);
         release_scratch(L, mark);
         gen_block(L, n->body);
@@ -1941,11 +1936,13 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         nir_jnz(L->F, V0, L_top);
         nir_label(L->F, L_end);
         release_scratch(L, mark);
-        L->nloops--;
+        L->loop = loop.parent;
         break;
     }
 
     case AST_FOR_STMT: {
+        /* Store slot numbers across gen_block. Adding locals in the body
+           can move the local table, invalidating pointers into it. */
         int mark = L->nlocs;
         ASTNode *range = (n->child_count > 0 && n->children[0] &&
                           n->children[0]->type == AST_RANGE_EXPR)
@@ -1958,19 +1955,21 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
             ASTNode *end   = (n->condition->child_count >= 2) ? n->condition->children[1] :
                              (n->condition->child_count == 1 ? n->condition->children[0] : NULL);
             ASTNode *step_n = (n->condition->child_count >= 3) ? n->condition->children[2] : NULL;
-            NVar *lv = loc_add(L, n->value ? n->value : "i", TYPE_INT, TYPE_INT);
+            int slot = nir_new_local(L->F);
             int s_end = nir_new_local(L->F), s_step = nir_new_local(L->F);
             if (start) gen_as(L, start, TYPE_INT); else nir_imm(L->F, V0, 0);
-            gen_var_store(L, lv, V0);
+            nir_st_loc(L->F, slot, V0);
             if (end) gen_as(L, end, TYPE_INT); else nir_imm(L->F, V0, 0);
             nir_st_loc(L->F, s_end, V0);
             if (step_n) gen_as(L, step_n, TYPE_INT); else nir_imm(L->F, V0, 1);
             nir_st_loc(L->F, s_step, V0);
+            loc_bind_slot(L, n->value ? n->value : "i", slot, TYPE_INT, TYPE_INT);
 
             int L_top = nir_new_label(L->F), L_step = nir_new_label(L->F), L_end = nir_new_label(L->F);
-            L->loops[L->nloops++] = (NLoop){ L_end, L_step, 0 };
+            NLoop loop = { L->loop, L_end, L_step };
+            L->loop = &loop;
             nir_label(L->F, L_top);
-            gen_var_load(L, lv, V0); nir_ld_loc(L->F, V1, s_end);
+            nir_ld_loc(L->F, V0, slot); nir_ld_loc(L->F, V1, s_end);
             nir_ld_loc(L->F, V2, s_step); nir_imm(L->F, V3, 0);
             int L_neg = nir_new_label(L->F), L_go = nir_new_label(L->F);
             nir_bin(L->F, NIR_LT, V4, V2, V3); nir_jnz(L->F, V4, L_neg);
@@ -1980,39 +1979,42 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
             nir_label(L->F, L_go);
             gen_block(L, n->body);
             nir_label(L->F, L_step);
-            gen_var_load(L, lv, V0); nir_ld_loc(L->F, V1, s_step);
-            nir_bin(L->F, NIR_ADD, V0, V0, V1); gen_var_store(L, lv, V0);
+            nir_ld_loc(L->F, V0, slot); nir_ld_loc(L->F, V1, s_step);
+            nir_bin(L->F, NIR_ADD, V0, V0, V1); nir_st_loc(L->F, slot, V0);
             nir_jmp(L->F, L_top);
             nir_label(L->F, L_end);
-            L->nloops--;
+            L->loop = loop.parent;
             L->nlocs = mark;
             break;
         }
         if (range) {
             ASTNode *start = range->right ? range->left  : NULL;
             ASTNode *end   = range->right ? range->right : range->left;
-            NVar *lv = loc_add(L, n->value ? n->value : "i", TYPE_INT, TYPE_INT);
+            int slot = nir_new_local(L->F);
             int s_end = nir_new_local(L->F);
             if (start) gen_as(L, start, TYPE_INT); else nir_imm(L->F, V0, 0);
-            gen_var_store(L, lv, V0);
+            nir_st_loc(L->F, slot, V0);
             if (end) gen_as(L, end, TYPE_INT); else nir_imm(L->F, V0, 10);
             nir_st_loc(L->F, s_end, V0);
 
+            /* Bounds see the enclosing scope, even when the counter shadows it. */
+            loc_bind_slot(L, n->value ? n->value : "i", slot, TYPE_INT, TYPE_INT);
             int iteration_mark = loop_scratch(L, n);
             int L_top = nir_new_label(L->F), L_step = nir_new_label(L->F), L_end = nir_new_label(L->F);
-            L->loops[L->nloops++] = (NLoop){ L_end, L_step, 0 };
+            NLoop loop = { L->loop, L_end, L_step };
+            L->loop = &loop;
             nir_label(L->F, L_top);
-            gen_var_load(L, lv, V0); nir_ld_loc(L->F, V1, s_end);
+            nir_ld_loc(L->F, V0, slot); nir_ld_loc(L->F, V1, s_end);
             nir_bin(L->F, NIR_LT, V2, V0, V1); nir_jz(L->F, V2, L_end);
             gen_block(L, n->body);
             nir_label(L->F, L_step);
             release_scratch(L, iteration_mark);
-            gen_var_load(L, lv, V0); nir_imm(L->F, V1, 1);
-            nir_bin(L->F, NIR_ADD, V0, V0, V1); gen_var_store(L, lv, V0);
+            nir_ld_loc(L->F, V0, slot); nir_imm(L->F, V1, 1);
+            nir_bin(L->F, NIR_ADD, V0, V0, V1); nir_st_loc(L->F, slot, V0);
             nir_jmp(L->F, L_top);
             nir_label(L->F, L_end);
             release_scratch(L, iteration_mark);
-            L->nloops--;
+            L->loop = loop.parent;
             L->nlocs = mark;
             break;
         }
@@ -2025,24 +2027,25 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         nir_st_loc(L->F, s_len, V0);
         nir_imm(L->F, V0, 0); nir_st_loc(L->F, s_idx, V0);
         DataType elem = (ct == TYPE_STRING) ? TYPE_STRING : elem_type_of(L, n->condition);
-        NVar *lv = loc_add(L, n->value ? n->value : "item", elem, TYPE_INT);
+        int slot = loc_add(L, n->value ? n->value : "item", elem, TYPE_INT)->slot;
 
         int L_top = nir_new_label(L->F), L_step = nir_new_label(L->F), L_end = nir_new_label(L->F);
-        L->loops[L->nloops++] = (NLoop){ L_end, L_step, 0 };
+        NLoop loop = { L->loop, L_end, L_step };
+        L->loop = &loop;
         nir_label(L->F, L_top);
         nir_ld_loc(L->F, V0, s_idx); nir_ld_loc(L->F, V1, s_len);
         nir_bin(L->F, NIR_LT, V2, V0, V1); nir_jz(L->F, V2, L_end);
         nir_ld_loc(L->F, V1, s_coll);
         if (ct == TYPE_STRING) call_rt2(L, NRT_CHARAT, V0, V1, V0);
         else call_rt2(L, NRT_ARR_GET, V0, V1, V0);
-        gen_var_store(L, lv, V0);
+        nir_st_loc(L->F, slot, V0);
         gen_block(L, n->body);
         nir_label(L->F, L_step);
         nir_ld_loc(L->F, V0, s_idx); nir_imm(L->F, V1, 1);
         nir_bin(L->F, NIR_ADD, V0, V0, V1); nir_st_loc(L->F, s_idx, V0);
         nir_jmp(L->F, L_top);
         nir_label(L->F, L_end);
-        L->nloops--;
+        L->loop = loop.parent;
         L->nlocs = mark;
         break;
     }
@@ -2052,7 +2055,8 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         int s_sw = nir_new_local(L->F);
         gen_as(L, n->condition, st); nir_st_loc(L->F, s_sw, V0);
         int L_end = nir_new_label(L->F);
-        L->loops[L->nloops++] = (NLoop){ L_end, -1, 1 };
+        NLoop loop = { L->loop, L_end, -1 };
+        L->loop = &loop;
         ASTNode *deflt = switch_default_clause(n);
 
         for (int i = 0; i < n->child_count; i++) {
@@ -2080,22 +2084,21 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         }
         if (deflt) gen_block(L, deflt->body);
         nir_label(L->F, L_end);
-        L->nloops--;
+        L->loop = loop.parent;
         break;
     }
 
     case AST_BREAK_STMT: {
-        if (L->nloops == 0) { l_fail(L, "'break' outside loop/switch (line %d)", n->line); break; }
-        nir_jmp(L->F, L->loops[L->nloops - 1].break_lbl);
+        if (!L->loop) { l_fail(L, "'break' outside loop/switch (line %d)", n->line); break; }
+        nir_jmp(L->F, L->loop->break_lbl);
         break;
     }
 
     case AST_CONTINUE_STMT: {
-        int found = -1;
-        for (int i = L->nloops - 1; i >= 0; i--)
-            if (!L->loops[i].is_switch) { found = i; break; }
-        if (found < 0) { l_fail(L, "'continue' outside loop (line %d)", n->line); break; }
-        nir_jmp(L->F, L->loops[found].cont_lbl);
+        NLoop *target = L->loop;
+        while (target && target->cont_lbl < 0) target = target->parent;
+        if (!target) { l_fail(L, "'continue' outside loop (line %d)", n->line); break; }
+        nir_jmp(L->F, target->cont_lbl);
         break;
     }
 
@@ -2406,7 +2409,7 @@ static void lower_user_func(LowerCtx *L, NFn *fn) {
         if (!p || !p->value) continue;
         DataType pt = (p->data_type != TYPE_UNKNOWN && p->data_type != TYPE_AUTO)
                       ? p->data_type : fn->param_types[i];
-        loc_add_param(L, p->value, i, concrete(pt), fn->param_elems[i]);
+        loc_bind_slot(L, p->value, i, concrete(pt), fn->param_elems[i]);
     }
 
     if (!try_lower_recursive_binadd_nir(L, fn)) {

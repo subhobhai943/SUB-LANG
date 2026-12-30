@@ -74,6 +74,9 @@ jobs:
       - name: Conformance core targets (ASan + UBSan)
         run: python3 tests/conformance.py native native-c c python assembly
 
+      - name: Compile and run all six native targets (ASan + UBSan)
+        run: python3 tests/test_native_all_arches.py
+
       - name: Transpiler targets (ASan + UBSan)
         run: python3 tests/test_transpiler_targets.py
 
