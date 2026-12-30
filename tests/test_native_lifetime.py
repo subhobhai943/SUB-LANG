@@ -34,7 +34,7 @@ def workloads(calls):
     loop_output = (f'{(calls + 1) // 2}\n{4 * ((calls - 1) // 2)}\n'
                    f'{calls - 1}\n{6 * calls}\n0\n0\n0\n'
                    f'{5 * calls + (calls + 1) // 2}\n7\n{2 * calls}\n'
-                   'mark:2\nvalue:2\n').encode()
+                   f'mark:2\nvalue:2\nB\n{3 * calls}\n').encode()
     return {
         'functions': (scaled_source('native_lifetime.sb', 'iterations', calls), expected),
         'loops': (scaled_source('native_loop_lifetime.sb', 'rounds', calls), loop_output),

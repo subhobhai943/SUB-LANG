@@ -17,6 +17,7 @@
 #include "desktop.h"
 #include "pe64.h"
 #include "native_asm.h"
+#include "native_strings.h"
 #include "windows_compat.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -786,6 +787,14 @@ static void emit_substr(NCtx *c) {
     e_ret(T);
 }
 
+void nc_byte_string(NCtx *c) {
+    NativeByteStrings table;
+    native_byte_strings(table);
+    nc_load_data(c, RAX, nc_intern(c, table, sizeof(table)));
+    e_add_r_r(T, R8, R8);
+    e_add_r_r(T, RAX, R8);
+}
+
 /* rdi=ptr, rsi=index -> rax = a one-character string. A negative index
    counts from the end; anything still outside stops the program. */
 static void emit_charat(NCtx *c) {
@@ -814,14 +823,10 @@ static void emit_charat(NCtx *c) {
     nc_call_rt(c, RT_DIE);
     here(c, ok);
 
-    e_mov_r_imm64(T, RDI, 2);
-    nc_call_rt(c, RT_ALLOC);
     e_mov_r_r(T, RCX, R12);
     e_add_r_r(T, RCX, R13);
     e_movzx_r_mem8(T, R8, RCX, 0);
-    e_mov_mem8_r(T, RAX, 0, R8);
-    e_xor_r_r(T, R8, R8);
-    e_mov_mem8_r(T, RAX, 1, R8);
+    nc_byte_string(c);
 
     e_pop(T, R14); e_pop(T, R13); e_pop(T, R12);
     e_ret(T);
@@ -934,11 +939,7 @@ static void emit_split(NCtx *c) {
     e_movzx_r_mem8(T, R8, RCX, 0);
     e_test_r_r(T, R8, R8);
     size_t ch_done = e_jcc(T, CC_E);
-    e_mov_r_r(T, RDI, R12);
-    e_mov_r_r(T, RSI, R14);
-    e_mov_r_r(T, RDX, R14);
-    e_add_r_imm(T, RDX, 1);
-    nc_call_rt(c, RT_SUBSTR);
+    nc_byte_string(c);
     e_mov_r_r(T, RSI, RAX);
     e_mov_r_r(T, RDI, RBX);
     e_mov_r_imm64(T, RDX, VK_STRING);

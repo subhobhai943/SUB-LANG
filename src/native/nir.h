@@ -282,6 +282,8 @@ int      nir_new_label(NirFunc *f);
 int      nir_new_local(NirFunc *f);
 int      nir_intern_bytes(NirModule *m, const void *data, size_t len);
 int      nir_intern_str(NirModule *m, const char *s);
+/* Convert a zero-extended byte to an immutable string. Use distinct registers. */
+void     nir_byte_string(NirModule *m, NirFunc *f, uint8_t dst, uint8_t byte);
 void     nir_emit(NirFunc *f, NirInst ins);
 
 /* Convenience emitters */

@@ -78,6 +78,16 @@ The PE test runner measures reservation counts and simulates failed allocations
 and releases. The Windows x64 host suite also runs compiled programs that
 stay inside one block and programs that cross multiple 64 MiB blocks.
 
+## Byte strings
+
+The direct native runtimes represent each single byte as a constant,
+NUL-terminated string in a shared 512-byte table. A character from
+`char_at`, string indexing, iteration or `split(text, "")` can outlive the
+input without a heap allocation. Indexing still checks bounds and accepts
+negative offsets from the end. String iteration checks the input length
+once, and splitting on an empty separator scans the input in linear time.
+These operations count bytes. A UTF-8 code point can span several bytes.
+
 ## Reusing temporary storage in functions and loops
 
 The direct x86-64 and standalone NIR emitters share a

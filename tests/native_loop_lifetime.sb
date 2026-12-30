@@ -119,3 +119,16 @@ for idx in range(3) {
 }
 println(capture.note)
 println(text)
+
+# A character can escape from the loop without keeping a per-step allocation.
+let last_seen = ""
+let letter_count = 0
+for pass_index in range(rounds) {
+    for ch in "aB" {
+        last_seen = ch
+        letter_count += 1
+    }
+    letter_count += len(char_at(last_seen, 0))
+}
+println(last_seen)
+println(letter_count)

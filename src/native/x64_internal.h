@@ -264,6 +264,9 @@ void nc_load_bss(NCtx *c, int reg, size_t bss_off);
 /* Convenience: intern `s` and load its address into `reg`. */
 void nc_load_cstr(NCtx *c, int reg, const char *s);
 
+/* Convert a zero-extended byte in R8 to an immutable string in RAX. Modifies R8. */
+void nc_byte_string(NCtx *c);
+
 /* Record the first construct the backend cannot compile. Codegen keeps going
    afterwards so the caller gets one clear reason rather than a cascade. */
 void nc_fail(NCtx *c, const char *fmt, ...);

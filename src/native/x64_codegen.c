@@ -3786,9 +3786,11 @@ static void gen_for(ASTNode *n) {
         e_cmp_r_r(T, RCX, RAX);
         size_t out = e_jcc(T, CC_GE);
 
-        e_mov_r_mem(T, RDI, RBP, disp(str_s));
-        e_mov_r_r(T, RSI, RCX);
-        nc_call_rt(C, RT_CHARAT);
+        /* RCX is already in bounds. Avoid rescanning the string. */
+        e_mov_r_mem(T, RAX, RBP, disp(str_s));
+        e_add_r_r(T, RAX, RCX);
+        e_movzx_r_mem8(T, R8, RAX, 0);
+        nc_byte_string(C);
         var_store(&F.locals[v_idx], RAX);
 
         gen_block(n->body);

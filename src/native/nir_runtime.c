@@ -7,6 +7,7 @@
 
 #define _GNU_SOURCE
 #include "nir.h"
+#include "native_strings.h"
 #include "windows_compat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -852,7 +853,15 @@ static void build_substr(NirModule *m) {
     nir_ret(f, V0);
 }
 
-/* NRT_CHARAT(s, idx) -> 1-char string or "" (negative idx counts from end) */
+void nir_byte_string(NirModule *m, NirFunc *f, uint8_t dst, uint8_t byte) {
+    NativeByteStrings table;
+    native_byte_strings(table);
+    nir_bin(f, NIR_ADD, byte, byte, byte);
+    nir_rodata(f, dst, nir_intern_bytes(m, table, sizeof(table)));
+    nir_bin(f, NIR_ADD, dst, dst, byte);
+}
+
+/* NRT_CHARAT(s, idx) -> 1-byte string. Negative indices count from the end. */
 static void build_charat(NirModule *m) {
     NirFunc *f = &m->funcs[m->rt_id[NRT_CHARAT]];
     int L_pos = nir_new_label(f), L_oob = nir_new_label(f);
@@ -865,12 +874,9 @@ static void build_charat(NirModule *m) {
     nir_label(f, L_pos);
     nir_bin(f, NIR_LT, V3, V1, V2); nir_jnz(f, V3, L_oob);
     nir_bin(f, NIR_GE, V3, V1, V0); nir_jnz(f, V3, L_oob);
-    nir_imm(f, V0, 2);
-    rt_call1(f, m, NRT_ALLOC, V0, V0);
-    nir_ld_loc(f, V1, 0); nir_ld_loc(f, V2, 1);
-    nir_bin(f, NIR_ADD, V1, V1, V2); nir_ld8u(f, V3, V1, 0);
-    nir_st8(f, V0, 0, V3);
-    nir_imm(f, V3, 0); nir_st8(f, V0, 1, V3);
+    nir_ld_loc(f, V2, 0);
+    nir_bin(f, NIR_ADD, V2, V2, V1); nir_ld8u(f, V3, V2, 0);
+    nir_byte_string(m, f, V0, V3);
     nir_ret(f, V0);
     nir_label(f, L_oob);
     nir_rodata(f, V0, nir_intern_str(m, "RuntimeError: char_at index out of range\n"));
@@ -1428,7 +1434,9 @@ static void build_split_join(NirModule *m) {
         nir_label(f, L_cloop);
         nir_ld_loc(f, V0, s_idx); nir_ld_loc(f, V1, s_dl);
         nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_cend);
-        nir_ld_loc(f, V1, 0); rt_call2(f, m, NRT_CHARAT, V1, V1, V0);
+        nir_ld_loc(f, V1, 0); nir_bin(f, NIR_ADD, V1, V1, V0);
+        nir_ld8u(f, V2, V1, 0);
+        nir_byte_string(m, f, V1, V2);
         nir_ld_loc(f, V0, s_arr); rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
         nir_ld_loc(f, V0, s_idx); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1); nir_st_loc(f, s_idx, V0);
         nir_jmp(f, L_cloop);

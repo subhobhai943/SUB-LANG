@@ -2053,8 +2053,12 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         nir_ld_loc(L->F, V0, s_idx); nir_ld_loc(L->F, V1, s_len);
         nir_bin(L->F, NIR_LT, V2, V0, V1); nir_jz(L->F, V2, L_end);
         nir_ld_loc(L->F, V1, s_coll);
-        if (ct == TYPE_STRING) call_rt2(L, NRT_CHARAT, V0, V1, V0);
-        else call_rt2(L, NRT_ARR_GET, V0, V1, V0);
+        if (ct == TYPE_STRING) {
+            /* The loop already checked this byte against the cached length. */
+            nir_bin(L->F, NIR_ADD, V1, V1, V0);
+            nir_ld8u(L->F, V2, V1, 0);
+            nir_byte_string(L->M, L->F, V0, V2);
+        } else call_rt2(L, NRT_ARR_GET, V0, V1, V0);
         nir_st_loc(L->F, slot, V0);
         gen_block(L, n->body);
         nir_label(L->F, L_step);

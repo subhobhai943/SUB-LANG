@@ -491,6 +491,7 @@ def main():
         conf_files = sorted(glob.glob(os.path.join(ROOT, "tests", "conformance", "*.sb")))
         assert len(conf_files) >= 26, f"Expected >=26 conformance tests, found {len(conf_files)}"
         conf_files.append(os.path.join(ROOT, "tests", "agent_vectors.sb"))
+        conf_files.append(os.path.join(ROOT, "tests", "native_string_iteration.sb"))
         print(f"=== Windows x86-64 PE32+ Zero-Dependency Native Compiler ({len(conf_files)} conformance suites) ===")
         no_cc_env = {"PATH": "/nonexistent"}
         for sb in conf_files:

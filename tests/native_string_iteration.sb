@@ -1,0 +1,41 @@
+# Byte strings stay valid after the loop or call that produced them.
+let letters = "Azéλ"
+let first = char_at(letters, 0)
+let lastByte = letters[-1]
+let assembled = ""
+for ch in letters {
+    assembled = assembled + ch
+}
+let pieces = split(letters, "")
+println(assembled)
+println(len(pieces))
+println(join(pieces, ""))
+println(first)
+println(char_at(letters, -2) + lastByte)
+let kept = ""
+for ch in "ab" {
+    kept = ch
+}
+println(kept)
+println(len(split("", "")))
+
+# A repeated scan of the entire input at each step exceeds the ISA test
+# instruction budget. This loop and split should each take a single pass.
+let s0 = "aZ"
+let s1 = s0 + s0
+let s2 = s1 + s1
+let s3 = s2 + s2
+let s4 = s3 + s3
+let s5 = s4 + s4
+let s6 = s5 + s5
+let s7 = s6 + s6
+let s8 = s7 + s7
+let s9 = s8 + s8
+let width = 0
+for token in s9 {
+    width += len(token)
+}
+let parts = split(s9, "")
+println(width)
+println(len(parts))
+println(parts[1023])
