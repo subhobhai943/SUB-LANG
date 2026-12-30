@@ -105,15 +105,20 @@ Branch-local names go out of scope at the join. The synchronous builtins
 `print`, `show` and `println` can consume local objects and temporary formatting
 strings. A program that redefines one of the recognized builtins opts out.
 
+Functions and loops can read strings and numeric arrays from the caller
+or an outer scope. Those references retain their original lifetime, even
+when copied to a local variable or stored inside a temporary record.
+Only scalar numbers may be updated across the boundary.
+
 The compiler can check a loop independently at the top level or inside a
-function that returns a reference or calls unknown code elsewhere. In that
-case, only numeric bindings may cross into the loop from the surrounding
-scope. An explicit return inside such a loop prevents independent reuse.
+function that returns a reference or calls unknown code elsewhere.
+An explicit return inside such a loop prevents independent reuse.
 For example, a function can keep a result array alive, sum numbers from
 temporary arrays inside a loop, then update and return its result array.
 
-Eligible `for` loops over `range` save the arena position after evaluating
-the bounds. Each iteration restores it at the step, including on `continue`.
+Eligible `for` loops save the arena position after evaluating the
+`range` bounds, string or numeric array. Each iteration restores it at
+the step, including on `continue`.
 `while` and `do` loops save the position before the first test or body and
 clear temporary storage at body entry and on exit. This also clears allocations
 made by the condition. A `break` reaches the loop cleanup and an early

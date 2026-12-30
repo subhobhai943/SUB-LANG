@@ -3634,20 +3634,20 @@ static void release_scratch(ScratchMark mark) {
 
 static int scratch_builtins(void) {
     return !fn_find("len") && !fn_find("push") && !fn_find("append") && !fn_find("str") &&
-           !fn_find("print") && !fn_find("println") && !fn_find("show");
+           !fn_find("print") && !fn_find("println") && !fn_find("show") && !fn_find("char_at");
 }
 
-static DataType scratch_outer_type(void *ctx, const char *name) {
+static LifeValue scratch_outer_lookup(void *ctx, const char *name) {
     (void)ctx;
     Local *v = loc_find(name);
-    return v ? v->type : TYPE_UNKNOWN;
+    return v ? life_borrow(v->type, v->elem) : (LifeValue){0};
 }
 
 static ScratchMark loop_scratch(const ASTNode *n) {
     if (life_loop_allocates(&F.lifetime, n) ||
         (!F.arena_mark.active && scratch_builtins() &&
          native_scratch_loop(n, g_native_classes, g_native_class_count, &F.lifetime,
-                             scratch_outer_type, NULL)))
+                             scratch_outer_lookup, NULL)))
         return save_scratch();
     return (ScratchMark){0};
 }
@@ -3770,6 +3770,7 @@ static void gen_for(ASTNode *n) {
         int len_s = loc_add_hidden("slen")->slot;
         int idx_s = loc_add_hidden("idx")->slot;
         gen_as(n->condition, TYPE_STRING);
+        ScratchMark iteration_mark = loop_scratch(n);
         int v_idx = F.nloc;
         loc_declare(n->value ? n->value : "ch", TYPE_STRING);
         e_mov_mem_r(T, RBP, disp(str_s), RAX);
@@ -3796,12 +3797,14 @@ static void gen_for(ASTNode *n) {
         gen_block(n->body);
 
         size_t step = C->text.len;
+        release_scratch(iteration_mark);
         e_mov_r_mem(T, RAX, RBP, disp(idx_s));
         e_add_r_imm(T, RAX, 1);
         e_mov_mem_r(T, RBP, disp(idx_s), RAX);
         size_t back = e_jmp(T); e_patch_rel32(T, back, top);
         here(out);
         loop_leave(&lc, step, C->text.len);
+        release_scratch(iteration_mark);
         loc_release(mark);
         return;
     }
@@ -3812,6 +3815,7 @@ static void gen_for(ASTNode *n) {
         int arr = loc_add_hidden("arr")->slot;
         int idx = loc_add_hidden("idx")->slot;
         gen_expr(n->condition);
+        ScratchMark iteration_mark = loop_scratch(n);
         int v_idx = F.nloc;
         loc_declare(n->value ? n->value : "item", elem);
         e_mov_mem_r(T, RBP, disp(arr), RAX);
@@ -3845,12 +3849,14 @@ static void gen_for(ASTNode *n) {
         gen_block(n->body);
 
         size_t step = C->text.len;
+        release_scratch(iteration_mark);
         e_mov_r_mem(T, RAX, RBP, disp(idx));
         e_add_r_imm(T, RAX, 1);
         e_mov_mem_r(T, RBP, disp(idx), RAX);
         size_t back = e_jmp(T); e_patch_rel32(T, back, top);
         here(out);
         loop_leave(&lc, step, C->text.len);
+        release_scratch(iteration_mark);
         loc_release(mark);
         return;
     }

@@ -1,0 +1,60 @@
+# The arguments are borrowed. Only the local strings, records and arrays
+# should disappear when digest returns.
+fn digest(items, prefix) {
+    let alias = items
+    let result = 0
+    let head = prefix + ":"
+    for value in alias {
+        let record = {n: value, title: head + str(value)}
+        if record.n == 1 {
+            continue
+        }
+        result += len(record.title)
+    }
+    for ch in prefix {
+        let cells = [result, len(ch)]
+        result += cells[1]
+    }
+    return result + len(prefix[-1]) + len(char_at(prefix, 0))
+}
+
+# A write through a nested alias must keep the replacement buffer alive.
+fn extend_input(numbers) {
+    let alias = numbers
+    for v in [6, 7, 8, 9, 10] {
+        let wrapper = {data: alias}
+        let link = wrapper.data
+        push(link, v)
+    }
+    return len(numbers)
+}
+
+let values = [1, 2, 3, 4]
+let name = "ok"
+let shared = [2, 3, 4, 5]
+println(extend_input(shared))
+let visits = 20
+let total_width = 0
+for run_index in range(visits) {
+    total_width += digest(values, name)
+    # The call above prevents reuse of the entire outer loop. Each inner
+    # loop can still reclaim its own storage, including at early exits.
+    for entry in values {
+        let row_data = [entry, 1]
+        if entry == 2 {
+            continue
+        }
+        if entry > 3 {
+            break
+        }
+        total_width += row_data[1]
+    }
+    for part in name {
+        let fragment = part + "."
+        total_width += len(fragment)
+    }
+}
+println(total_width)
+println(values)
+println(name)
+println(shared)

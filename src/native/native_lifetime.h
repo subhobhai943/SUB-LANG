@@ -46,7 +46,7 @@ static int life_loop_allocates(const LifePlan *plan, const ASTNode *loop) {
     return 0;
 }
 
-typedef DataType (*LifeOuterType)(void *ctx, const char *name);
+typedef LifeValue (*LifeOuterLookup)(void *ctx, const char *name);
 
 typedef struct {
     LifeBinding names[64];
@@ -55,7 +55,7 @@ typedef struct {
     int nclasses;
     LifeMark mark;
     LifePlan *plan;
-    LifeOuterType outer_type;
+    LifeOuterLookup outer_lookup;
     void *outer_ctx;
     int allocations;
 } LifeScope;
@@ -64,14 +64,20 @@ static int life_numeric(DataType type) {
     return type == TYPE_INT || type == TYPE_FLOAT || type == TYPE_BOOL;
 }
 
+/* A negative depth belongs to the caller or a surrounding scope. No
+   writable region can match it, even after copying a reference to a local. */
+static LifeValue life_borrow(DataType type, DataType elem) {
+    if (life_numeric(type)) return (LifeValue){LIFE_NUMBER, 0, NULL};
+    if (type == TYPE_STRING) return (LifeValue){LIFE_STRING, -1, NULL};
+    if (type == TYPE_ARRAY && life_numeric(elem)) return (LifeValue){LIFE_ARRAY, -1, NULL};
+    return (LifeValue){0};
+}
+
 static LifeValue life_lookup(const LifeScope *s, const char *name) {
     if (!name) return (LifeValue){0};
     for (int i = 0; i < s->mark.names; ++i)
         if (!strcmp(name, s->names[i].name)) return s->names[i].value;
-    /* An isolated loop may carry scalar counters across its boundary.
-       Never infer ownership of an external reference from its name. */
-    if (s->outer_type && life_numeric(s->outer_type(s->outer_ctx, name)))
-        return (LifeValue){LIFE_NUMBER, 0, NULL};
+    if (s->outer_lookup) return s->outer_lookup(s->outer_ctx, name);
     return (LifeValue){0};
 }
 
@@ -157,6 +163,8 @@ static LifeValue life_access(LifeScope *s, const ASTNode *n, int writing) {
         }
         return life_field(s, base.shape, n->value);
     }
+    if (!writing && base.kind == LIFE_STRING && life_expr(s, n->right).kind == LIFE_NUMBER)
+        return (LifeValue){LIFE_STRING, -1, NULL};
     if (base.kind == LIFE_ARRAY && life_expr(s, n->right).kind == LIFE_NUMBER)
         return (LifeValue){LIFE_NUMBER, 0, NULL};
     if (base.kind == LIFE_OBJECT && n->right && n->right->type == AST_LITERAL &&
@@ -219,7 +227,12 @@ static LifeValue life_expr(LifeScope *s, const ASTNode *n) {
         break;
     }
     case AST_CALL_EXPR: {
-        if (!n->value || n->child_count != 1) break;
+        if (!n->value) break;
+        if (!strcmp(n->value, "char_at") && n->child_count == 2 &&
+            life_expr(s, n->children[0]).kind == LIFE_STRING &&
+            life_expr(s, n->children[1]).kind == LIFE_NUMBER)
+            return (LifeValue){LIFE_STRING, -1, NULL};
+        if (n->child_count != 1) break;
         LifeKind arg = life_expr(s, n->children[0]).kind;
         if (!strcmp(n->value, "len") &&
             (arg == LIFE_STRING || arg == LIFE_ARRAY || arg == LIFE_OBJECT)) return number;
@@ -272,12 +285,18 @@ static int life_loop(LifeScope *s, const ASTNode *loop) {
     int before = s->allocations;
     if (loop->type == AST_FOR_STMT) {
         const ASTNode *range = loop->child_count ? loop->children[0] : NULL;
-        if (!range || range->type != AST_RANGE_EXPR ||
-            life_expr(s, range->left).kind != LIFE_NUMBER ||
-            (range->right && life_expr(s, range->right).kind != LIFE_NUMBER)) return 0;
-        /* Bounds are evaluated just once, before saving the loop mark. */
+        LifeValue item = {LIFE_NUMBER, 0, NULL};
+        if (range && range->type == AST_RANGE_EXPR) {
+            if (life_expr(s, range->left).kind != LIFE_NUMBER ||
+                (range->right && life_expr(s, range->right).kind != LIFE_NUMBER)) return 0;
+        } else {
+            LifeValue collection = life_expr(s, loop->condition);
+            if (collection.kind == LIFE_STRING) item = (LifeValue){LIFE_STRING, -1, NULL};
+            else if (collection.kind != LIFE_ARRAY) return 0;
+        }
+        /* Evaluate the bounds or iterable once, outside the iteration. */
         before = s->allocations;
-        if (!life_bind(s, loop->value, (LifeValue){LIFE_NUMBER, 0, NULL})) return 0;
+        if (!life_bind(s, loop->value, item)) return 0;
     } else if (life_expr(s, loop->condition).kind != LIFE_NUMBER) return 0;
     s->mark.depth++;
     if (!life_block(s, loop->body)) return 0;
@@ -333,7 +352,7 @@ static LifeFlow life_block(LifeScope *s, const ASTNode *b) {
             flow = LIFE_STOP;
         } else if (st->type == AST_RETURN_STMT) {
             /* Only a whole-function region has a cleanup at return. */
-            if (s->outer_type) return LIFE_INVALID;
+            if (s->outer_lookup) return LIFE_INVALID;
             const ASTNode *v = st->right ? st->right : st->left ? st->left : st->body;
             if (v && life_expr(s, v).kind != LIFE_NUMBER) return LIFE_INVALID;
             flow = LIFE_STOP;
@@ -347,14 +366,14 @@ static LifeFlow life_block(LifeScope *s, const ASTNode *b) {
    or calls unknown code elsewhere. Commit the plan only after checking the
    entire loop, including any nested loops that borrow its local objects. */
 static int native_scratch_loop(const ASTNode *loop, ASTNode *const *classes,
-                               int nclasses, LifePlan *plan, LifeOuterType outer_type,
+                               int nclasses, LifePlan *plan, LifeOuterLookup outer_lookup,
                                void *outer_ctx) {
     LifePlan candidate = {0};
     LifeScope s = {0};
     s.plan = &candidate;
     s.classes = classes;
     s.nclasses = nclasses;
-    s.outer_type = outer_type;
+    s.outer_lookup = outer_lookup;
     s.outer_ctx = outer_ctx;
     if (!life_loop(&s, loop) || !candidate.count) return 0;
     *plan = candidate;
@@ -372,8 +391,8 @@ static LifeFlow native_scratch_scope(const ASTNode *fn, DataType result,
     s.nclasses = nclasses;
     for (int i = 0; i < fn->child_count; i++) {
         const ASTNode *p = fn->children[i];
-        if (!p || !life_numeric(p->data_type) ||
-            !life_bind(&s, p->value, (LifeValue){LIFE_NUMBER, 0, NULL})) return LIFE_INVALID;
+        if (!p || !life_bind(&s, p->value, life_borrow(p->data_type, p->elem_type)))
+            return LIFE_INVALID;
     }
     LifeFlow flow = life_block(&s, fn->body);
     if (!flow || !s.allocations) return LIFE_INVALID;

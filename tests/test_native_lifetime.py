@@ -40,6 +40,8 @@ def workloads(calls):
         'loops': (scaled_source('native_loop_lifetime.sb', 'rounds', calls), loop_output),
         'printing': (scaled_source('native_print_lifetime.sb', 'reports', calls),
                      b'first\n6\nid0\n0\nid-1 6\n\n'),
+        'borrowed': (scaled_source('native_borrow_lifetime.sb', 'visits', calls),
+                     f'9\n{22 * calls}\n[1, 2, 3, 4]\nok\n[2, 3, 4, 5, 6, 7, 8, 9, 10]\n'.encode()),
     }
 
 

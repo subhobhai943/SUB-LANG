@@ -1600,18 +1600,18 @@ static int save_scratch(LowerCtx *L) {
 static int scratch_builtins(LowerCtx *L) {
     return !L->object && !fn_find(L, "len") && !fn_find(L, "push") &&
            !fn_find(L, "append") && !fn_find(L, "str") && !fn_find(L, "print") &&
-           !fn_find(L, "println") && !fn_find(L, "show");
+           !fn_find(L, "println") && !fn_find(L, "show") && !fn_find(L, "char_at");
 }
 
-static DataType scratch_outer_type(void *ctx, const char *name) {
+static LifeValue scratch_outer_lookup(void *ctx, const char *name) {
     NVar *v = loc_find(ctx, name);
-    return v ? v->type : TYPE_UNKNOWN;
+    return v ? life_borrow(v->type, v->elem) : (LifeValue){0};
 }
 
 static int loop_scratch(LowerCtx *L, const ASTNode *loop) {
     if (life_loop_allocates(&L->lifetime, loop) ||
         (!L->arena_mark && scratch_builtins(L) &&
-         native_scratch_loop(loop, L->classes, L->nclasses, &L->lifetime, scratch_outer_type, L)))
+         native_scratch_loop(loop, L->classes, L->nclasses, &L->lifetime, scratch_outer_lookup, L)))
         return save_scratch(L);
     return 0;
 }
@@ -2044,6 +2044,7 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         nir_st_loc(L->F, s_len, V0);
         nir_imm(L->F, V0, 0); nir_st_loc(L->F, s_idx, V0);
         DataType elem = (ct == TYPE_STRING) ? TYPE_STRING : elem_type_of(L, n->condition);
+        int iteration_mark = loop_scratch(L, n);
         int slot = loc_add(L, n->value ? n->value : "item", elem, TYPE_INT)->slot;
 
         int L_top = nir_new_label(L->F), L_step = nir_new_label(L->F), L_end = nir_new_label(L->F);
@@ -2062,10 +2063,12 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         nir_st_loc(L->F, slot, V0);
         gen_block(L, n->body);
         nir_label(L->F, L_step);
+        release_scratch(L, iteration_mark);
         nir_ld_loc(L->F, V0, s_idx); nir_imm(L->F, V1, 1);
         nir_bin(L->F, NIR_ADD, V0, V0, V1); nir_st_loc(L->F, s_idx, V0);
         nir_jmp(L->F, L_top);
         nir_label(L->F, L_end);
+        release_scratch(L, iteration_mark);
         L->loop = loop.parent;
         L->nlocs = mark;
         break;
