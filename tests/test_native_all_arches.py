@@ -1760,6 +1760,7 @@ ARCHES = [
 ]
 
 TEST_CASES = [
+    "tests/native_lifetime.sb",
     "tests/agent_vectors.sb",
     "examples/agent_routing.sb",
     "tests/conformance/01_basics.sb",
@@ -1793,6 +1794,10 @@ print(h3)
 
 def execute_binary(path, target):
     mem, entry = load_and_validate_elf(path, target)
+    return run_loaded(path, target, mem, entry)
+
+
+def run_loaded(path, target, mem, entry):
     if target == "x86_64-linux":
         r = subprocess.run([path], capture_output=True, timeout=10)
         return r.returncode, r.stdout, r.stderr

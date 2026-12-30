@@ -1,0 +1,73 @@
+"""Verify bounded scratch storage independently of program output."""
+import os
+from pathlib import Path
+import platform
+import subprocess
+import tempfile
+
+import test_native_all_arches as emu
+
+
+def measure(directory, target, calls):
+    source = directory / 'stress.sb'
+    binary = str(directory / 'stress')
+    fixture = Path(__file__).with_name('native_lifetime.sb').read_text()
+    assert fixture.count('let iterations = 20') == 1
+    source.write_text(fixture.replace('let iterations = 20', f'let iterations = {calls}'))
+    subprocess.run([emu.SUBC, str(source), '--target', target, '-o', binary],
+                   env={'PATH': '/nonexistent'}, check=True, timeout=20,
+                   stdout=subprocess.DEVNULL)
+    total = calls * (calls + 9) // 2
+    # Three prefix characters plus one or more decimal digits per label.
+    size = 4 * calls + sum(max(0, calls - 10**i) for i in range(1, len(str(calls))))
+    expected = f'5\n{total}\n{total}\n{size}\n43\nsaved:42\n[41, 7]\n[1, 2, 3, 4, 8]\n'.encode()
+    if target == 'x86_64-linux':
+        # Measure the child alone, excluding compilation and previous runs.
+        import resource
+        import signal
+        output = directory / 'result'
+        pid = os.fork()
+        if pid == 0:
+            try:
+                signal.alarm(20)
+                resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+                with output.open('wb') as stream:
+                    os.dup2(stream.fileno(), 1)
+                os.execv(binary, [binary])
+            finally:
+                os._exit(127)
+        _, status, usage = os.wait4(pid, 0)
+        assert status == 0 and output.read_bytes() == expected, (target, status)
+        return usage.ru_maxrss
+    mem, entry = emu.load_and_validate_elf(binary, target)
+    result = emu.run_loaded(binary, target, mem, entry)
+    assert result == (0, expected, b''), (target, result)
+    # NIR_BSS_BASE + NIR_BSS_HEAP_PTR in src/native/nir.h.
+    cursor = mem.r64(0x00800000)
+    assert cursor >= 0x00810000, (target, cursor)
+    # A rewind at function return alone could hide growth inside a loop.
+    # Also compare the highest arena page written by any iteration.
+    high = max(page for page in mem.pages if 0x00810000 <= page < 0x04800000)
+    return cursor, high
+
+
+def main():
+    if platform.system() != 'Linux' or platform.machine().lower() not in ('x86_64', 'amd64'):
+        print('SKIP: native lifetime stress requires x86-64 Linux')
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        for target in emu.ARCHES:
+            host = target == 'x86_64-linux'
+            start = measure(Path(tmp), target, 1)
+            end = measure(Path(tmp), target, 1_000_000 if host else 64)
+            if host:
+                # Allow normal process noise. Unbounded growth adds >100 MiB.
+                assert end <= start + 8192, (target, start, end)
+                print(f'{target}: peak RSS {start} -> {end} KiB')
+            else:
+                assert start == end, (target, start, end)
+                print(f'{target}: stable heap cursor {end[0]:#x}, highest page {end[1]:#x}')
+
+
+if __name__ == '__main__':
+    main()

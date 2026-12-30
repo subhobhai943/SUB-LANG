@@ -9,8 +9,8 @@ not guarantees of the current implementation.
 
 | Execution path | Current allocation model | Remaining limitation |
 | --- | --- | --- |
-| Direct x86-64 Linux/Android | Fixed bump arena (2 GiB heap) | No per-value or scope reclamation |
-| Direct NIR Linux/Android targets | Fixed bump arena (64 MiB BSS including metadata) | No per-value or scope reclamation |
+| Direct x86-64 Linux/Android | Fixed bump arena (2 GiB heap) | Only proven temporary array and string scopes are reclaimed |
+| Direct NIR Linux/Android targets | Fixed bump arena (64 MiB BSS including metadata) | Only proven temporary array and string scopes are reclaimed |
 | Direct x86-64 Windows | VirtualAlloc-backed bump chunks | No per-value or scope reclamation; separate allocator needs equivalent boundary tests |
 | Interpreter/VM | Reference counting plus cycle collection | Must migrate to the new ownership model before removing the collector |
 | C/transpiled execution | Backend-specific runtimes | Must be reviewed separately; direct-native guarantees do not imply parity |
@@ -53,6 +53,42 @@ not a present support claim.
 
 These guards do not yet check every size multiplication at its call site or
 prove references valid. Windows allocation behavior is unchanged in this step.
+
+## Function-local storage reuse
+
+The direct x86-64 single-arena emitter and standalone NIR emitter share a
+conservative escape analysis in `src/native/native_lifetime.h`. For an eligible
+function they save the allocation cursor after receiving its
+arguments, then restore the cursor and clear the released range after computing
+the numeric return value. A local numeric array and its local aliases share
+one lifetime. This preserves reference semantics and needs no runtime GC.
+Reusing the range does not return its pages to the operating system.
+
+The analysis accepts straight-line code, early returns and terminating
+`if`/`elif`/`else` branches. Each branch starts with the same bindings.
+All taken branches must return a number, so no branch-local aliases need to
+be merged. If any path fails these checks the entire function opts out.
+
+A straight-line `for` loop over `range` can also reuse storage after each
+iteration. Only numeric bindings may be live on entry to the loop. The loop
+can update a numeric accumulator, create local numeric arrays, push through
+local aliases, convert numbers with `str`, concatenate strings and read
+lengths. All arrays and strings created in the iteration must stay local.
+The compiler rejects reuse for nested loops, early transfers within a loop,
+or assignments that could carry a reference to the next iteration.
+
+Returning an array or string, writing through a caller-owned reference or
+using an unknown call disables this optimization.
+The analysis also declines shadowing, complex values and more than 64 bindings.
+Windows x86-64 uses multiple chunks and is excluded. No general ownership or
+borrow checker is implied. An exception that bypasses a return cannot trigger
+early reuse. Its storage remains allocated.
+
+Run `python3 tests/test_native_lifetime.py` on x86-64 Linux to compare peak
+resident memory at one and a million calls and loop iterations. The test
+compares allocation cursors and the highest heap page touched at one and
+64 iterations in five ISA emulators. It also checks returned strings, arrays
+and caller-owned buffers after repeated scratch allocations.
 
 ## Ownership implementation sequence
 

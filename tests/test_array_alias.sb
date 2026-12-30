@@ -1,0 +1,19 @@
+# Keep this program object-free to exercise the typed C++ array implementation.
+fn change(values) {
+    values[0] = 9
+    push(values, 3)
+}
+fn keep(values) {
+    return values
+}
+let original = [1, 2]
+let alias = original
+alias[1] = 7
+let returned = keep(alias)
+change(returned)
+println(original[0])
+println(original[1])
+println(len(original))
+alias = [4, 5]
+println(original[0])
+println(alias[0])

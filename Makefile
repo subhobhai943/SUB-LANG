@@ -307,6 +307,7 @@ ifeq ($(OS),Windows_NT)
 else
 	@$(PYTHON) tests/test_native_subpkg_readiness.py
 	@$(PYTHON) tests/test_native_allocator.py
+	@$(PYTHON) tests/test_native_lifetime.py
 endif
 
 # Main compiler/transpiler

@@ -47,6 +47,7 @@ FIXTURES = [
     ("hello_native.sb", "Hello, World\nSUB Language - Simple Universal Builder\n30"),
     ("fizzbuzz.sb", fizzbuzz_output()),
     ("fibonacci.sb", fibonacci_output()),
+    ("../tests/test_array_alias.sb", "9\n7\n3\n9\n4"),
     # A class program that used to die with "undefined variable 'Point'"
     # through subi and segfault through subc's C backend.
     ("../tests/test_class.sb", "10\n20"),

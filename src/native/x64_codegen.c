@@ -21,6 +21,7 @@
    ======================================== */
 
 #include "x64_internal.h"
+#include "native_lifetime.h"
 #include "desktop.h"
 #include "pe64.h"
 #include "../codegen/codegen_switch.h"
@@ -77,6 +78,7 @@ static struct {
     Local   *locals; int nloc, cloc;
     int      nstack; /* active stack-allocated local slots */
     int      peak;   /* most stack slots live at once: what the frame must hold */
+    int      arena_mark; /* stack slot plus one if eligible for reclamation */
     int      nsaved; /* callee-saved regs (0..5) saved in this function's prologue */
     uint8_t  reg_used;
     DataType ret_type;
@@ -3704,6 +3706,25 @@ static void gen_switch(ASTNode *n) {
     loop_leave(&lc, C->text.len, C->text.len);
 }
 
+static void release_scratch(void) {
+    int mark = F.arena_mark - 1;
+    if (mark >= 0) {
+        /* Keep RAX intact and restore the zero-filled arena invariant. */
+        nc_load_bss(C, R11, 0);
+        e_mov_r_mem(T, R10, RBP, disp(mark));
+        e_mov_r_mem(T, RDX, R11, 0);
+        e_mov_mem_r(T, R11, 0, R10);
+        e_xor_r_r(T, RCX, RCX);
+        size_t loop = C->text.len;
+        e_cmp_r_r(T, R10, RDX);
+        size_t done = e_jcc(T, CC_AE);
+        e_mov_mem_r(T, R10, 0, RCX);
+        e_add_r_imm(T, R10, 8);
+        e_patch_rel32(T, e_jmp(T), loop);
+        here(done);
+    }
+}
+
 static void gen_for(ASTNode *n) {
     /* The loop variable and anything the body declares belong to the loop. */
     int mark = loc_mark();
@@ -3857,6 +3878,7 @@ static void gen_for(ASTNode *n) {
     size_t out = e_jcc(T, CC_GE);
 
     gen_block(n->body);
+    release_scratch();
 
     size_t step = C->text.len;
     if (F.locals[v_idx].reg >= 0) {
@@ -4823,6 +4845,15 @@ static void emit_function(ASTNode *fn, const char *name) {
     for (int i = 0; i < F.nsaved; i++) e_push(T, CALLEE_REGS[i]);
     size_t frame_site = e_sub_r_imm32_patch(T, RSP);
 
+    /* Windows x64 uses multiple VirtualAlloc chunks, not one arena. */
+    if (C->os != X64_OS_WINDOWS && !fn_find("len") && !fn_find("push") &&
+        !fn_find("append") && !fn_find("str") && native_scratch_scope(fn, ret)) {
+        int mark = loc_add_hidden("arena")->slot;
+        F.arena_mark = mark + 1;
+        nc_load_bss(C, R11, 0);
+        e_mov_r_mem(T, R10, R11, 0);
+        e_mov_mem_r(T, RBP, disp(mark), R10);
+    }
     if (fn) {
         for (int i = 0; i < fn->child_count; i++) {
             ASTNode *p = fn->children[i];
@@ -4847,6 +4878,7 @@ static void emit_function(ASTNode *fn, const char *name) {
         e_xor_r_r(T, RAX, RAX);
 
     for (int i = 0; i < F.nrets; i++) e_patch_rel32(T, F.rets[i], C->text.len);
+    release_scratch();
     {
         uint32_t total_bytes = (uint32_t)(((F.nsaved + F.peak) * 8 + 15) & ~15);
         uint32_t frame_bytes = total_bytes - (uint32_t)(F.nsaved * 8);

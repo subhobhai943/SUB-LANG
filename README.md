@@ -863,7 +863,9 @@ Assembly), and CSS is verified for valid stylesheet structure, tokens, nesting,
 and crash-safety across all test programs.
 
 The C++17 target supports object literals, nested fields and class instances
-created with `Point.new`. Programs that use objects or classes share the C
+created with `Point.new`. Typed arrays use shared storage across assignments,
+function arguments and returns. Reassigning an alias leaves the original
+array intact. Programs that use objects or classes share the C
 backend's collection runtime so assignments and function calls preserve
 references. Compile the generated file with `c++ -std=c++17 file.cpp -o program`.
 

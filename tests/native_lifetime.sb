@@ -1,0 +1,76 @@
+# Local aliases may share a scratch region. Results and caller data must survive.
+fn scratch(n) {
+    if n < 1 {
+        return 5
+    }
+    let data = [n, 2, 3, 4]
+    let other = data
+    push(other, 5)
+    if n < 10 {
+        return data[0] + len(data)
+    } elif n == 10 {
+        let extra = [n, 5]
+        return extra[0] + extra[1]
+    } else {
+        return other[0] + len(other)
+    }
+}
+# The running total survives the loop. The array and its alias do not.
+fn accumulate(limit) {
+    let sum = 0
+    for j in range(limit) {
+        let row = [j, 2, 3, 4]
+        let view = row
+        push(view, 5)
+        sum = sum + row[0] + len(view)
+    }
+    return sum
+}
+fn text_size(limit) {
+    let bytes = 0
+    for k in range(limit) {
+        let label = "id:" + str(k)
+        let reference = label
+        bytes = bytes + len(reference)
+    }
+    return bytes
+}
+# The backing store of an outer array must survive every iteration.
+fn persistent(n) {
+    let result = [n, 7, 8, 9]
+    for k in range(4) {
+        let item = [k, 12]
+        push(result, item[0])
+    }
+    return result[7] + result[0]
+}
+fn keep_label(n) {
+    let label = "saved:" + str(n)
+    return label
+}
+fn retain(n) {
+    let original = [n, 7]
+    let alias = original
+    return alias
+}
+fn grow_caller(items) {
+    let temp = [8, 9]
+    push(items, temp[0])
+    return len(items)
+}
+let saved_text = keep_label(42)
+let saved = retain(41)
+let caller = [1, 2, 3, 4]
+println(grow_caller(caller))
+let total = 0
+let iterations = 20
+for i in range(iterations) {
+    total = total + scratch(i)
+}
+println(total)
+println(accumulate(iterations))
+println(text_size(iterations))
+println(persistent(40))
+println(saved_text)
+println(saved)
+println(caller)

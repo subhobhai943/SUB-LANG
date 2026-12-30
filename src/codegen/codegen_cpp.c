@@ -30,10 +30,10 @@ typedef struct { const char *sub_name, *prefix, *suffix; } CppBuiltin;
 
 static const char* cpp_array_type(DataType elem) {
     switch (elem) {
-    case TYPE_FLOAT:  return "std::vector<double>";
-    case TYPE_STRING: return "std::vector<std::string>";
-    case TYPE_BOOL:   return "std::vector<bool>";
-    default:          return "std::vector<long long>";
+    case TYPE_FLOAT:  return "SubArray<double>";
+    case TYPE_STRING: return "SubArray<std::string>";
+    case TYPE_BOOL:   return "SubArray<bool>";
+    default:          return "SubArray<long long>";
     }
 }
 
@@ -875,11 +875,28 @@ char* codegen_cpp(ASTNode *ast, const char *source, CPPCodegenOptions *options) 
     sb_append(sb, "#include <cstdlib>\n");
     sb_append(sb, "#include <cstdio>\n");
     /* <string> and <vector> unconditionally: the array helpers below are
-       templates over std::vector<T> and are emitted whether or not the
+       templates over SubArray<T> and are emitted whether or not the
        program uses an array, and a template still has to name its types. */
     sb_append(sb, "#include <string>\n");
-    sb_append(sb, "#include <vector>\n");
-    sb_append(sb, "\n");
+    sb_append(sb, "#include <vector>\n#include <memory>\n#include <initializer_list>\n\n");
+    /* Assignments, argument passing and returns copy the handle. Rebinding
+       replaces one handle, and the last handle releases the vector. */
+    sb_append(sb,
+        "template<class T> class SubArray {\n"
+        "    using Storage = std::vector<T>;\n"
+        "    std::shared_ptr<Storage> data;\n"
+        "public:\n"
+        "    SubArray() : data(std::make_shared<Storage>()) {}\n"
+        "    SubArray(std::initializer_list<T> v) : data(std::make_shared<Storage>(v)) {}\n"
+        "    size_t size() const { return data->size(); }\n"
+        "    bool empty() const { return data->empty(); }\n"
+        "    typename Storage::reference operator[](size_t i) const { return (*data)[i]; }\n"
+        "    void push_back(const T& v) { data->push_back(v); }\n"
+        "    T back() const { return data->back(); }\n"
+        "    void pop_back() { data->pop_back(); }\n"
+        "    auto begin() const { return data->begin(); }\n"
+        "    auto end() const { return data->end(); }\n"
+        "};\n\n");
 
     /* Integer division by zero is undefined behaviour in C++ and lands as
        SIGFPE in practice. SUB reports the interpreter's runtime error and
@@ -908,15 +925,15 @@ char* codegen_cpp(ASTNode *ast, const char *source, CPPCodegenOptions *options) 
     sb_append(sb, "    std::cerr << \"RuntimeError: array index \" << i\n");
     sb_append(sb, "              << \" out of bounds [0, \" << n << \")\" << std::endl;\n");
     sb_append(sb, "    std::exit(70);\n}\n");
-    sb_append(sb, "template <class T> T& sub_at(std::vector<T> &a, long long i) {\n");
+    sb_append(sb, "template <class T> decltype(auto) sub_at(const SubArray<T> &a, long long i) {\n");
     sb_append(sb, "    if (i < 0) i += (long long)a.size();   /* a[-1] is the last */\n");
     sb_append(sb, "    if (i < 0 || (size_t)i >= a.size()) sub_die_index(i, a.size());\n");
     sb_append(sb, "    return a[(size_t)i];\n}\n");
     /* Two template parameters: with one, push_back(a, 4) deduces T as both
        long long (from the vector) and int (from the literal) and fails. */
-    sb_append(sb, "template <class T, class U> void sub_push(std::vector<T> &a, U v) "
+    sb_append(sb, "template <class T, class U> void sub_push(SubArray<T> &a, U v) "
                   "{ a.push_back(T(v)); }\n");
-    sb_append(sb, "template <class T> T sub_pop(std::vector<T> &a) {\n");
+    sb_append(sb, "template <class T> T sub_pop(SubArray<T> &a) {\n");
     sb_append(sb, "    if (a.empty()) sub_die(\"pop from empty array\");\n");
     sb_append(sb, "    T v = a.back(); a.pop_back(); return v;\n}\n");
     sb_append(sb, "static std::string sub_elem_str(const std::string &v) { return v; }\n");
@@ -926,7 +943,7 @@ char* codegen_cpp(ASTNode *ast, const char *source, CPPCodegenOptions *options) 
     sb_append(sb, "    char b[64]; snprintf(b, sizeof b, \"%%g\", v); return b;\n}\n");
     sb_append(sb, "static std::string sub_elem_str(long long v) "
                   "{ return std::to_string(v); }\n");
-    sb_append(sb, "template <class T> std::string sub_arr_str(const std::vector<T> &a) {\n");
+    sb_append(sb, "template <class T> std::string sub_arr_str(const SubArray<T> &a) {\n");
     sb_append(sb, "    std::string s = \"[\";\n");
     sb_append(sb, "    for (size_t i = 0; i < a.size(); i++) {\n");
     sb_append(sb, "        if (i) s += \", \";\n");
@@ -1011,8 +1028,8 @@ char* codegen_cpp(ASTNode *ast, const char *source, CPPCodegenOptions *options) 
     sb_append(sb, "}\n");
     sb_append(sb, "/* Every field is kept, including empty ones, and the result always has at\n");
     sb_append(sb, "   least one element. An empty separator splits into characters. */\n");
-    sb_append(sb, "static std::vector<std::string> sub_split(const std::string &s, const std::string &sep) {\n");
-    sb_append(sb, "    std::vector<std::string> out;\n");
+    sb_append(sb, "static SubArray<std::string> sub_split(const std::string &s, const std::string &sep) {\n");
+    sb_append(sb, "    SubArray<std::string> out;\n");
     sb_append(sb, "    if (sep.empty()) {\n");
     sb_append(sb, "        for (size_t i = 0; i < s.size(); i++) out.push_back(std::string(1, s[i]));\n");
     sb_append(sb, "        return out;\n");
@@ -1026,8 +1043,8 @@ char* codegen_cpp(ASTNode *ast, const char *source, CPPCodegenOptions *options) 
     sb_append(sb, "    }\n");
     sb_append(sb, "    return out;\n");
     sb_append(sb, "}\n");
-    sb_append(sb, "static std::vector<std::string> sub_split(const std::string &s) { return sub_split(s, \" \"); }\n");
-    sb_append(sb, "template <class T> std::string sub_join(const std::vector<T> &a, const std::string &sep) {\n");
+    sb_append(sb, "static SubArray<std::string> sub_split(const std::string &s) { return sub_split(s, \" \"); }\n");
+    sb_append(sb, "template <class T> std::string sub_join(const SubArray<T> &a, const std::string &sep) {\n");
     sb_append(sb, "    std::string r;\n");
     sb_append(sb, "    for (size_t i = 0; i < a.size(); i++) {\n");
     sb_append(sb, "        if (i) r += sep;\n");
@@ -1035,7 +1052,7 @@ char* codegen_cpp(ASTNode *ast, const char *source, CPPCodegenOptions *options) 
     sb_append(sb, "    }\n");
     sb_append(sb, "    return r;\n");
     sb_append(sb, "}\n");
-    sb_append(sb, "template <class T> std::string sub_join(const std::vector<T> &a) "
+    sb_append(sb, "template <class T> std::string sub_join(const SubArray<T> &a) "
                   "{ return sub_join(a, \"\"); }\n");
 
     if (ast->type == AST_PROGRAM) {
