@@ -80,14 +80,21 @@ the numeric return value. A local numeric array and its local aliases share
 one lifetime. This preserves reference semantics and needs no runtime GC.
 The fixed arenas reuse their pages within the process.
 
-The analysis accepts straight-line code, early returns and terminating
+The analysis accepts straight-line code, early returns and
 `if`/`elif`/`else` branches. Each branch starts with the same bindings.
-All taken branches must return a number, so no branch-local aliases need to
-be merged. If any path fails these checks the entire function opts out.
+Paths that rejoin must preserve the type and owner of every incoming binding.
+Branch-local names go out of scope at the join. All paths through the
+function must return a number. If any path fails, the function opts out.
 
-Each eligible `for` loop over `range` saves its own arena position after
-evaluating the bounds. Each iteration clears and reuses only storage allocated
-since that position. An inner loop can read an outer array, including through
+Eligible `for` loops over `range` save the arena position after evaluating
+the bounds. Each iteration restores it at the step, including on `continue`.
+`while` and `do` loops save the position before the first test or body and
+clear temporary storage at body entry and on exit. This also clears allocations
+made by the condition. A `break` reaches the loop cleanup and an early
+`return` reaches the enclosing function cleanup. Scalar-only loops need
+no extra instructions.
+
+An inner loop can read an outer array, including through
 an alias, and the outer loop can still read the array and its strings after
 the inner loop exits. Only numeric updates can carry new values across
 iterations. The loop may create local numeric arrays, push through local
@@ -103,7 +110,6 @@ Growing an outer array could leave its buffer pointing into reclaimed space.
 A push through any alias of that array disables reuse for the whole function.
 The same rule applies to writes through an outer object, including an alias
 stored in a field of a newly created object.
-Early transfers within a loop also disable reuse.
 
 Returning an array, object or string, writing through a caller-owned reference or
 using an unknown call disables this optimization.

@@ -1,0 +1,68 @@
+# Exercise loop exits with live temporaries in both bodies and conditions.
+fn scan(n) {
+    let total = 0
+    let i = 0
+    while i < n && len(str(i)) > 0 {
+        let r = {n: i, value: 1}
+        i += 1
+        if i % 2 == 0 {
+            continue
+        }
+        if i > 1 {
+            let part = [r.value, i]
+            total += part[0]
+        } else {
+            total += r.value
+        }
+    }
+    return total
+}
+fn count_first(n) {
+    let i = 0
+    let total = 0
+    do {
+        let row = [i, 4]
+        i = i + 1
+        if i >= n {
+            break
+        }
+        if i % 2 == 1 {
+            continue
+        }
+        total = total + row[1]
+    } while (len(str(i)) > 0)
+    return total
+}
+fn finder(n) {
+    for i in range(n) {
+        let entry = {code: i}
+        if i + 1 < n {
+            continue
+        }
+        return entry.code
+    }
+    return 0
+}
+fn nesting(n) {
+    let result = 0
+    for x in range(n) {
+        let fixed = [1, 2, 3, 4]
+        for y in range(5) {
+            let temp = [x, y, fixed[0]]
+            if y == 2 {
+                break
+            }
+            result += temp[2]
+        }
+        result += len(fixed)
+    }
+    return result
+}
+let rounds = 20
+println(scan(rounds))
+println(count_first(rounds))
+println(finder(rounds))
+println(nesting(rounds))
+println(scan(0))
+println(count_first(0))
+println(finder(0))

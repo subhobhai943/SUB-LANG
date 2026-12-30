@@ -1761,6 +1761,7 @@ ARCHES = [
 
 TEST_CASES = [
     "tests/native_lifetime.sb",
+    "tests/native_loop_lifetime.sb",
     "tests/agent_vectors.sb",
     "examples/agent_routing.sb",
     "tests/conformance/01_basics.sb",

@@ -13,6 +13,9 @@ def workload(calls):
     fixture = Path(__file__).with_name('native_lifetime.sb').read_text()
     assert fixture.count('let iterations = 20') == 1
     program = fixture.replace('let iterations = 20', f'let iterations = {calls}')
+    loops = Path(__file__).with_name('native_loop_lifetime.sb').read_text()
+    assert loops.count('let rounds = 20') == 1
+    program += '\n' + loops.replace('let rounds = 20', f'let rounds = {calls}')
     total = calls * (calls + 9) // 2
     # Three prefix characters plus one or more decimal digits per label.
     size = 4 * calls + sum(max(0, calls - 10**i) for i in range(1, len(str(calls))))
@@ -25,6 +28,10 @@ def workload(calls):
     expected = (f'5\n{total}\n{total}\n{size}\n{wide}\n{tall}\n'
                 f'43\n{records}\n5\n7\nok7\n{classes}\n{5 * calls}\n3\n'
                 'saved:42\n[41, 7]\n[1, 2, 3, 4, 8]\n').encode()
+    # scan counts odd positions. count_first adds four at even positions
+    # before the terminal break. finder returns the final zero-based index.
+    expected += (f'{(calls + 1) // 2}\n{4 * ((calls - 1) // 2)}\n'
+                 f'{calls - 1}\n{6 * calls}\n0\n0\n0\n').encode()
     return program, expected
 
 

@@ -82,6 +82,7 @@ static struct {
     Local   *locals; int nloc, cloc;
     int      nstack; /* active stack-allocated local slots */
     int      peak;   /* most stack slots live at once: what the frame must hold */
+    LifePlan lifetime;
     ScratchMark arena_mark;
     int      nsaved; /* callee-saved regs (0..5) saved in this function's prologue */
     uint8_t  reg_used;
@@ -3605,29 +3606,83 @@ static int try_fold_linear_while(ASTNode *n) {
     return 1;
 }
 
+static ScratchMark save_scratch(void) {
+    ScratchMark mark = {1, loc_add_hidden("arena")->slot, 0};
+    nc_load_bss(C, R11, 0);
+    e_mov_r_mem(T, R10, R11, 0);
+    e_mov_mem_r(T, RBP, disp(mark.cursor), R10);
+    if (C->os == X64_OS_WINDOWS) {
+        mark.chunk = loc_add_hidden("chunk")->slot;
+        e_mov_r_mem(T, R10, R11, WIN_BSS_HEAPBASE);
+        e_mov_mem_r(T, RBP, disp(mark.chunk), R10);
+    }
+    return mark;
+}
+
+static void release_scratch(ScratchMark mark) {
+    if (!mark.active) return;
+    /* Keep the result in RAX intact and restore zero-filled storage. */
+    nc_load_bss(C, R11, 0);
+    if (C->os == X64_OS_WINDOWS) {
+        e_mov_r_mem(T, RDI, RBP, disp(mark.chunk));
+        e_mov_r_mem(T, R10, R11, WIN_BSS_HEAPBASE);
+        e_cmp_r_r(T, R10, RDI);
+        size_t same_chunk = e_jcc(T, CC_E);
+        e_push(T, RAX);
+        nc_call_rt(C, RT_WIN_POP_CHUNKS);
+        e_pop(T, RAX);
+        nc_load_bss(C, R11, 0);
+        here(same_chunk);
+    }
+    e_mov_r_mem(T, R10, RBP, disp(mark.cursor));
+    e_mov_r_mem(T, RDX, R11, 0);
+    e_mov_mem_r(T, R11, 0, R10);
+    e_xor_r_r(T, RCX, RCX);
+    size_t loop = C->text.len;
+    e_cmp_r_r(T, R10, RDX);
+    size_t done = e_jcc(T, CC_AE);
+    e_mov_mem_r(T, R10, 0, RCX);
+    e_add_r_imm(T, R10, 8);
+    e_patch_rel32(T, e_jmp(T), loop);
+    here(done);
+}
+
+static ScratchMark loop_scratch(const ASTNode *n) {
+    if (F.arena_mark.active && life_loop_allocates(&F.lifetime, n)) return save_scratch();
+    return (ScratchMark){0};
+}
+
 static void gen_while(ASTNode *n) {
     if (try_fold_linear_while(n)) return;
+    ScratchMark mark = loop_scratch(n);
     LoopCtx lc; loop_enter(&lc);
     /* Loop inversion: test once before entering, then single conditional branch at bottom. */
     size_t out = gen_jump_if_false(n->condition);
     size_t body_top = C->text.len;
+    /* The test itself may allocate. A taken back edge releases both
+       body and test temporaries. A false test or break cleans up at exit. */
+    release_scratch(mark);
     gen_block(n->body);
     size_t cont_target = C->text.len;
     size_t again = gen_jump_cond(n->condition, 1);
     e_patch_rel32(T, again, body_top);
     here(out);
     loop_leave(&lc, cont_target, C->text.len);
+    release_scratch(mark);
 }
 
 static void gen_do_while(ASTNode *n) {
+    ScratchMark mark = loop_scratch(n);
     LoopCtx lc; loop_enter(&lc);
     size_t top = C->text.len;
+    release_scratch(mark);
     gen_block(n->body);
     /* `continue` in a do/while goes to the test, not back to the top. */
     size_t test = C->text.len;
     size_t again = gen_jump_cond(n->condition, 1);
     e_patch_rel32(T, again, top);
     loop_leave(&lc, test, C->text.len);
+    release_scratch(mark);
 }
 
 /* Compare the scrutinee, held in `sw`, against the value in RAX and leave the
@@ -3700,47 +3755,6 @@ static void gen_switch(ASTNode *n) {
     free(ends);
 
     loop_leave(&lc, C->text.len, C->text.len);
-}
-
-static ScratchMark save_scratch(void) {
-    ScratchMark mark = {1, loc_add_hidden("arena")->slot, 0};
-    nc_load_bss(C, R11, 0);
-    e_mov_r_mem(T, R10, R11, 0);
-    e_mov_mem_r(T, RBP, disp(mark.cursor), R10);
-    if (C->os == X64_OS_WINDOWS) {
-        mark.chunk = loc_add_hidden("chunk")->slot;
-        e_mov_r_mem(T, R10, R11, WIN_BSS_HEAPBASE);
-        e_mov_mem_r(T, RBP, disp(mark.chunk), R10);
-    }
-    return mark;
-}
-
-static void release_scratch(ScratchMark mark) {
-    if (!mark.active) return;
-    /* Keep the result in RAX intact and restore zero-filled storage. */
-    nc_load_bss(C, R11, 0);
-    if (C->os == X64_OS_WINDOWS) {
-        e_mov_r_mem(T, RDI, RBP, disp(mark.chunk));
-        e_mov_r_mem(T, R10, R11, WIN_BSS_HEAPBASE);
-        e_cmp_r_r(T, R10, RDI);
-        size_t same_chunk = e_jcc(T, CC_E);
-        e_push(T, RAX);
-        nc_call_rt(C, RT_WIN_POP_CHUNKS);
-        e_pop(T, RAX);
-        nc_load_bss(C, R11, 0);
-        here(same_chunk);
-    }
-    e_mov_r_mem(T, R10, RBP, disp(mark.cursor));
-    e_mov_r_mem(T, RDX, R11, 0);
-    e_mov_mem_r(T, R11, 0, R10);
-    e_xor_r_r(T, RCX, RCX);
-    size_t loop = C->text.len;
-    e_cmp_r_r(T, R10, RDX);
-    size_t done = e_jcc(T, CC_AE);
-    e_mov_mem_r(T, R10, 0, RCX);
-    e_add_r_imm(T, R10, 8);
-    e_patch_rel32(T, e_jmp(T), loop);
-    here(done);
 }
 
 static void gen_for(ASTNode *n) {
@@ -3882,7 +3896,7 @@ static void gen_for(ASTNode *n) {
     }
 
     /* Capture once before the back edge. Enclosing buffers remain live. */
-    ScratchMark iteration_mark = F.arena_mark.active ? save_scratch() : (ScratchMark){0};
+    ScratchMark iteration_mark = loop_scratch(n);
     LoopCtx lc; loop_enter(&lc);
     size_t top = C->text.len;
     if (F.locals[v_idx].reg >= 0 && end_is_const) {
@@ -3898,9 +3912,9 @@ static void gen_for(ASTNode *n) {
     size_t out = e_jcc(T, CC_GE);
 
     gen_block(n->body);
-    release_scratch(iteration_mark);
 
     size_t step = C->text.len;
+    release_scratch(iteration_mark);
     if (F.locals[v_idx].reg >= 0) {
         e_add_r_imm(T, F.locals[v_idx].reg, 1);
     } else {
@@ -3911,6 +3925,7 @@ static void gen_for(ASTNode *n) {
     size_t back = e_jmp(T); e_patch_rel32(T, back, top);
     here(out);
     loop_leave(&lc, step, C->text.len);
+    release_scratch(iteration_mark);
     loc_release(mark);
 }
 
@@ -4867,7 +4882,7 @@ static void emit_function(ASTNode *fn, const char *name) {
 
     if (!fn_find("len") && !fn_find("push") &&
         !fn_find("append") && !fn_find("str") &&
-        native_scratch_scope(fn, ret, g_native_classes, g_native_class_count)) {
+        native_scratch_scope(fn, ret, g_native_classes, g_native_class_count, &F.lifetime)) {
         F.arena_mark = save_scratch();
     }
     if (fn) {

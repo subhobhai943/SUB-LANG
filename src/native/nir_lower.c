@@ -54,6 +54,7 @@ typedef struct {
     int         format_field;
     ASTNode    *print_arg;
     NirFunc    *F;
+    LifePlan    lifetime;
     int         arena_mark; /* local slot plus one, zero outside a scratch scope */
     DataType    ret_type;
 
@@ -1601,9 +1602,15 @@ static int save_scratch(LowerCtx *L) {
     return saved;
 }
 
+static int loop_scratch(LowerCtx *L, const ASTNode *loop) {
+    if (L->arena_mark && life_loop_allocates(&L->lifetime, loop)) return save_scratch(L);
+    return 0;
+}
+
 /* Restore zero-filled storage without clobbering the return value in V0.
    The arena is single-threaded and every allocation is 8-byte aligned. */
 static void release_scratch(LowerCtx *L, int saved) {
+    if (!saved) return;
     NirFunc *f = L->F;
     int loop = nir_new_label(f), done = nir_new_label(f);
     nir_ld_loc(f, V1, saved - 1);
@@ -1905,29 +1912,35 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
             }
         }
         /* Loop inversion: test once before entering, single conditional back-branch at bottom. */
+        int mark = loop_scratch(L, n);
         int L_body = nir_new_label(L->F), L_cond = nir_new_label(L->F), L_end = nir_new_label(L->F);
         L->loops[L->nloops++] = (NLoop){ L_end, L_cond, 0 };
         gen_as(L, n->condition, TYPE_BOOL);
         nir_jz(L->F, V0, L_end);
         nir_label(L->F, L_body);
+        release_scratch(L, mark);
         gen_block(L, n->body);
         nir_label(L->F, L_cond);
         gen_as(L, n->condition, TYPE_BOOL);
         nir_jnz(L->F, V0, L_body);
         nir_label(L->F, L_end);
+        release_scratch(L, mark);
         L->nloops--;
         break;
     }
 
     case AST_DO_WHILE_STMT: {
+        int mark = loop_scratch(L, n);
         int L_top = nir_new_label(L->F), L_cond = nir_new_label(L->F), L_end = nir_new_label(L->F);
         L->loops[L->nloops++] = (NLoop){ L_end, L_cond, 0 };
         nir_label(L->F, L_top);
+        release_scratch(L, mark);
         gen_block(L, n->body);
         nir_label(L->F, L_cond);
         gen_as(L, n->condition, TYPE_BOOL);
         nir_jnz(L->F, V0, L_top);
         nir_label(L->F, L_end);
+        release_scratch(L, mark);
         L->nloops--;
         break;
     }
@@ -1985,19 +1998,20 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
             if (end) gen_as(L, end, TYPE_INT); else nir_imm(L->F, V0, 10);
             nir_st_loc(L->F, s_end, V0);
 
-            int iteration_mark = L->arena_mark ? save_scratch(L) : 0;
+            int iteration_mark = loop_scratch(L, n);
             int L_top = nir_new_label(L->F), L_step = nir_new_label(L->F), L_end = nir_new_label(L->F);
             L->loops[L->nloops++] = (NLoop){ L_end, L_step, 0 };
             nir_label(L->F, L_top);
             gen_var_load(L, lv, V0); nir_ld_loc(L->F, V1, s_end);
             nir_bin(L->F, NIR_LT, V2, V0, V1); nir_jz(L->F, V2, L_end);
             gen_block(L, n->body);
-            if (iteration_mark) release_scratch(L, iteration_mark);
             nir_label(L->F, L_step);
+            release_scratch(L, iteration_mark);
             gen_var_load(L, lv, V0); nir_imm(L->F, V1, 1);
             nir_bin(L->F, NIR_ADD, V0, V0, V1); gen_var_store(L, lv, V0);
             nir_jmp(L->F, L_top);
             nir_label(L->F, L_end);
+            release_scratch(L, iteration_mark);
             L->nloops--;
             L->nlocs = mark;
             break;
@@ -2398,7 +2412,7 @@ static void lower_user_func(LowerCtx *L, NFn *fn) {
     if (!try_lower_recursive_binadd_nir(L, fn)) {
         if (!L->object && !fn_find(L, "len") && !fn_find(L, "push") &&
             !fn_find(L, "append") && !fn_find(L, "str") &&
-            native_scratch_scope(n, fn->ret_type, L->classes, L->nclasses)) {
+            native_scratch_scope(n, fn->ret_type, L->classes, L->nclasses, &L->lifetime)) {
             L->arena_mark = save_scratch(L);
         }
         gen_block(L, n->body);
