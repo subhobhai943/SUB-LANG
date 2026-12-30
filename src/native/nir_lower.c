@@ -1594,12 +1594,26 @@ static void gen_compound_assign(LowerCtx *L, const char *op, NVar *v, ASTNode *r
     gen_var_store(L, v, V0);
 }
 
+static int save_scratch(LowerCtx *L) {
+    NirFunc *f = L->F;
+    int ready = nir_new_label(f);
+    int saved = nir_new_local(f) + 1;
+    nir_bss(f, V1, NIR_BSS_HEAP_PTR);
+    nir_ld64(f, V1, V1, 0);
+    /* The first allocation initializes the arena lazily. */
+    nir_jnz(f, V1, ready);
+    nir_bss(f, V1, NIR_BSS_HEAP_OFF);
+    nir_label(f, ready);
+    nir_st_loc(f, saved - 1, V1);
+    return saved;
+}
+
 /* Restore zero-filled storage without clobbering the return value in V0.
    The arena is single-threaded and every allocation is 8-byte aligned. */
-static void release_scratch(LowerCtx *L) {
+static void release_scratch(LowerCtx *L, int saved) {
     NirFunc *f = L->F;
     int loop = nir_new_label(f), done = nir_new_label(f);
-    nir_ld_loc(f, V1, L->arena_mark - 1);
+    nir_ld_loc(f, V1, saved - 1);
     nir_bss(f, V2, NIR_BSS_HEAP_PTR);
     nir_ld64(f, V3, V2, 0);
     nir_st64(f, V2, 0, V1);
@@ -1978,13 +1992,14 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
             if (end) gen_as(L, end, TYPE_INT); else nir_imm(L->F, V0, 10);
             nir_st_loc(L->F, s_end, V0);
 
+            int iteration_mark = L->arena_mark ? save_scratch(L) : 0;
             int L_top = nir_new_label(L->F), L_step = nir_new_label(L->F), L_end = nir_new_label(L->F);
             L->loops[L->nloops++] = (NLoop){ L_end, L_step, 0 };
             nir_label(L->F, L_top);
             gen_var_load(L, lv, V0); nir_ld_loc(L->F, V1, s_end);
             nir_bin(L->F, NIR_LT, V2, V0, V1); nir_jz(L->F, V2, L_end);
             gen_block(L, n->body);
-            if (L->arena_mark) release_scratch(L);
+            if (iteration_mark) release_scratch(L, iteration_mark);
             nir_label(L->F, L_step);
             gen_var_load(L, lv, V0); nir_imm(L->F, V1, 1);
             nir_bin(L->F, NIR_ADD, V0, V0, V1); gen_var_store(L, lv, V0);
@@ -2082,7 +2097,7 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         if (!rv) rv = n->body;
         if (rv) gen_as(L, rv, L->ret_type);
         else    nir_imm(L->F, V0, 0);
-        if (L->arena_mark) release_scratch(L);
+        if (L->arena_mark) release_scratch(L, L->arena_mark);
         nir_ret(L->F, V0);
         break;
     }
@@ -2390,16 +2405,7 @@ static void lower_user_func(LowerCtx *L, NFn *fn) {
     if (!try_lower_recursive_binadd_nir(L, fn)) {
         if (!L->object && !fn_find(L, "len") && !fn_find(L, "push") &&
             !fn_find(L, "append") && !fn_find(L, "str") && native_scratch_scope(n, fn->ret_type)) {
-            NirFunc *f = L->F;
-            int ready = nir_new_label(f);
-            L->arena_mark = nir_new_local(f) + 1;
-            nir_bss(f, V1, NIR_BSS_HEAP_PTR);
-            nir_ld64(f, V1, V1, 0);
-            /* The first allocation initializes the arena lazily. */
-            nir_jnz(f, V1, ready);
-            nir_bss(f, V1, NIR_BSS_HEAP_OFF);
-            nir_label(f, ready);
-            nir_st_loc(f, L->arena_mark - 1, V1);
+            L->arena_mark = save_scratch(L);
         }
         gen_block(L, n->body);
         L->arena_mark = 0;

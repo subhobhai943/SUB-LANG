@@ -3706,8 +3706,16 @@ static void gen_switch(ASTNode *n) {
     loop_leave(&lc, C->text.len, C->text.len);
 }
 
-static void release_scratch(void) {
-    int mark = F.arena_mark - 1;
+static int save_scratch(void) {
+    int mark = loc_add_hidden("arena")->slot;
+    nc_load_bss(C, R11, 0);
+    e_mov_r_mem(T, R10, R11, 0);
+    e_mov_mem_r(T, RBP, disp(mark), R10);
+    return mark + 1;
+}
+
+static void release_scratch(int saved) {
+    int mark = saved - 1;
     if (mark >= 0) {
         /* Keep RAX intact and restore the zero-filled arena invariant. */
         nc_load_bss(C, R11, 0);
@@ -3863,6 +3871,8 @@ static void gen_for(ASTNode *n) {
         e_mov_mem_r(T, RBP, disp(end_slot), RAX);
     }
 
+    /* Capture once before the back edge. Enclosing buffers remain live. */
+    int iteration_mark = F.arena_mark ? save_scratch() : 0;
     LoopCtx lc; loop_enter(&lc);
     size_t top = C->text.len;
     if (F.locals[v_idx].reg >= 0 && end_is_const) {
@@ -3878,7 +3888,7 @@ static void gen_for(ASTNode *n) {
     size_t out = e_jcc(T, CC_GE);
 
     gen_block(n->body);
-    release_scratch();
+    release_scratch(iteration_mark);
 
     size_t step = C->text.len;
     if (F.locals[v_idx].reg >= 0) {
@@ -4848,11 +4858,7 @@ static void emit_function(ASTNode *fn, const char *name) {
     /* Windows x64 uses multiple VirtualAlloc chunks, not one arena. */
     if (C->os != X64_OS_WINDOWS && !fn_find("len") && !fn_find("push") &&
         !fn_find("append") && !fn_find("str") && native_scratch_scope(fn, ret)) {
-        int mark = loc_add_hidden("arena")->slot;
-        F.arena_mark = mark + 1;
-        nc_load_bss(C, R11, 0);
-        e_mov_r_mem(T, R10, R11, 0);
-        e_mov_mem_r(T, RBP, disp(mark), R10);
+        F.arena_mark = save_scratch();
     }
     if (fn) {
         for (int i = 0; i < fn->child_count; i++) {
@@ -4878,7 +4884,7 @@ static void emit_function(ASTNode *fn, const char *name) {
         e_xor_r_r(T, RAX, RAX);
 
     for (int i = 0; i < F.nrets; i++) e_patch_rel32(T, F.rets[i], C->text.len);
-    release_scratch();
+    release_scratch(F.arena_mark);
     {
         uint32_t total_bytes = (uint32_t)(((F.nsaved + F.peak) * 8 + 15) & ~15);
         uint32_t frame_bytes = total_bytes - (uint32_t)(F.nsaved * 8);

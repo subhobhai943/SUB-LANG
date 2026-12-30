@@ -69,13 +69,17 @@ The analysis accepts straight-line code, early returns and terminating
 All taken branches must return a number, so no branch-local aliases need to
 be merged. If any path fails these checks the entire function opts out.
 
-A straight-line `for` loop over `range` can also reuse storage after each
-iteration. Only numeric bindings may be live on entry to the loop. The loop
-can update a numeric accumulator, create local numeric arrays, push through
-local aliases, convert numbers with `str`, concatenate strings and read
-lengths. All arrays and strings created in the iteration must stay local.
-The compiler rejects reuse for nested loops, early transfers within a loop,
-or assignments that could carry a reference to the next iteration.
+Each eligible `for` loop over `range` saves its own arena position after
+evaluating the bounds. Each iteration clears and reuses only storage allocated
+since that position. An inner loop can read an outer array, including through
+an alias, and the outer loop can still read the array and its strings after
+the inner loop exits. Only numeric updates can carry new values across
+iterations. The loop may create local numeric arrays, push through local
+aliases, convert numbers with `str`, concatenate strings and read lengths.
+
+Growing an outer array could leave its buffer pointing into reclaimed space.
+A push through any alias of that array disables reuse for the whole function.
+Early transfers within a loop also disable reuse.
 
 Returning an array or string, writing through a caller-owned reference or
 using an unknown call disables this optimization.
@@ -88,7 +92,8 @@ Run `python3 tests/test_native_lifetime.py` on x86-64 Linux to compare peak
 resident memory at one and a million calls and loop iterations. The test
 compares allocation cursors and the highest heap page touched at one and
 64 iterations in five ISA emulators. It also checks returned strings, arrays
-and caller-owned buffers after repeated scratch allocations.
+and caller-owned buffers after repeated scratch allocations. Nested-loop
+checks exercise both many rows with one cell and one row with many cells.
 
 ## Ownership implementation sequence
 

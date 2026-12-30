@@ -20,7 +20,11 @@ def measure(directory, target, calls):
     total = calls * (calls + 9) // 2
     # Three prefix characters plus one or more decimal digits per label.
     size = 4 * calls + sum(max(0, calls - 10**i) for i in range(1, len(str(calls))))
-    expected = f'5\n{total}\n{total}\n{size}\n43\nsaved:42\n[41, 7]\n[1, 2, 3, 4, 8]\n'.encode()
+    # Each cell adds 12, and each row adds 7 plus len("row:" + str(r)).
+    wide = 12 * calls + 12
+    tall = 20 * calls + size
+    expected = (f'5\n{total}\n{total}\n{size}\n{wide}\n{tall}\n'
+                '43\nsaved:42\n[41, 7]\n[1, 2, 3, 4, 8]\n').encode()
     if target == 'x86_64-linux':
         # Measure the child alone, excluding compilation and previous runs.
         import resource
