@@ -59,6 +59,65 @@ static void probe_growth(NirModule *m, NirFunc *f, int gap, int count) {
     nir_call(f, V0, m->rt_id[NRT_DIE], 1);
 }
 
+/* Branch over an error exit when the preceding comparison matched. */
+static void expect_equal(NCtx *c) {
+    size_t ok = e_jcc(&c->text, CC_E);
+    e_mov_r_imm64(&c->text, RAX, 60);
+    e_mov_r_imm64(&c->text, RDI, 1);
+    e_syscall(&c->text);
+    e_patch_rel32(&c->text, ok, c->text.len);
+}
+
+static void probe_x64_growth(NCtx *c, int count, int gap, int dynamic) {
+    Buf *b = &c->text;
+    e_mov_r_imm64(b, RDI, 4);
+    e_mov_r_imm64(b, RSI, dynamic ? AK_DYNAMIC : AK_INT);
+    nc_call_rt(c, RT_ARR_NEW);
+    e_mov_r_r(b, R12, RAX);
+    for (int i = 0; i < count; i++) {
+        if (i == 4 && gap) {
+            e_mov_r_imm64(b, RDI, 8);
+            nc_call_rt(c, RT_ALLOC);
+            e_mov_r_r(b, R13, RAX);
+            e_mov_r_imm64(b, RDX, 99);
+            e_mov_mem_r(b, R13, 0, RDX);
+        }
+        e_mov_r_r(b, RDI, R12);
+        e_mov_r_imm64(b, RSI, 10 + i);
+        e_mov_r_imm64(b, RDX, dynamic && (i & 1) ? VK_FLOAT : VK_INT);
+        nc_call_rt(c, RT_ARR_PUSH);
+    }
+
+    nc_load_bss(c, R11, 0);
+    e_mov_r_mem(b, RAX, R11, 0);
+    nc_load_bss(c, RDX, X64_BSS_SIZE);
+    e_cmp_r_r(b, RAX, RDX);
+    expect_equal(c);
+    if (gap) {
+        e_mov_r_mem(b, RAX, R13, 0);
+        e_cmp_r_imm(b, RAX, 99);
+        expect_equal(c);
+    }
+    e_mov_r_mem(b, RAX, R12, ARR_COUNT);
+    e_cmp_r_imm(b, RAX, count);
+    expect_equal(c);
+    e_mov_r_mem(b, RAX, R12, ARR_CAP);
+    e_cmp_r_imm(b, RAX, count == 5 ? 8 : 16);
+    expect_equal(c);
+    e_mov_r_mem(b, R10, R12, ARR_DATA);
+    if (dynamic) e_mov_r_mem(b, R11, R12, ARR_KINDS);
+    for (int i = 0; i < count; i++) {
+        e_mov_r_mem(b, RAX, R10, i * 8);
+        e_cmp_r_imm(b, RAX, 10 + i);
+        expect_equal(c);
+        if (dynamic) {
+            e_movzx_r_mem8(b, RAX, R11, i);
+            e_cmp_r_imm(b, RAX, (i & 1) ? VK_FLOAT : VK_INT);
+            expect_equal(c);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc != 5 && argc != 6) return 2;
     const char *target = argv[1], *out = argv[2];
@@ -75,20 +134,21 @@ int main(int argc, char **argv) {
         nc_load_bss(&c, R11, X64_BSS_EX_TOP);
         e_mov_r_imm64(&c.text, RAX, 1);
         e_mov_mem_r(&c.text, R11, 0, RAX);
-        if (argc == 6) {
-            /* A full four-element array whose data ends at the bump pointer.
-               Pushing a fifth element takes the in-place growth fast path. */
+        if (argc == 6 && !strcmp(argv[5], "capacity")) {
+            e_mov_r_imm64(&c.text, RDI, size);
+            e_mov_r_imm64(&c.text, RSI, AK_INT);
+            nc_call_rt(&c, RT_ARR_NEW);
+        } else if (argc == 6 && !strcmp(argv[5], "doubling")) {
+            /* Rejection must happen before accessing the data buffer. */
             nc_load_bss(&c, RDI, 0x10000);
-            e_mov_r_imm64(&c.text, RAX, 4);
+            e_mov_r_imm64(&c.text, RAX, size);
             e_mov_mem_r(&c.text, RDI, ARR_COUNT, RAX);
             e_mov_mem_r(&c.text, RDI, ARR_CAP, RAX);
-            e_mov_r_imm64(&c.text, RAX, AK_INT);
-            e_mov_mem_r(&c.text, RDI, ARR_KIND, RAX);
-            nc_load_bss(&c, RAX, X64_BSS_SIZE - remaining - 32);
-            e_mov_mem_r(&c.text, RDI, ARR_DATA, RAX);
-            e_mov_r_imm64(&c.text, RSI, 42);
-            e_mov_r_imm64(&c.text, RDX, VK_INT);
             nc_call_rt(&c, RT_ARR_PUSH);
+        } else if (argc == 6) {
+            if (size != 5 && size != 9) return 2;
+            probe_x64_growth(&c, (int)size, !strcmp(argv[5], "gap"),
+                              !strcmp(argv[5], "dynamic"));
         } else {
             e_mov_r_imm64(&c.text, RDI, size);
             nc_call_rt(&c, RT_ALLOC);

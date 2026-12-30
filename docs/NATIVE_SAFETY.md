@@ -40,10 +40,12 @@ not a present support claim.
   exception: an active catch handler cannot cause recursive allocation failure.
 - Shared NIR allocation rejects requests that would wrap during alignment and
   permits an allocation that exactly consumes the remaining arena.
-- NIR arrays check capacity before computing byte sizes. When the data buffer
-  ends at the arena's current allocation pointer, a push that doubles capacity
-  reserves only the extra slots. The array header stays at the same address.
-  For example, growing from 4 to 8 to 16 slots this way uses 152 bytes including
+- NIR and direct x86-64 arrays check capacity before computing byte sizes.
+  When a single data buffer ends at the arena's current allocation pointer,
+  a push that doubles capacity reserves only the extra slots if they fit.
+  The array header stays at the same address. Direct x86-64 arrays with a
+  separate element-kind buffer relocate both buffers when growing.
+  For example, growing a NIR array from 4 to 8 to 16 slots uses 152 bytes including
   the header, down from 248 bytes. If another allocation intervenes, the
   runtime allocates and copies the buffer. The old buffer remains in the arena.
 - `python3 tests/test_native_allocator.py` generates programs using the real
@@ -65,6 +67,12 @@ newer reservations in reverse order with
 then clears and rewinds the remaining temporary storage. The initial block
 and allocations that might still be referenced retain their original lifetimes.
 A failed reservation or release exits with status 70.
+
+For in-place growth the Windows runtime checks the end of the active
+reservation. A larger array moves to a new reservation when necessary.
+The test with 2,097,153 integers grows to a 32 MiB data buffer within
+the first reservation. Growing to 4,194,305 integers needs a 64 MiB buffer,
+so the runtime moves it and keeps aliases pointing to the same array header.
 
 The PE test runner measures reservation counts and simulates failed allocations
 and releases. The Windows x64 host suite also runs compiled programs that

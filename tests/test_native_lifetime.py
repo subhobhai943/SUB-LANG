@@ -35,6 +35,20 @@ def workload(calls):
     return program, expected
 
 
+def array_workload(last=2**21):
+    """Read through an alias across array growth and chunk boundaries."""
+    program = f"""let nums = [0, 1, 2, 3]
+let alias = nums
+for i in range(4, {last + 1}) {{
+    push(nums, i)
+}}
+println(len(alias))
+println(nums[3])
+println(alias[{last}])
+"""
+    return program, f'{last + 1}\n3\n{last}\n'.encode()
+
+
 def chunk_workload():
     """Two live temporary chunks must be released for each call to wide."""
     lines = ['fn wide(seed) {', '    let s0 = str(seed)']

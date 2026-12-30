@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_native_lifetime import chunk_workload, workload
+from test_native_lifetime import array_workload, chunk_workload, workload
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUBC = os.path.join(ROOT, "subc")
@@ -454,6 +454,14 @@ def check_windows_heap(tmp, runner):
     source, output = workload(250_000)
     # A second reservation here would mean temporary arrays or records leaked.
     run(build(source), 0, output, "active=1 peak=1 alloc=1 free=0", SUB_TEST_FAIL_ALLOC="2")
+    # A 32 MiB buffer fits in the first reservation if growth occurs in place.
+    source, output = array_workload()
+    run(build(source), 0, output, "active=1 peak=1 alloc=1 free=0", SUB_TEST_FAIL_ALLOC="2")
+    # A 64 MiB buffer plus its header must move to a second reservation.
+    source, output = array_workload(2**22)
+    exe = build(source)
+    run(exe, 0, output, "active=2 peak=2 alloc=2 free=0")
+    run(exe, 70, b"", "active=1 peak=1 alloc=1 free=0", SUB_TEST_FAIL_ALLOC="2")
     source, output = chunk_workload()
     exe = build(source)
     run(exe, 0, output, "active=1 peak=3 alloc=5 free=4")

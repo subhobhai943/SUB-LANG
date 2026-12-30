@@ -1695,7 +1695,19 @@ static void emit_val_str(NCtx *c) {
     e_ret(T);
 }
 
+/* Guard both capacity * 8 and a doubling push before any shift. Use the
+   allocator's non-returning OOM path, including inside a catch handler. */
+static void check_array_capacity(NCtx *c, int reg, int doubling) {
+    e_mov_r_imm64(T, R10, INT64_MAX / (doubling ? 16 : 8));
+    e_cmp_r_r(T, reg, R10);
+    size_t valid = e_jcc(T, CC_BE);
+    e_mov_r_imm64(T, RDI, UINT64_MAX);
+    nc_call_rt(c, RT_ALLOC);
+    here(c, valid);
+}
+
 static void emit_arr_new(NCtx *c) {
+    check_array_capacity(c, RDI, 0);
     e_push(T, R12); e_push(T, R13);
     e_mov_r_r(T, R12, RDI);              /* capacity */
     e_mov_r_r(T, R13, RSI);              /* element kind */
@@ -1846,6 +1858,7 @@ static void emit_arr_push(NCtx *c) {
     e_cmp_r_r(T, RCX, RDX);
     size_t fits = e_jcc(T, CC_L);
 
+    check_array_capacity(c, RDX, 1);
     e_mov_r_r(T, R14, RDX);
     e_shl_r_imm8(T, R14, 1);
     e_test_r_r(T, R14, R14);
@@ -1853,104 +1866,73 @@ static void emit_arr_push(NCtx *c) {
     e_mov_r_imm64(T, R14, 4);
     here(c, nonzero);
 
-    /* Zero-copy in-place bump-heap extension (Linux/Android): if this non-dynamic
-       array's backing buffer sits at the top of the bump heap, advance the heap
-       pointer directly instead of allocating + memcpying the whole array. */
-    if (c->os != X64_OS_WINDOWS) {
-        e_mov_r_mem(T, RAX, R12, ARR_KIND);
-        e_cmp_r_imm(T, RAX, AK_DYNAMIC);
-        size_t need_copy0 = e_jcc(T, CC_E);
-        e_test_r_r(T, RDX, RDX);
-        size_t need_copy1 = e_jcc(T, CC_LE);
-        e_mov_r_r(T, RCX, RDX);
-        e_shl_r_imm8(T, RCX, 3);
-        e_add_r_imm(T, RCX, 15);
-        e_and_r_imm(T, RCX, -16);
-        e_mov_r_mem(T, RAX, R12, ARR_DATA);
-        e_add_r_r(T, RAX, RCX);
-        nc_load_bss(c, R11, 0);
-        e_mov_r_mem(T, R8, R11, 0);
-        e_cmp_r_r(T, RAX, R8);
-        size_t need_copy2 = e_jcc(T, CC_NE);
+    /* Extend only a single, topmost buffer. Dynamic arrays also own a
+       separate kinds buffer. Both buffers take the relocation path. */
+    e_mov_r_mem(T, RAX, R12, ARR_KIND);
+    e_cmp_r_imm(T, RAX, AK_DYNAMIC);
+    size_t need_copy0 = e_jcc(T, CC_E);
+    e_test_r_r(T, RDX, RDX);
+    size_t need_copy1 = e_jcc(T, CC_LE);
+    e_mov_r_r(T, RCX, RDX);
+    e_shl_r_imm8(T, RCX, 3);
+    e_add_r_imm(T, RCX, 15);
+    e_and_r_imm(T, RCX, -16);
+    e_mov_r_mem(T, RAX, R12, ARR_DATA);
+    e_add_r_r(T, RAX, RCX);
+    nc_load_bss(c, R11, 0);
+    e_mov_r_mem(T, R8, R11, 0);
+    e_cmp_r_r(T, RAX, R8);
+    size_t need_copy2 = e_jcc(T, CC_NE);
 
-        /* Extend in place! */
-        e_mov_r_r(T, RCX, R14);
-        e_shl_r_imm8(T, RCX, 3);
-        e_add_r_imm(T, RCX, 15);
-        e_and_r_imm(T, RCX, -16);
-        e_mov_r_mem(T, RAX, R12, ARR_DATA);
-        e_add_r_r(T, RAX, RCX);
+    /* A doubled capacity already occupies a multiple of 16 bytes. */
+    e_mov_r_r(T, RCX, R14);
+    e_shl_r_imm8(T, RCX, 3);
+    e_mov_r_mem(T, RAX, R12, ARR_DATA);
+    e_add_r_r(T, RAX, RCX);
+    if (c->os == X64_OS_WINDOWS)
+        e_mov_r_mem(T, R10, R11, WIN_BSS_HEAPEND);
+    else
         nc_load_bss(c, R10, heap_limit(c));
-        e_cmp_r_r(T, RAX, R10);
-        size_t need_copy3 = e_jcc(T, CC_A);
-        e_mov_mem_r(T, R11, 0, RAX);
-        e_mov_mem_r(T, R12, ARR_CAP, R14);
-        size_t extended_ok = e_jmp(T);
+    e_cmp_r_r(T, RAX, R10);
+    size_t need_copy3 = e_jcc(T, CC_A);
+    e_mov_mem_r(T, R11, 0, RAX);
+    e_mov_mem_r(T, R12, ARR_CAP, R14);
+    size_t extended_ok = e_jmp(T);
 
-        here(c, need_copy0);
-        here(c, need_copy1);
-        here(c, need_copy2);
-        here(c, need_copy3);
+    here(c, need_copy0);
+    here(c, need_copy1);
+    here(c, need_copy2);
+    here(c, need_copy3);
 
-        e_mov_r_r(T, RDI, R14);
-        e_shl_r_imm8(T, RDI, 3);
-        nc_call_rt(c, RT_ALLOC);
-        e_push(T, RAX);                      /* new data block */
-        e_mov_r_r(T, RDI, RAX);
-        e_mov_r_mem(T, RSI, R12, ARR_DATA);
-        e_mov_r_mem(T, RDX, R12, ARR_COUNT);
-        e_shl_r_imm8(T, RDX, 3);
-        nc_call_rt(c, RT_MEMCPY);
-        e_pop(T, RAX);
-        e_mov_mem_r(T, R12, ARR_DATA, RAX);
-        e_mov_r_mem(T, RAX, R12, ARR_KIND);
-        e_cmp_r_imm(T, RAX, AK_DYNAMIC);
-        size_t not_dyn_grow = e_jcc(T, CC_NE);
-        e_mov_r_r(T, RDI, R14);
-        nc_call_rt(c, RT_ALLOC);
-        e_push(T, RAX);
-        e_mov_r_mem(T, RSI, R12, ARR_KINDS);
-        e_test_r_r(T, RSI, RSI);
-        size_t no_old_k = e_jcc(T, CC_E);
-        e_mov_r_r(T, RDI, RAX);
-        e_mov_r_mem(T, RDX, R12, ARR_COUNT);
-        nc_call_rt(c, RT_MEMCPY);
-        here(c, no_old_k);
-        e_pop(T, RAX);
-        e_mov_mem_r(T, R12, ARR_KINDS, RAX);
-        here(c, not_dyn_grow);
-        e_mov_mem_r(T, R12, ARR_CAP, R14);
-        here(c, extended_ok);
-    } else {
-        e_mov_r_r(T, RDI, R14);
-        e_shl_r_imm8(T, RDI, 3);
-        nc_call_rt(c, RT_ALLOC);
-        e_push(T, RAX);                      /* new data block */
-        e_mov_r_r(T, RDI, RAX);
-        e_mov_r_mem(T, RSI, R12, ARR_DATA);
-        e_mov_r_mem(T, RDX, R12, ARR_COUNT);
-        e_shl_r_imm8(T, RDX, 3);
-        nc_call_rt(c, RT_MEMCPY);
-        e_pop(T, RAX);
-        e_mov_mem_r(T, R12, ARR_DATA, RAX);
-        e_mov_r_mem(T, RAX, R12, ARR_KIND);
-        e_cmp_r_imm(T, RAX, AK_DYNAMIC);
-        size_t not_dyn_grow = e_jcc(T, CC_NE);
-        e_mov_r_r(T, RDI, R14);
-        nc_call_rt(c, RT_ALLOC);
-        e_push(T, RAX);
-        e_mov_r_mem(T, RSI, R12, ARR_KINDS);
-        e_test_r_r(T, RSI, RSI);
-        size_t no_old_k = e_jcc(T, CC_E);
-        e_mov_r_r(T, RDI, RAX);
-        e_mov_r_mem(T, RDX, R12, ARR_COUNT);
-        nc_call_rt(c, RT_MEMCPY);
-        here(c, no_old_k);
-        e_pop(T, RAX);
-        e_mov_mem_r(T, R12, ARR_KINDS, RAX);
-        here(c, not_dyn_grow);
-        e_mov_mem_r(T, R12, ARR_CAP, R14);
-    }
+    e_mov_r_r(T, RDI, R14);
+    e_shl_r_imm8(T, RDI, 3);
+    nc_call_rt(c, RT_ALLOC);
+    e_push(T, RAX);                      /* new data block */
+    e_mov_r_r(T, RDI, RAX);
+    e_mov_r_mem(T, RSI, R12, ARR_DATA);
+    e_mov_r_mem(T, RDX, R12, ARR_COUNT);
+    e_shl_r_imm8(T, RDX, 3);
+    nc_call_rt(c, RT_MEMCPY);
+    e_pop(T, RAX);
+    e_mov_mem_r(T, R12, ARR_DATA, RAX);
+    e_mov_r_mem(T, RAX, R12, ARR_KIND);
+    e_cmp_r_imm(T, RAX, AK_DYNAMIC);
+    size_t not_dyn_grow = e_jcc(T, CC_NE);
+    e_mov_r_r(T, RDI, R14);
+    nc_call_rt(c, RT_ALLOC);
+    e_push(T, RAX);
+    e_mov_r_mem(T, RSI, R12, ARR_KINDS);
+    e_test_r_r(T, RSI, RSI);
+    size_t no_old_k = e_jcc(T, CC_E);
+    e_mov_r_r(T, RDI, RAX);
+    e_mov_r_mem(T, RDX, R12, ARR_COUNT);
+    nc_call_rt(c, RT_MEMCPY);
+    here(c, no_old_k);
+    e_pop(T, RAX);
+    e_mov_mem_r(T, R12, ARR_KINDS, RAX);
+    here(c, not_dyn_grow);
+    e_mov_mem_r(T, R12, ARR_CAP, R14);
+    here(c, extended_ok);
     here(c, fits);
 
     e_mov_r_mem(T, RCX, R12, ARR_DATA);

@@ -49,20 +49,23 @@ def main():
                 (2**64 - 7, 32, 70), (2**63, 32, 70), (2**32, 32, 70),
             ):
                 check(target, request, remaining, status)
-            if target == 'x86_64-linux':
-                # The x64 probe starts with a full array already allocated.
-                check(target, 0, 32, 0, 'array')
-                check(target, 0, 16, 70, 'array')
-                continue
-            # NIR starts with a 24-byte header + 32-byte data. A neighbor
-            # adds 8 bytes and forces a fresh buffer on the first growth.
-            for mode, extra in (('array', 0), ('gap', 40)):
+            # An intervening allocation forces a copy on the first growth.
+            # Include the old buffer and the aligned gap in its required space.
+            x64 = target == 'x86_64-linux'
+            header, alignment = (48, 16) if x64 else (24, 8)
+            for mode, extra in (('array', 0), ('gap', 32 + alignment)):
                 for pushes, capacity in ((5, 8), (9, 16)):
-                    needed = 24 + capacity * 8 + extra
+                    needed = header + capacity * 8 + extra
                     check(target, pushes, needed, 0, mode)
-                    check(target, pushes, needed - 8, 70, mode)
+                    check(target, pushes, needed - alignment, 70, mode)
             # Multiplying this capacity by eight would wrap to 32 bytes.
             check(target, 2**61 + 4, 128, 70, 'capacity')
+            if x64:
+                check(target, 2**60 + 2, 128, 70, 'doubling')
+                # Dynamic arrays relocate both the data and the kind bytes.
+                for pushes, needed in ((5, 176), (9, 320)):
+                    check(target, pushes, needed, 0, 'dynamic')
+                    check(target, pushes, needed - 16, 70, 'dynamic')
         print(f'{count} native allocator checks passed across six CPU architectures')
 
 
