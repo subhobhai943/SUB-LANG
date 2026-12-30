@@ -1170,6 +1170,19 @@ static void build_strtod(NirModule *m) {
 /* ------------------------------------------------------------------------
    Arrays
    ------------------------------------------------------------------------ */
+/* Check element counts before converting to bytes. NRT_ALLOC checks
+   remaining space, but cannot detect a multiplication that already wrapped.
+   V0 (array or requested capacity) and V2 (current capacity) survive. */
+static void check_array_capacity(NirModule *m, NirFunc *f, int cap, int scale) {
+    int ok = nir_new_label(f);
+    nir_imm(f, V3, (NIR_BSS_SIZE - NIR_BSS_HEAP_OFF) / 8 / scale);
+    nir_bin(f, NIR_ULT, V4, V3, cap);
+    nir_jz(f, V4, ok);
+    nir_rodata(f, V0, nir_intern_str(m, "RuntimeError: out of memory\n"));
+    rt_call1(f, m, NRT_DIE, V0, V0);
+    nir_label(f, ok);
+}
+
 static void build_arrays(NirModule *m) {
     /* ARR_NEW(cap) -> Arr* */
     {
@@ -1181,6 +1194,7 @@ static void build_arrays(NirModule *m) {
         nir_bin(f, NIR_GE, V2, V0, V1); nir_jnz(f, V2, L_ok);
         nir_mov(f, V0, V1);
         nir_label(f, L_ok);
+        check_array_capacity(m, f, V0, 1);
         nir_st_loc(f, s_cap, V0);
         nir_imm(f, V1, NIR_ARR_HDR_SIZE);
         rt_call1(f, m, NRT_ALLOC, V0, V1);
@@ -1204,10 +1218,28 @@ static void build_arrays(NirModule *m) {
         nir_ld64(f, V2, V0, NIR_ARR_CAP);
         nir_bin(f, NIR_LT, V3, V1, V2); nir_jnz(f, V3, L_fit);
         /* grow: cap = cap ? cap * 2 : 4 */
+        check_array_capacity(m, f, V2, 2);
         nir_imm(f, V3, 1); nir_bin(f, NIR_SHL, V2, V2, V3);
         int L_nz = nir_new_label(f);
         nir_jnz(f, V2, L_nz); nir_imm(f, V2, 4); nir_label(f, L_nz);
         nir_st_loc(f, s_ncap, V2);
+
+        /* The last allocation can grow without moving. Only reserve the
+           additional slots, using the same checked allocator as relocation.
+           No allocating operation may intervene between the check and call. */
+        int L_move = nir_new_label(f), L_publish = nir_new_label(f);
+        nir_ld64(f, V1, V0, NIR_ARR_CAP);
+        nir_jz(f, V1, L_move);
+        nir_imm(f, V3, 3); nir_bin(f, NIR_SHL, V1, V1, V3);
+        nir_ld64(f, V3, V0, NIR_ARR_DATA);
+        nir_bin(f, NIR_ADD, V3, V3, V1);
+        nir_bss(f, V4, NIR_BSS_HEAP_PTR);
+        nir_ld64(f, V4, V4, 0);
+        nir_bin(f, NIR_NE, V5, V3, V4); nir_jnz(f, V5, L_move);
+        rt_call1(f, m, NRT_ALLOC, V0, V1);
+        nir_jmp(f, L_publish);
+
+        nir_label(f, L_move);
         nir_imm(f, V3, 3); nir_bin(f, NIR_SHL, V2, V2, V3);
         rt_call1(f, m, NRT_ALLOC, V2, V2);
         nir_st_loc(f, s_ndata, V2);
@@ -1218,6 +1250,8 @@ static void build_arrays(NirModule *m) {
         rt_call3(f, m, NRT_MEMCPY, V0, V2, V1, V3);
         nir_ld_loc(f, V0, 0);
         nir_ld_loc(f, V2, s_ndata); nir_st64(f, V0, NIR_ARR_DATA, V2);
+        nir_label(f, L_publish);
+        nir_ld_loc(f, V0, 0);
         nir_ld_loc(f, V2, s_ncap);  nir_st64(f, V0, NIR_ARR_CAP, V2);
 
         nir_label(f, L_fit);

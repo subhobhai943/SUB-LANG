@@ -25,7 +25,20 @@ def main():
             '-std=gnu11', '-O1', '-ffunction-sections', '-fdata-sections',
             '-Wl,--gc-sections', '-Isrc/include', '-Isrc/core', '-Isrc/native',
             *sources, '-lm', '-o', probe], cwd=ROOT, check=True, timeout=120)
+        binary = str(Path(td) / 'program')
         count = 0
+
+        def check(target, request, remaining, status, *mode):
+            nonlocal count
+            subprocess.run([probe, target, binary, str(request), str(remaining), *mode],
+                           check=True, capture_output=True, timeout=15)
+            rc, out, err = emu.execute_binary(binary, target)
+            case = (target, mode, request, remaining)
+            assert rc == status, (case, rc, err)
+            assert out == b'', (case, out)
+            assert err == (b'RuntimeError: out of memory\n' if status else b''), (case, err)
+            count += 1
+
         for target in ('x86_64-linux', 'aarch64-linux', 'arm32-linux',
                        'riscv64-linux', 'riscv32-linux', 'x86-linux'):
             # (request, remaining capacity, expected status). Requests do not
@@ -35,23 +48,21 @@ def main():
                 (33, 32, 70), (1, 0, 70), (2**64 - 1, 32, 70),
                 (2**64 - 7, 32, 70), (2**63, 32, 70), (2**32, 32, 70),
             ):
-                binary = str(Path(td) / 'program')
-                subprocess.run([probe, target, binary, str(request), str(remaining)],
-                               check=True, capture_output=True, timeout=15)
-                rc, out, err = emu.execute_binary(binary, target)
-                assert rc == status, (target, request, remaining, rc, err)
-                assert out == b'', (target, out)
-                assert err == (b'RuntimeError: out of memory\n' if status else b''), (target, err)
-                count += 1
-        for remaining, status in ((32, 0), (16, 70)):
-            binary = str(Path(td) / 'array_growth')
-            subprocess.run([probe, 'x86_64-linux', binary, '0', str(remaining), 'array'],
-                           check=True, capture_output=True, timeout=15)
-            rc, out, err = emu.execute_binary(binary, 'x86_64-linux')
-            assert rc == status, ('array growth', remaining, rc, err)
-            assert out == b''
-            assert err == (b'RuntimeError: out of memory\n' if status else b'')
-            count += 1
+                check(target, request, remaining, status)
+            if target == 'x86_64-linux':
+                # The x64 probe starts with a full array already allocated.
+                check(target, 0, 32, 0, 'array')
+                check(target, 0, 16, 70, 'array')
+                continue
+            # NIR starts with a 24-byte header + 32-byte data. A neighbor
+            # adds 8 bytes and forces a fresh buffer on the first growth.
+            for mode, extra in (('array', 0), ('gap', 40)):
+                for pushes, capacity in ((5, 8), (9, 16)):
+                    needed = 24 + capacity * 8 + extra
+                    check(target, pushes, needed, 0, mode)
+                    check(target, pushes, needed - 8, 70, mode)
+            # Multiplying this capacity by eight would wrap to 32 bytes.
+            check(target, 2**61 + 4, 128, 70, 'capacity')
         print(f'{count} native allocator checks passed across six CPU architectures')
 
 

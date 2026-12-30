@@ -6,6 +6,59 @@
 #include <string.h>
 #include <stdio.h>
 
+/* A live array at the arena boundary. A second allocation forces relocation. */
+static void probe_growth(NirModule *m, NirFunc *f, int gap, int count) {
+    int array = nir_new_local(f), fail = nir_new_label(f);
+    nir_imm(f, V0, 4);
+    nir_arg(f, 0, V0);
+    nir_call(f, V0, m->rt_id[NRT_ARR_NEW], 1);
+    nir_st_loc(f, array, V0);
+    for (int i = 0; i < count; i++) {
+        if (i == 4 && gap) {
+            nir_imm(f, V0, 8);
+            nir_arg(f, 0, V0);
+            nir_call(f, V0, m->rt_id[NRT_ALLOC], 1);
+            nir_imm(f, V1, 99);
+            nir_st64(f, V0, 0, V1);
+        }
+        nir_ld_loc(f, V0, array);
+        nir_imm(f, V1, 10 + i);
+        nir_arg(f, 0, V0);
+        nir_arg(f, 1, V1);
+        nir_call(f, V0, m->rt_id[NRT_ARR_PUSH], 2);
+    }
+    /* Success cases exactly fill the arena. Check the original header,
+       all elements and any intervening allocation. */
+    nir_bss(f, V0, NIR_BSS_HEAP_PTR);
+    nir_ld64(f, V1, V0, 0);
+    nir_bss(f, V2, NIR_BSS_SIZE);
+    nir_bin(f, NIR_NE, V3, V1, V2); nir_jnz(f, V3, fail);
+    nir_ld_loc(f, V0, array);
+    if (gap) {
+        nir_ld64(f, V1, V0, NIR_ARR_HDR_SIZE + 32);
+        nir_imm(f, V2, 99);
+        nir_bin(f, NIR_NE, V3, V1, V2); nir_jnz(f, V3, fail);
+    }
+    nir_ld64(f, V1, V0, NIR_ARR_COUNT);
+    nir_imm(f, V2, count);
+    nir_bin(f, NIR_NE, V3, V1, V2); nir_jnz(f, V3, fail);
+    nir_ld64(f, V1, V0, NIR_ARR_CAP);
+    nir_imm(f, V2, count == 5 ? 8 : 16);
+    nir_bin(f, NIR_NE, V3, V1, V2); nir_jnz(f, V3, fail);
+    nir_ld64(f, V0, V0, NIR_ARR_DATA);
+    for (int i = 0; i < count; i++) {
+        nir_ld64(f, V1, V0, i * 8);
+        nir_imm(f, V2, 10 + i);
+        nir_bin(f, NIR_NE, V3, V1, V2); nir_jnz(f, V3, fail);
+    }
+    nir_imm(f, V0, 0);
+    nir_ret(f, V0);
+    nir_label(f, fail);
+    nir_rodata(f, V0, nir_intern_str(m, "unexpected array state\n"));
+    nir_arg(f, 0, V0);
+    nir_call(f, V0, m->rt_id[NRT_DIE], 1);
+}
+
 int main(int argc, char **argv) {
     if (argc != 5 && argc != 6) return 2;
     const char *target = argv[1], *out = argv[2];
@@ -57,9 +110,14 @@ int main(int argc, char **argv) {
     nir_bss(f, V1, NIR_BSS_HEAP_PTR);
     nir_bss(f, V0, NIR_BSS_SIZE - remaining);
     nir_st64(f, V1, 0, V0);
-    nir_imm(f, V0, (int64_t)size);
-    nir_arg(f, 0, V0);
-    nir_call(f, V0, m.rt_id[NRT_ALLOC], 1);
+    if (argc == 6 && (!strcmp(argv[5], "array") || !strcmp(argv[5], "gap"))) {
+        if (size != 5 && size != 9) return 2;
+        probe_growth(&m, f, !strcmp(argv[5], "gap"), (int)size);
+    } else {
+        nir_imm(f, V0, (int64_t)size);
+        nir_arg(f, 0, V0);
+        nir_call(f, V0, m.rt_id[argc == 6 ? NRT_ARR_NEW : NRT_ALLOC], 1);
+    }
     nir_imm(f, V0, 0);
     nir_ret(f, V0);
     nir_optimize(&m);
