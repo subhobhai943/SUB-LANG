@@ -1,0 +1,7 @@
+/build/
+*.jks
+*.apk
+
+# Keep app sources despite repository-wide generated Java rules.
+!src/*.java
+!tests/*.java

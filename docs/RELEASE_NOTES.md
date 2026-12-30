@@ -1,5 +1,30 @@
 # Release Notes
 
+## v1.0.13-alpha
+
+This is a prerelease. The command-line tools report the numeric version `1.0.13`. Use `v1.0.12` for the stable channel.
+
+### SUB Pocket for Android
+
+Install **SUB-Pocket-v1.0.13-alpha.apk** from the release assets to edit and run SUB programs offline without Termux. Android 9 or newer is required. The signed APK includes ARMv7, ARM64 and x86-64 interpreters, the standard library, an editor, an interactive console and examples. Tap Run to try the greeting, or select Examples → Ask a question to try `input()`.
+
+SUB Pocket runs one source file at a time. It does not compile APKs or bundle external language runtimes. Run only trusted programs. The release app keeps its own draft. If you used the debug prototype, export your draft with Save as and open it in the release app.
+
+### Compatibility changes
+
+- `exec()` requires a literal shell command. Use `exec_argv(["git", "status", "--", filename])` for dynamic arguments. The bundled package manager has been updated.
+- HTTP clients follow redirects only to HTTPS. Desktop compiler output permissions are set on the open file.
+- The VM and assembly target evaluate range bounds before binding the loop variable. Assigning to that variable leaves the loop counter unchanged.
+
+### Runtime and tooling
+
+- The interpreter releases deep container graphs iteratively and skips unnecessary cycle scans for temporary containers.
+- Windows and macOS gain direct native targets and line input. Some desktop targets remain experimental.
+- CSS preserves nested conditions, parent selectors and numeric shorthand units. Linux x86-64 assembly supports interactive input.
+- Python, JavaScript, TypeScript and Ruby output more closely matches SUB for logical expressions and nested loops.
+- The VS Code extension and language server offer spelling fixes and Unicode-aware diagnostics.
+
+
 ## v1.0.12-beta
 
 Pre-release beta of SUB v1.0.12 bundling **`subpkg`**, the official SUB package manager, alongside `sub`, `subc`, and `subi` across every installer and platform package.

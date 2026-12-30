@@ -1,6 +1,13 @@
 # Running SUB on Android
 
-SUB runs on Android through **three distinct paths** depending on whether you are building a standalone CLI/tool binary, an Android UI app (APK/AAB), or running SUB directly on-device inside Termux.
+## Run SUB on your phone without Termux
+
+[SUB Pocket](../../android/README.md) is an offline editor and interpreter
+for Android 9 and later. Install the APK, open **SUB Pocket** and tap **Run**.
+Use **Open** and **Save as** for `.sb` files. The console supports `input()`
+and shows errors from the real SUB interpreter.
+
+The sections below cover other workflows for developers.
 
 ---
 
@@ -96,10 +103,10 @@ make CC=clang all
 
 ---
 
-## 4. Embedding the SUB Interpreter/VM in an Android App via JNI
+## 4. Embedding the interpreter
 
-If you want your Android app to **run user-written `.sb` scripts dynamically at runtime** (e.g., an on-device SUB IDE, scripting engine, or educational coding app):
-
-1. Add `src/core/lexer.c`, `src/core/parser_enhanced.c`, `src/core/semantic.c`, `src/core/type_system.c`, `src/core/module.c`, `src/core/interpreter.c`, `src/core/vm.c`, `src/core/utils.c` to an Android Studio CMake (`CMakeLists.txt`) library (`libsub_vm.so`).
-2. Expose a thin JNI bridge (`evalSub(code: String): String`) that redirects stdout to a buffer and calls the SUB bytecode VM.
-3. Because the SUB core is pure portable C11 with zero external library dependencies beyond `libm`, it compiles cleanly across all Android NDK ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`).
+The [SUB Pocket sources](../../android/src/) show how to run the interpreter
+as a separate process. The [build script](../../android/build.sh) compiles
+`subi` for each selected Android ABI and packages it with the standard library.
+The editor streams output and passes each submitted input line to the child
+process, so a SUB program calling `exit()` leaves the editor running.

@@ -15,7 +15,7 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" />
   </a>
-  <img src="https://img.shields.io/badge/version-1.0.12-brightgreen" alt="Version 1.0.12" />
+  <img src="https://img.shields.io/badge/version-1.0.13--alpha-blue" alt="Version 1.0.13-alpha" />
   <img src="https://img.shields.io/badge/transpiles%20to-13%20languages-orange" alt="Transpiles to 13 languages" />
 </p>
 
@@ -25,6 +25,8 @@
 
 ---
 
+> **v1.0.13-alpha** introduces [SUB Pocket](android/README.md), an offline Android editor and interpreter. This prerelease also improves cycle collection, desktop native targets, and the CSS and assembly transpilers. See the [release notes](docs/RELEASE_NOTES.md) before upgrading programs that use `exec()`.
+>
 > **v1.0.12** — Zero-GCC static ELF native compilation across six CPU architectures (`x86_64`, `aarch64`, `arm32`, `riscv64`, `riscv32`, `x86`), a retargetable NIR optimizer with dead-code tree-shaking (62%–88% smaller cross binaries), x86-64 register allocation and runtime optimizations (1.3x–10x faster native binaries), and a computed-goto bytecode VM for `subi`.
 >
 > **v1.0.10** — FreeBSD joins the family: a native pkg(8) package built on a real FreeBSD VM, plus a plain FreeBSD archive for the universal installer. Installers for every supported platform: a branded Windows `.msi` with a licence page, `.deb` and `.rpm` packages for Linux, macOS `.pkg`, FreeBSD pkg, Arch PKGBUILD, Alpine APKBUILD, AppImage, and a universal `curl | sh` installer. All of them put the tools on your `PATH`, install the standard library where `import` finds it, ship `man` pages, and give `.sb` files an icon.
@@ -318,7 +320,11 @@ linker or C compiler.
 | Windows | `x86_64-windows` |
 | Android | `x86_64-android`, `x86-android`, `aarch64-android`, `arm32-android`, experimental `riscv64-android` |
 
-Android output is a static command-line ELF executable. The experimental
+To write and run `.sb` files directly on a phone without Termux, use
+[SUB Pocket](android/README.md). It bundles the interpreter, an editor,
+the standard library and an interactive console in one Android app.
+
+The Android output of `subc --target` is a static command-line ELF executable. The experimental
 RISC-V target has been tested under CPU emulation only. See
 [embedded targets](docs/EMBEDDED.md) for direct WebAssembly, native Mach-O, COFF and BSD/Linux ELF objects, Windows console linking and optional TLS, database and FFI bindings.
 `--via-c` is host-only and cannot be combined with `--target` or `--native`.
@@ -384,7 +390,7 @@ and redo history.
 All three tools accept `--help` and `--version`:
 
 ```bash
-./sub --version     # sub 1.0.12
+./sub --version     # sub 1.0.13
 ./subc --help
 ./subi --help
 ```

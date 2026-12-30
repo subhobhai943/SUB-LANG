@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.sublang.pocket" android:versionCode="1001301" android:versionName="1.0.13-alpha">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
+    <application android:label="SUB Pocket" android:icon="@drawable/sub"
+        android:theme="@style/Pocket" android:allowBackup="false"
+        android:extractNativeLibs="true" android:usesCleartextTraffic="false">
+        <activity android:name="dev.sublang.pocket.Editor" android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize|stateAlwaysHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

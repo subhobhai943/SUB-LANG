@@ -1,6 +1,6 @@
 {
   "name": "sub-lang-web",
-  "version": "1.0.12",
+  "version": "1.0.13-alpha",
   "private": true,
   "description": "Local preview server and validation scripts for the SUB Programming Language website",
   "scripts": {

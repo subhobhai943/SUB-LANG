@@ -284,6 +284,10 @@ static void *run_repl_thread(void *arg) {
 }
 
 int main(int argc, char *argv[]) {
+#ifdef __ANDROID__
+    /* The Android editor reads stdout through a pipe while the program runs. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
     sub_console_init_utf8();
     if (argc < 2) {
         return interp_run_on_big_stack(run_repl_thread, NULL);
