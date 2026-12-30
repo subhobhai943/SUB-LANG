@@ -78,21 +78,29 @@ The PE test runner measures reservation counts and simulates failed allocations
 and releases. The Windows x64 host suite also runs compiled programs that
 stay inside one block and programs that cross multiple 64 MiB blocks.
 
-## Function-local storage reuse
+## Reusing temporary storage in functions and loops
 
 The direct x86-64 and standalone NIR emitters share a
 conservative escape analysis in `src/native/native_lifetime.h`. For an eligible
-function they save the allocation cursor after receiving its
-arguments, then restore the cursor and clear the released range after computing
-the numeric return value. A local numeric array and its local aliases share
+function they save the allocation cursor on entry, then restore it and clear
+the released range on a numeric return, a bare `return` or a fallthrough.
+A local numeric array and its local aliases share
 one lifetime. This preserves reference semantics and needs no runtime GC.
 The fixed arenas reuse their pages within the process.
 
 The analysis accepts straight-line code, early returns and
 `if`/`elif`/`else` branches. Each branch starts with the same bindings.
 Paths that rejoin must preserve the type and owner of every incoming binding.
-Branch-local names go out of scope at the join. All paths through the
-function must return a number. If any path fails, the function opts out.
+Branch-local names go out of scope at the join. The synchronous builtins
+`print`, `show` and `println` can consume local objects and temporary formatting
+strings. A program that redefines one of the recognized builtins opts out.
+
+The compiler can check a loop independently at the top level or inside a
+function that returns a reference or calls unknown code elsewhere. In that
+case, only numeric bindings may cross into the loop from the surrounding
+scope. An explicit return inside such a loop prevents independent reuse.
+For example, a function can keep a result array alive, sum numbers from
+temporary arrays inside a loop, then update and return its result array.
 
 Eligible `for` loops over `range` save the arena position after evaluating
 the bounds. Each iteration restores it at the step, including on `continue`.
@@ -115,16 +123,16 @@ even through a nested object. A local field may receive a replacement number
 or string of the same kind. Numeric array elements can be updated in place.
 
 Growing an outer array could leave its buffer pointing into reclaimed space.
-A push through any alias of that array disables reuse for the whole function.
+A push through any alias of that array prevents reclaiming the loop's storage.
 The same rule applies to writes through an outer object, including an alias
 stored in a field of a newly created object.
 
 Returning an array, object or string, writing through a caller-owned reference or
-using an unknown call disables this optimization.
+using an unknown call prevents whole-function reclamation.
 The analysis also declines shadowing, dynamic object keys, changes of field
-type, more than 64 simultaneous bindings or more than 128 tracked fields.
-No general ownership or
-borrow checker is implied. An exception that bypasses a return cannot trigger
+type, more than 64 simultaneous local bindings, more than 64 allocating loops
+in one plan or more than 128 tracked fields. These limits affect optimization
+only. An exception that bypasses a return cannot trigger
 early reuse. Its storage remains allocated.
 
 Run `python3 tests/test_native_lifetime.py` on x86-64 Linux to compare peak

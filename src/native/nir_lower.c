@@ -714,8 +714,9 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
         return 1;
     }
     if (is_print_builtin(name)) {
+        int one_line = !strcmp(name, "println");
         for (int i = 0; i < n->child_count; i++) {
-            if (i > 0) {
+            if (one_line && i > 0) {
                 nir_rodata(L->F, V0, nir_intern_str(L->M, " "));
                 call_rt1(L, NRT_PUTS, V0, V0);
             }
@@ -732,10 +733,12 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
             } else {
                 emit_convert(L, at, TYPE_STRING);
             }
+            call_rt1(L, one_line ? NRT_PUTS : NRT_PUTSN, V0, V0);
+        }
+        if (one_line) {
+            nir_rodata(L->F, V0, nir_intern_str(L->M, "\n"));
             call_rt1(L, NRT_PUTS, V0, V0);
         }
-        nir_rodata(L->F, V0, nir_intern_str(L->M, "\n"));
-        call_rt1(L, NRT_PUTS, V0, V0);
         nir_imm(L->F, V0, 0);
         *out_t = TYPE_VOID;
         return 1;
@@ -1594,8 +1597,22 @@ static int save_scratch(LowerCtx *L) {
     return saved;
 }
 
+static int scratch_builtins(LowerCtx *L) {
+    return !L->object && !fn_find(L, "len") && !fn_find(L, "push") &&
+           !fn_find(L, "append") && !fn_find(L, "str") && !fn_find(L, "print") &&
+           !fn_find(L, "println") && !fn_find(L, "show");
+}
+
+static DataType scratch_outer_type(void *ctx, const char *name) {
+    NVar *v = loc_find(ctx, name);
+    return v ? v->type : TYPE_UNKNOWN;
+}
+
 static int loop_scratch(LowerCtx *L, const ASTNode *loop) {
-    if (L->arena_mark && life_loop_allocates(&L->lifetime, loop)) return save_scratch(L);
+    if (life_loop_allocates(&L->lifetime, loop) ||
+        (!L->arena_mark && scratch_builtins(L) &&
+         native_scratch_loop(loop, L->classes, L->nclasses, &L->lifetime, scratch_outer_type, L)))
+        return save_scratch(L);
     return 0;
 }
 
@@ -1998,8 +2015,8 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
             nir_st_loc(L->F, s_end, V0);
 
             /* Bounds see the enclosing scope, even when the counter shadows it. */
-            loc_bind_slot(L, n->value ? n->value : "i", slot, TYPE_INT, TYPE_INT);
             int iteration_mark = loop_scratch(L, n);
+            loc_bind_slot(L, n->value ? n->value : "i", slot, TYPE_INT, TYPE_INT);
             int L_top = nir_new_label(L->F), L_step = nir_new_label(L->F), L_end = nir_new_label(L->F);
             NLoop loop = { L->loop, L_end, L_step };
             L->loop = &loop;
@@ -2401,6 +2418,7 @@ static void lower_user_func(LowerCtx *L, NFn *fn) {
     L->F = &L->M->funcs[fn->fn_id];
     L->ret_type = fn->ret_type;
     L->nlocs = 0;
+    L->lifetime.count = 0;
 
     ASTNode *n = fn->node;
     ASTNode *prev_fn = infer_enter_function(n);
@@ -2413,14 +2431,14 @@ static void lower_user_func(LowerCtx *L, NFn *fn) {
     }
 
     if (!try_lower_recursive_binadd_nir(L, fn)) {
-        if (!L->object && !fn_find(L, "len") && !fn_find(L, "push") &&
-            !fn_find(L, "append") && !fn_find(L, "str") &&
-            native_scratch_scope(n, fn->ret_type, L->classes, L->nclasses, &L->lifetime)) {
-            L->arena_mark = save_scratch(L);
-        }
+        LifeFlow flow = scratch_builtins(L)
+            ? native_scratch_scope(n, fn->ret_type, L->classes, L->nclasses, &L->lifetime)
+            : LIFE_INVALID;
+        if (flow) L->arena_mark = save_scratch(L);
         gen_block(L, n->body);
-        L->arena_mark = 0;
         nir_imm(L->F, V0, 0);
+        if (flow == LIFE_NEXT) release_scratch(L, L->arena_mark);
+        L->arena_mark = 0;
         nir_ret(L->F, V0);
     }
     infer_enter_function(prev_fn);
@@ -2464,6 +2482,7 @@ static int lower_program(ASTNode *program, NirModule *m, int packed_f64, int obj
         L.F = &m->funcs[m->entry_func];
         L.ret_type = TYPE_INT;
         L.nlocs = 0;
+        L.lifetime.count = 0;
         if (program->child_count > 0) {
             for (int i = 0; i < program->child_count && !m->failed; i++)
                 gen_stmt(&L, program->children[i]);

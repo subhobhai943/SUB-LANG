@@ -66,3 +66,56 @@ println(nesting(rounds))
 println(scan(0))
 println(count_first(0))
 println(finder(0))
+
+# The array returned by this function must outlive its temporary loop values.
+fn saved_result(n) {
+    let live = [7, 8]
+    let points = 0
+    for i in range(n) {
+        let piece = [i, 2]
+        let alias = piece
+        points += alias[1]
+    }
+    live[1] = points
+    return live
+}
+
+let passes = rounds
+let held = saved_result(passes)
+let top_sum = 0
+for idx in range(passes) {
+    let row = {n: idx, values: [1, 2, 3]}
+    let label = "r" + str(row.n)
+    if len(label) > 1 {
+        top_sum += row.values[2]
+    }
+}
+let cursor = 0
+while cursor < passes && len(str(cursor)) > 0 {
+    let step = [cursor, 1]
+    cursor += step[1]
+    if cursor % 2 == 0 {
+        continue
+    }
+    top_sum += 1
+}
+do {
+    let chunk = {part: 2}
+    top_sum += chunk.part
+    cursor -= 1
+} while (cursor > 0)
+println(top_sum)
+# Printing the array itself builds a string whose size depends on the digit count.
+println(held[0])
+println(held[1])
+
+# These references survive the loop, including the value stored through an alias.
+let capture = {note: "before"}
+let other = capture
+let text = "before"
+for idx in range(3) {
+    other.note = "mark:" + str(idx)
+    text = "value:" + str(idx)
+}
+println(capture.note)
+println(text)

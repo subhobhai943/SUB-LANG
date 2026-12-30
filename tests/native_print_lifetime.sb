@@ -1,0 +1,21 @@
+# Both bare return and fallthrough release temporary arrays and strings.
+fn observe(n) {
+    let pair = [n, 6]
+    let label = "id" + str(pair[0])
+    if n == 0 {
+        print("first", pair[1])
+        show(label, n)
+        return
+    }
+    if n < 0 {
+        println(label, pair[1])
+    }
+}
+let reports = 20
+for sample in range(reports) {
+    observe(sample)
+}
+observe(-1)
+print()
+show()
+println()

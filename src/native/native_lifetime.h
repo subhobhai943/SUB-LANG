@@ -2,6 +2,7 @@
 #define SUB_NATIVE_LIFETIME_H
 
 #include "sub_compiler.h"
+#include "codegen_infer.h"
 #include <string.h>
 
 /* Both direct emitters use the same conservative escape analysis. Function
@@ -45,6 +46,8 @@ static int life_loop_allocates(const LifePlan *plan, const ASTNode *loop) {
     return 0;
 }
 
+typedef DataType (*LifeOuterType)(void *ctx, const char *name);
+
 typedef struct {
     LifeBinding names[64];
     LifeField fields[128];
@@ -52,13 +55,23 @@ typedef struct {
     int nclasses;
     LifeMark mark;
     LifePlan *plan;
+    LifeOuterType outer_type;
+    void *outer_ctx;
     int allocations;
 } LifeScope;
 
+static int life_numeric(DataType type) {
+    return type == TYPE_INT || type == TYPE_FLOAT || type == TYPE_BOOL;
+}
+
 static LifeValue life_lookup(const LifeScope *s, const char *name) {
-    if (name)
-        for (int i = 0; i < s->mark.names; ++i)
-            if (!strcmp(name, s->names[i].name)) return s->names[i].value;
+    if (!name) return (LifeValue){0};
+    for (int i = 0; i < s->mark.names; ++i)
+        if (!strcmp(name, s->names[i].name)) return s->names[i].value;
+    /* An isolated loop may carry scalar counters across its boundary.
+       Never infer ownership of an external reference from its name. */
+    if (s->outer_type && life_numeric(s->outer_type(s->outer_ctx, name)))
+        return (LifeValue){LIFE_NUMBER, 0, NULL};
     return (LifeValue){0};
 }
 
@@ -67,10 +80,6 @@ static int life_bind(LifeScope *s, const char *name, LifeValue value) {
         s->mark.names == (int)(sizeof(s->names) / sizeof(s->names[0]))) return 0;
     s->names[s->mark.names++] = (LifeBinding){name, value};
     return 1;
-}
-
-static int life_numeric(DataType type) {
-    return type == TYPE_INT || type == TYPE_FLOAT || type == TYPE_BOOL;
 }
 
 static int life_matches(DataType type, LifeKind kind) {
@@ -296,6 +305,14 @@ static LifeFlow life_block(LifeScope *s, const ASTNode *b) {
             LifeValue value = life_expr(s, st->right);
             if (!life_matches(st->data_type, value.kind) || !life_bind(s, st->value, value))
                 return LIFE_INVALID;
+        } else if (st->type == AST_CALL_EXPR && is_print_builtin(st->value)) {
+            /* Builtin output consumes its arguments synchronously. Formatting
+               scalars and containers can allocate temporary strings. */
+            for (int i = 0; i < st->child_count; i++) {
+                LifeValue arg = life_expr(s, st->children[i]);
+                if (!arg.kind) return LIFE_INVALID;
+                if (arg.kind != LIFE_STRING) s->allocations++;
+            }
         } else if (st->type == AST_CALL_EXPR && st->value &&
                    (!strcmp(st->value, "push") || !strcmp(st->value, "append"))) {
             if (st->child_count != 2) return LIFE_INVALID;
@@ -315,8 +332,10 @@ static LifeFlow life_block(LifeScope *s, const ASTNode *b) {
             if (!s->mark.depth) return LIFE_INVALID;
             flow = LIFE_STOP;
         } else if (st->type == AST_RETURN_STMT) {
+            /* Only a whole-function region has a cleanup at return. */
+            if (s->outer_type) return LIFE_INVALID;
             const ASTNode *v = st->right ? st->right : st->left ? st->left : st->body;
-            if (life_expr(s, v).kind != LIFE_NUMBER) return LIFE_INVALID;
+            if (v && life_expr(s, v).kind != LIFE_NUMBER) return LIFE_INVALID;
             flow = LIFE_STOP;
         } else return LIFE_INVALID;
     }
@@ -324,19 +343,41 @@ static LifeFlow life_block(LifeScope *s, const ASTNode *b) {
     return b->child_count && index != b->child_count ? LIFE_INVALID : flow;
 }
 
-static int native_scratch_scope(const ASTNode *fn, DataType result,
-                                ASTNode *const *classes, int nclasses, LifePlan *plan) {
-    if (!fn || !fn->body || !life_numeric(result)) return 0;
+/* A loop can qualify even if its enclosing function returns a reference
+   or calls unknown code elsewhere. Commit the plan only after checking the
+   entire loop, including any nested loops that borrow its local objects. */
+static int native_scratch_loop(const ASTNode *loop, ASTNode *const *classes,
+                               int nclasses, LifePlan *plan, LifeOuterType outer_type,
+                               void *outer_ctx) {
+    LifePlan candidate = {0};
     LifeScope s = {0};
+    s.plan = &candidate;
+    s.classes = classes;
+    s.nclasses = nclasses;
+    s.outer_type = outer_type;
+    s.outer_ctx = outer_ctx;
+    if (!life_loop(&s, loop) || !candidate.count) return 0;
+    *plan = candidate;
+    return 1;
+}
+
+static LifeFlow native_scratch_scope(const ASTNode *fn, DataType result,
+                                     ASTNode *const *classes, int nclasses, LifePlan *plan) {
     plan->count = 0;
-    s.plan = plan;
+    if (!fn || !fn->body || !life_numeric(result)) return LIFE_INVALID;
+    LifeScope s = {0};
+    LifePlan candidate = {0};
+    s.plan = &candidate;
     s.classes = classes;
     s.nclasses = nclasses;
     for (int i = 0; i < fn->child_count; i++) {
         const ASTNode *p = fn->children[i];
         if (!p || !life_numeric(p->data_type) ||
-            !life_bind(&s, p->value, (LifeValue){LIFE_NUMBER, 0, NULL})) return 0;
+            !life_bind(&s, p->value, (LifeValue){LIFE_NUMBER, 0, NULL})) return LIFE_INVALID;
     }
-    return life_block(&s, fn->body) == LIFE_STOP && s.allocations;
+    LifeFlow flow = life_block(&s, fn->body);
+    if (!flow || !s.allocations) return LIFE_INVALID;
+    *plan = candidate;
+    return flow;
 }
 #endif

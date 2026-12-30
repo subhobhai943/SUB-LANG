@@ -3632,8 +3632,23 @@ static void release_scratch(ScratchMark mark) {
     here(done);
 }
 
+static int scratch_builtins(void) {
+    return !fn_find("len") && !fn_find("push") && !fn_find("append") && !fn_find("str") &&
+           !fn_find("print") && !fn_find("println") && !fn_find("show");
+}
+
+static DataType scratch_outer_type(void *ctx, const char *name) {
+    (void)ctx;
+    Local *v = loc_find(name);
+    return v ? v->type : TYPE_UNKNOWN;
+}
+
 static ScratchMark loop_scratch(const ASTNode *n) {
-    if (F.arena_mark.active && life_loop_allocates(&F.lifetime, n)) return save_scratch();
+    if (life_loop_allocates(&F.lifetime, n) ||
+        (!F.arena_mark.active && scratch_builtins() &&
+         native_scratch_loop(n, g_native_classes, g_native_class_count, &F.lifetime,
+                             scratch_outer_type, NULL)))
+        return save_scratch();
     return (ScratchMark){0};
 }
 
@@ -3860,11 +3875,10 @@ static void gen_for(ASTNode *n) {
         e_mov_mem_r(T, RBP, disp(end_slot), RAX);
         e_pop(T, RAX);
     }
+    /* The mark sees the enclosing bindings and leaves the start in RAX. */
+    ScratchMark iteration_mark = loop_scratch(n);
     int v_idx = F.nloc;
     var_store(loc_declare(n->value ? n->value : "i", TYPE_INT), RAX);
-
-    /* Capture once before the back edge. Enclosing buffers remain live. */
-    ScratchMark iteration_mark = loop_scratch(n);
     LoopCtx lc; loop_enter(&lc);
     size_t top = C->text.len;
     if (F.locals[v_idx].reg >= 0 && end_is_const) {
@@ -4838,8 +4852,7 @@ static void emit_function(ASTNode *fn, const char *name) {
     for (int i = 0; i < F.nsaved; i++) e_push(T, CALLEE_REGS[i]);
     size_t frame_site = e_sub_r_imm32_patch(T, RSP);
 
-    if (!fn_find("len") && !fn_find("push") &&
-        !fn_find("append") && !fn_find("str") &&
+    if (scratch_builtins() &&
         native_scratch_scope(fn, ret, g_native_classes, g_native_class_count, &F.lifetime)) {
         F.arena_mark = save_scratch();
     }
