@@ -364,6 +364,23 @@ Executes SUB source code on the fly:
 ./subi
 ```
 
+**Interpreter memory management**
+
+`subi` releases arrays and objects when their last reference disappears.
+It uses an iterative cleanup loop for nested containers and a separate
+collector for cycles. The collector also follows references held by undo
+and redo history.
+
+- `gc_stats()` returns `tracked`, `collections`, `freed` and `threshold`.
+  The freed count covers containers reclaimed by cycle collection.
+- `gc_collect()` runs a collection and returns the number of containers reclaimed.
+- `gc_threshold(n)` returns the previous setting. Zero disables automatic
+  scans. With a positive setting, the scan interval uses the larger of
+  the setting (default 4096) and half the tracked container count.
+  Short-lived containers released before a scan no longer count toward
+  that threshold. A scan still runs after eight times that many allocations
+  so older unreachable cycles can be reclaimed.
+
 All three tools accept `--help` and `--version`:
 
 ```bash

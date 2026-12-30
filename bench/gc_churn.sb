@@ -1,0 +1,17 @@
+# Retain a graph while allocating short-lived scratch arrays.
+let keep = []
+let i = 0
+while i < 20000 {
+    push(keep, [i])
+    i = i + 1
+}
+gc_collect()
+let j = 0
+let sum = 0
+while j < 500000 {
+    let scratch = [j]
+    sum = sum + scratch[0]
+    j = j + 1
+}
+println(gc_stats().collections)
+println(sum + keep[19999][0])

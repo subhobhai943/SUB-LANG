@@ -551,23 +551,12 @@ static void guards_free_list(SubGuard *g) {
 
 static inline SubGcHeader *gc_val_header(SubVal v);
 
-static void timeline_free_internal(SubTimeline *tl, int gc_sweep) {
+static void timeline_free_internal(SubTimeline *tl) {
     if (!tl) return;
     for (int i = 0; i < tl->count; i++) {
         free(tl->entries[i].key);
-        SubVal b = tl->entries[i].before;
-        SubVal a = tl->entries[i].after;
-        if (gc_sweep) {
-            SubGcHeader *bh = gc_val_header(b);
-            if (bh && bh->mark == 2) provenance_release(b.provenance);
-            else val_free(b);
-            SubGcHeader *ah = gc_val_header(a);
-            if (ah && ah->mark == 2) provenance_release(a.provenance);
-            else val_free(a);
-        } else {
-            val_free(b);
-            val_free(a);
-        }
+        val_free(tl->entries[i].before);
+        val_free(tl->entries[i].after);
     }
     free(tl->entries);
     free(tl);
@@ -583,16 +572,16 @@ static void timeline_free_internal(SubTimeline *tl, int gc_sweep) {
      1. Copy refcount -> gc_refs for every tracked container.
      2. Subtract all internal container-to-container edges.
      3. Any container with gc_refs > 0 has an external root (local/global
-        Env, VM operand stack, or C temporary). BFS-mark all reachable
+        Env, VM operand stack, or C temporary). Mark all reachable
         containers from those roots.
      4. Unlink and safely free all unmarked (provably unreachable) cyclic
         containers, releasing non-cycle children normally.
    ================================================================ */
 
 static SubGcHeader *g_gc_head = NULL;
-static SubGcHeader *g_gc_tail = NULL;
 static long long    g_gc_tracked = 0;
 static long long    g_gc_allocs_since_collect = 0;
+static long long    g_gc_new_tracked = 0;
 static long long    g_gc_threshold = 4096;
 static long long    g_gc_collections = 0;
 static long long    g_gc_total_freed = 0;
@@ -608,20 +597,21 @@ static void gc_track(SubGcHeader *h, SubGcKind kind) {
     h->prev     = NULL;
     h->next     = g_gc_head;
     if (g_gc_head) g_gc_head->prev = h;
-    else           g_gc_tail = h;
     g_gc_head = h;
     g_gc_tracked++;
     g_gc_allocs_since_collect++;
+    g_gc_new_tracked++;
 }
 
 static void gc_untrack(SubGcHeader *h) {
     if (h->prev) h->prev->next = h->next;
     else if (g_gc_head == h) g_gc_head = h->next;
     if (h->next) h->next->prev = h->prev;
-    else if (g_gc_tail == h) g_gc_tail = h->prev;
     h->prev = NULL;
     h->next = NULL;
-    if (g_gc_tracked > 0) g_gc_tracked--;
+    /* Between collections only newly allocated containers have mark zero. */
+    if (!g_gc_in_progress && !h->mark) g_gc_new_tracked--;
+    g_gc_tracked--;
 }
 
 static void gc_maybe_collect(void) {
@@ -629,7 +619,9 @@ static void gc_maybe_collect(void) {
     long long eff = g_gc_threshold;
     long long half_live = g_gc_tracked / 2;
     if (half_live > eff) eff = half_live;
-    if (g_gc_allocs_since_collect >= eff) {
+    /* Discount scratch containers already freed by reference counting.
+       Still scan periodically for older cycles that lost their last root. */
+    if (g_gc_new_tracked >= eff || g_gc_allocs_since_collect / 8 >= eff) {
         gc_collect_internal();
     }
 }
@@ -640,10 +632,63 @@ static inline SubGcHeader *gc_val_header(SubVal v) {
     return NULL;
 }
 
+/* During marking, next preserves the tracked list. Borrow prev for the
+   work stack and restore it during sweep, before running any destructors. */
+static inline void gc_mark(SubGcHeader *h, SubGcHeader **work) {
+    if (!h || h->mark) return;
+    h->mark = 1;
+    h->prev = *work;
+    *work = h;
+}
+
+static inline void gc_edge(SubVal value, SubGcHeader **work) {
+    SubGcHeader *child = gc_val_header(value);
+    if (!child) return;
+    if (work) gc_mark(child, work);
+    else child->gc_refs--;
+}
+
+/* Both passes must visit exactly the same edges, including history. */
+static void gc_visit_children(SubGcHeader *h, SubGcHeader **work) {
+    if (h->kind == GC_KIND_ARRAY) {
+        SubArray *a = (SubArray *)h;
+        for (int i = 0; i < a->count; i++) gc_edge(a->items[i], work);
+    } else {
+        SubObject *o = (SubObject *)h;
+        for (int i = 0; i < o->count; i++) gc_edge(o->values[i], work);
+        if (o->timeline) {
+            for (int i = 0; i < o->timeline->count; i++) {
+                gc_edge(o->timeline->entries[i].before, work);
+                gc_edge(o->timeline->entries[i].after, work);
+            }
+        }
+    }
+}
+
+static void gc_release_contents(SubGcHeader *h) {
+    if (h->kind == GC_KIND_ARRAY) {
+        SubArray *a = (SubArray *)h;
+        for (int i = 0; i < a->count; i++) val_free(a->items[i]);
+        free(a->items);
+    } else {
+        SubObject *o = (SubObject *)h;
+        for (int i = 0; i < o->count; i++) {
+            free(o->keys[i]);
+            val_free(o->values[i]);
+        }
+        free(o->keys);
+        free(o->values);
+        sub_fast_map_free(o->index);
+        guards_free_list(o->guards);
+        timeline_free_internal(o->timeline);
+    }
+}
+
 static long long gc_collect_internal(void) {
     if (g_gc_in_progress) return 0;
     g_gc_in_progress = 1;
     g_gc_allocs_since_collect = 0;
+    g_gc_new_tracked = 0;
     g_gc_collections++;
 
     if (g_gc_tracked <= 0 || !g_gc_head) {
@@ -659,90 +704,31 @@ static long long gc_collect_internal(void) {
                          : ((SubObject *)h)->refcount;
     }
 
-    /* Pass 2: subtract internal container-to-container references */
-    for (SubGcHeader *h = g_gc_head; h; h = h->next) {
-        if (h->kind == GC_KIND_ARRAY) {
-            SubArray *a = (SubArray *)h;
-            for (int i = 0; i < a->count; i++) {
-                SubGcHeader *ch = gc_val_header(a->items[i]);
-                if (ch) ch->gc_refs--;
-            }
-        } else {
-            SubObject *o = (SubObject *)h;
-            for (int i = 0; i < o->count; i++) {
-                SubGcHeader *ch = gc_val_header(o->values[i]);
-                if (ch) ch->gc_refs--;
-            }
-            if (o->timeline) {
-                for (int i = 0; i < o->timeline->count; i++) {
-                    SubGcHeader *bh = gc_val_header(o->timeline->entries[i].before);
-                    if (bh) bh->gc_refs--;
-                    SubGcHeader *ah = gc_val_header(o->timeline->entries[i].after);
-                    if (ah) ah->gc_refs--;
-                }
-            }
-        }
+    /* Pass 2: subtract internal container references. */
+    for (SubGcHeader *h = g_gc_head; h; h = h->next)
+        gc_visit_children(h, NULL);
+
+    /* Pass 3: trace external roots without allocating a queue. */
+    SubGcHeader *work = NULL;
+    for (SubGcHeader *h = g_gc_head; h; h = h->next)
+        if (h->gc_refs > 0) gc_mark(h, &work);
+    while (work) {
+        SubGcHeader *cur = work;
+        work = cur->prev;
+        gc_visit_children(cur, &work);
     }
 
-    /* Pass 3: BFS from external roots (gc_refs > 0) */
-    SubGcHeader **queue = malloc((size_t)g_gc_tracked * sizeof(SubGcHeader *));
-    if (!queue) {
-        g_gc_in_progress = 0;
-        return 0;
-    }
-    size_t qh = 0, qt = 0;
-    for (SubGcHeader *h = g_gc_head; h; h = h->next) {
-        if (h->gc_refs > 0) {
-            h->mark = 1;
-            queue[qt++] = h;
-        }
-    }
-    while (qh < qt) {
-        SubGcHeader *cur = queue[qh++];
-        if (cur->kind == GC_KIND_ARRAY) {
-            SubArray *a = (SubArray *)cur;
-            for (int i = 0; i < a->count; i++) {
-                SubGcHeader *ch = gc_val_header(a->items[i]);
-                if (ch && ch->mark == 0) {
-                    ch->mark = 1;
-                    queue[qt++] = ch;
-                }
-            }
-        } else {
-            SubObject *o = (SubObject *)cur;
-            for (int i = 0; i < o->count; i++) {
-                SubGcHeader *ch = gc_val_header(o->values[i]);
-                if (ch && ch->mark == 0) {
-                    ch->mark = 1;
-                    queue[qt++] = ch;
-                }
-            }
-            if (o->timeline) {
-                for (int i = 0; i < o->timeline->count; i++) {
-                    SubGcHeader *bh = gc_val_header(o->timeline->entries[i].before);
-                    if (bh && bh->mark == 0) {
-                        bh->mark = 1;
-                        queue[qt++] = bh;
-                    }
-                    SubGcHeader *ah = gc_val_header(o->timeline->entries[i].after);
-                    if (ah && ah->mark == 0) {
-                        ah->mark = 1;
-                        queue[qt++] = ah;
-                    }
-                }
-            }
-        }
-    }
-    free(queue);
-
-    /* Pass 4: unlink unreachable cyclic containers into garbage list */
-    SubGcHeader *garbage = NULL;
+    /* Pass 4: rebuild back links and unlink unreachable containers. */
+    SubGcHeader *garbage = NULL, *prev = NULL;
     long long freed = 0;
     for (SubGcHeader *h = g_gc_head; h; ) {
         SubGcHeader *next = h->next;
-        if (h->mark == 0) {
+        h->prev = prev;
+        if (h->mark) {
+            prev = h;
+        } else {
             gc_untrack(h);
-            h->mark = 2; /* dying */
+            h->mark = 2;
             h->next = garbage;
             garbage = h;
             freed++;
@@ -750,49 +736,9 @@ static long long gc_collect_internal(void) {
         h = next;
     }
 
-    /* Pass 5a: break cycles & release non-garbage children safely */
-    for (SubGcHeader *h = garbage; h; h = h->next) {
-        if (h->kind == GC_KIND_ARRAY) {
-            SubArray *a = (SubArray *)h;
-            for (int i = 0; i < a->count; i++) {
-                SubVal child = a->items[i];
-                SubGcHeader *ch = gc_val_header(child);
-                if (ch && ch->mark == 2) {
-                    provenance_release(child.provenance);
-                } else {
-                    val_free(child);
-                }
-            }
-            free(a->items);
-            a->items = NULL;
-            a->count = 0;
-            a->capacity = 0;
-        } else {
-            SubObject *o = (SubObject *)h;
-            for (int i = 0; i < o->count; i++) {
-                free(o->keys[i]);
-                SubVal child = o->values[i];
-                SubGcHeader *ch = gc_val_header(child);
-                if (ch && ch->mark == 2) {
-                    provenance_release(child.provenance);
-                } else {
-                    val_free(child);
-                }
-            }
-            free(o->keys);
-            free(o->values);
-            sub_fast_map_free(o->index);
-            guards_free_list(o->guards);
-            timeline_free_internal(o->timeline, 1);
-            o->keys = NULL;
-            o->values = NULL;
-            o->index = NULL;
-            o->guards = NULL;
-            o->timeline = NULL;
-            o->count = 0;
-            o->capacity = 0;
-        }
-    }
+    /* Keep dying headers valid until val_free has seen every back edge. */
+    for (SubGcHeader *h = garbage; h; h = h->next)
+        gc_release_contents(h);
 
     /* Pass 5b: free the container structs themselves */
     for (SubGcHeader *h = garbage; h; ) {
@@ -832,6 +778,25 @@ static SubVal make_object_val(void) {
    Value Lifecycle
    ================================================================ */
 
+/* Zero-reference containers supply their own stack links. Nested val_free
+   calls enqueue children for the outermost release instead of recursing. */
+static void gc_release_container(SubGcHeader *h) {
+    static SubGcHeader *pending = NULL;
+    static int draining = 0;
+    gc_untrack(h);
+    h->next = pending;
+    pending = h;
+    if (draining) return;
+    draining = 1;
+    while (pending) {
+        SubGcHeader *cur = pending;
+        pending = cur->next;
+        gc_release_contents(cur);
+        free(cur);
+    }
+    draining = 0;
+}
+
 static void val_free(SubVal v) {
     provenance_release(v.provenance);
     switch (v.type) {
@@ -839,32 +804,12 @@ static void val_free(SubVal v) {
         free(v.sv);
         break;
     case VAL_ARRAY:
-        if (v.arr) {
-            if (v.arr->gc.mark == 2) break;
-            if (--v.arr->refcount > 0) break;
-            gc_untrack(&v.arr->gc);
-            for (int i = 0; i < v.arr->count; i++)
-                val_free(v.arr->items[i]);
-            free(v.arr->items);
-            free(v.arr);
-        }
+        if (v.arr && v.arr->gc.mark != 2 && --v.arr->refcount == 0)
+            gc_release_container(&v.arr->gc);
         break;
     case VAL_OBJECT:
-        if (v.obj) {
-            if (v.obj->gc.mark == 2) break;
-            if (--v.obj->refcount > 0) break;
-            gc_untrack(&v.obj->gc);
-            for (int i = 0; i < v.obj->count; i++) {
-                free(v.obj->keys[i]);
-                val_free(v.obj->values[i]);
-            }
-            free(v.obj->keys);
-            free(v.obj->values);
-            sub_fast_map_free(v.obj->index);
-            guards_free_list(v.obj->guards);
-            timeline_free_internal(v.obj->timeline, 0);
-            free(v.obj);
-        }
+        if (v.obj && v.obj->gc.mark != 2 && --v.obj->refcount == 0)
+            gc_release_container(&v.obj->gc);
         break;
     case VAL_FOREIGN:
         foreign_release(v.foreign);
@@ -6530,7 +6475,7 @@ static SubVal eval_inner(ASTNode *node, Env *env) {
                 for (int j = 0; j <= i; j++) {
                     val_free(targets[j]);
                     val_free(snaps[j]);
-                    timeline_free_internal(saved_tls[j], 0);
+                    timeline_free_internal(saved_tls[j]);
                 }
                 free(targets); free(snaps); free(saved_tls);
                 return NULL_VAL;
@@ -6540,7 +6485,7 @@ static SubVal eval_inner(ASTNode *node, Env *env) {
                 for (int j = 0; j <= i; j++) {
                     val_free(targets[j]);
                     val_free(snaps[j]);
-                    timeline_free_internal(saved_tls[j], 0);
+                    timeline_free_internal(saved_tls[j]);
                 }
                 free(targets); free(snaps); free(saved_tls);
                 raise_state_error("tx target must be an object or array");
@@ -6572,7 +6517,7 @@ static SubVal eval_inner(ASTNode *node, Env *env) {
                 restore_in_place(targets[i], snaps[i], 1);
                 if (targets[i].type == VAL_OBJECT && targets[i].obj) {
                     if (saved_tls[i] || targets[i].obj->timeline) {
-                        timeline_free_internal(targets[i].obj->timeline, 0);
+                        timeline_free_internal(targets[i].obj->timeline);
                         targets[i].obj->timeline = saved_tls[i];
                         saved_tls[i] = NULL;
                     }
@@ -6597,7 +6542,7 @@ static SubVal eval_inner(ASTNode *node, Env *env) {
         for (int i = 0; i < n; i++) {
             val_free(targets[i]);
             val_free(snaps[i]);
-            timeline_free_internal(saved_tls[i], 0);
+            timeline_free_internal(saved_tls[i]);
         }
         free(targets);
         free(snaps);

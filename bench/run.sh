@@ -38,6 +38,7 @@ declare -a BENCHS=(
     "loop20m:bench/loop20m.sb"
     "string_ops:bench/string_ops.sb"
     "array_ops:bench/array_ops.sb"
+    "gc_churn:bench/gc_churn.sb"
     "object_ops:bench/object_ops.sb"
     "func_calls:bench/func_calls.sb"
 )

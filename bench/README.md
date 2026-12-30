@@ -13,6 +13,7 @@ measure interpreter performance and guide optimization efforts.
 | loop20m | `bench/loop20m.sb` | 20M-iteration arithmetic loop - per-iteration overhead |
 | string_ops | `bench/string_ops.sb` | String concat/split/join - string allocation overhead |
 | array_ops | `bench/array_ops.sb` | Array push/index - array growth and bounds checking |
+| gc_churn | `bench/gc_churn.sb` | Short-lived arrays alongside a retained graph of 20,000 arrays |
 | object_ops | `bench/object_ops.sb` | Object field read/write - property lookup overhead |
 | func_calls | `bench/func_calls.sb` | Many small function calls - call/return overhead |
 | string_leak | `bench/string_leak.sb` | String concat in a loop - memory leak detection |

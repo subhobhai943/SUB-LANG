@@ -111,4 +111,56 @@ let final_freed = gc_collect()
 assert_true(final_freed >= 2, "live ring should be reclaimed once unreferenced")
 assert_true(tracked_now() == 0, "all containers should be freed at end")
 
+# 7. A deep chain should release iteratively, preserving a shared leaf.
+let saved = gc_threshold(0)
+let leaf = {label: "shared"}
+let chain = [leaf, leaf]
+let depth = 0
+while depth < 60000 {
+    chain = [chain]
+    depth = depth + 1
+}
+assert_true(gc_collect() == 0, "rooted chain must survive collection")
+chain = null
+assert_true(tracked_now() == 1 && leaf.label == "shared", "release chain but keep its shared leaf")
+leaf = null
+assert_true(tracked_now() == 0, "last leaf reference releases immediately")
+
+# 8. Short-lived allocations should not trigger a scan at every threshold.
+# An older cycle must still be discovered when only scratch values follow.
+let ring = []
+push(ring, ring)
+gc_collect()
+ring = null
+gc_threshold(64)
+let scans = gc_stats().collections
+let j = 0
+while j < 160 {
+    let scratch = [j]
+    j = j + 1
+}
+assert_true(gc_stats().collections == scans, "skip early scans for temporary arrays")
+while j < 600 {
+    let scratch = [j]
+    j = j + 1
+}
+assert_true(gc_stats().collections > scans, "periodic scan still runs")
+assert_true(tracked_now() == 0, "periodic scan releases the old cycle")
+gc_threshold(saved)
+
+# 9. History is the only remaining path to a cycle.
+let journal = timeline({item: null})
+let item = {value: 42}
+item.parent = journal
+journal.item = item
+journal.item = null
+item = null
+assert_true(gc_collect() == 0, "reachable timeline must retain its entries")
+assert_true(undo(journal), "restore value from history")
+assert_true(journal.item.value == 42, "timeline child remains valid")
+assert_true(redo(journal), "return to the history-only edge")
+journal = null
+assert_true(gc_collect() == 2, "unreachable timeline cycle releases both containers")
+assert_true(tracked_now() == 0, "timeline collection leaves no containers")
+
 println("GC_TESTS_OK")
