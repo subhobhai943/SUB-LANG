@@ -73,12 +73,16 @@ static DataType g_literal_elem = TYPE_UNKNOWN;
 
 static const int CALLEE_REGS[5] = { RBX, R12, R13, R14, R15 };
 
+/* The cursor alone identifies a mark in a contiguous arena. Windows
+   also needs the identity of its current VirtualAlloc reservation. */
+typedef struct { int active, cursor, chunk; } ScratchMark;
+
 /* Current function being emitted. */
 static struct {
     Local   *locals; int nloc, cloc;
     int      nstack; /* active stack-allocated local slots */
     int      peak;   /* most stack slots live at once: what the frame must hold */
-    int      arena_mark; /* stack slot plus one if eligible for reclamation */
+    ScratchMark arena_mark;
     int      nsaved; /* callee-saved regs (0..5) saved in this function's prologue */
     uint8_t  reg_used;
     DataType ret_type;
@@ -3698,31 +3702,45 @@ static void gen_switch(ASTNode *n) {
     loop_leave(&lc, C->text.len, C->text.len);
 }
 
-static int save_scratch(void) {
-    int mark = loc_add_hidden("arena")->slot;
+static ScratchMark save_scratch(void) {
+    ScratchMark mark = {1, loc_add_hidden("arena")->slot, 0};
     nc_load_bss(C, R11, 0);
     e_mov_r_mem(T, R10, R11, 0);
-    e_mov_mem_r(T, RBP, disp(mark), R10);
-    return mark + 1;
+    e_mov_mem_r(T, RBP, disp(mark.cursor), R10);
+    if (C->os == X64_OS_WINDOWS) {
+        mark.chunk = loc_add_hidden("chunk")->slot;
+        e_mov_r_mem(T, R10, R11, WIN_BSS_HEAPBASE);
+        e_mov_mem_r(T, RBP, disp(mark.chunk), R10);
+    }
+    return mark;
 }
 
-static void release_scratch(int saved) {
-    int mark = saved - 1;
-    if (mark >= 0) {
-        /* Keep RAX intact and restore the zero-filled arena invariant. */
+static void release_scratch(ScratchMark mark) {
+    if (!mark.active) return;
+    /* Keep the result in RAX intact and restore zero-filled storage. */
+    nc_load_bss(C, R11, 0);
+    if (C->os == X64_OS_WINDOWS) {
+        e_mov_r_mem(T, RDI, RBP, disp(mark.chunk));
+        e_mov_r_mem(T, R10, R11, WIN_BSS_HEAPBASE);
+        e_cmp_r_r(T, R10, RDI);
+        size_t same_chunk = e_jcc(T, CC_E);
+        e_push(T, RAX);
+        nc_call_rt(C, RT_WIN_POP_CHUNKS);
+        e_pop(T, RAX);
         nc_load_bss(C, R11, 0);
-        e_mov_r_mem(T, R10, RBP, disp(mark));
-        e_mov_r_mem(T, RDX, R11, 0);
-        e_mov_mem_r(T, R11, 0, R10);
-        e_xor_r_r(T, RCX, RCX);
-        size_t loop = C->text.len;
-        e_cmp_r_r(T, R10, RDX);
-        size_t done = e_jcc(T, CC_AE);
-        e_mov_mem_r(T, R10, 0, RCX);
-        e_add_r_imm(T, R10, 8);
-        e_patch_rel32(T, e_jmp(T), loop);
-        here(done);
+        here(same_chunk);
     }
+    e_mov_r_mem(T, R10, RBP, disp(mark.cursor));
+    e_mov_r_mem(T, RDX, R11, 0);
+    e_mov_mem_r(T, R11, 0, R10);
+    e_xor_r_r(T, RCX, RCX);
+    size_t loop = C->text.len;
+    e_cmp_r_r(T, R10, RDX);
+    size_t done = e_jcc(T, CC_AE);
+    e_mov_mem_r(T, R10, 0, RCX);
+    e_add_r_imm(T, R10, 8);
+    e_patch_rel32(T, e_jmp(T), loop);
+    here(done);
 }
 
 static void gen_for(ASTNode *n) {
@@ -3864,7 +3882,7 @@ static void gen_for(ASTNode *n) {
     }
 
     /* Capture once before the back edge. Enclosing buffers remain live. */
-    int iteration_mark = F.arena_mark ? save_scratch() : 0;
+    ScratchMark iteration_mark = F.arena_mark.active ? save_scratch() : (ScratchMark){0};
     LoopCtx lc; loop_enter(&lc);
     size_t top = C->text.len;
     if (F.locals[v_idx].reg >= 0 && end_is_const) {
@@ -4847,8 +4865,7 @@ static void emit_function(ASTNode *fn, const char *name) {
     for (int i = 0; i < F.nsaved; i++) e_push(T, CALLEE_REGS[i]);
     size_t frame_site = e_sub_r_imm32_patch(T, RSP);
 
-    /* Windows x64 uses multiple VirtualAlloc chunks, not one arena. */
-    if (C->os != X64_OS_WINDOWS && !fn_find("len") && !fn_find("push") &&
+    if (!fn_find("len") && !fn_find("push") &&
         !fn_find("append") && !fn_find("str") &&
         native_scratch_scope(fn, ret, g_native_classes, g_native_class_count)) {
         F.arena_mark = save_scratch();
@@ -5045,11 +5062,17 @@ static int x64_native_compile_os(ASTNode *program, const char *out_path,
         e_mov_r_imm(T, R8, 0x3000);                    /* MEM_COMMIT | MEM_RESERVE */
         e_mov_r_imm(T, R9, 0x04);                      /* PAGE_READWRITE */
         nc_call_win(C, WIN_VIRTUAL_ALLOC);
-        nc_load_bss(C, R11, WIN_BSS_HEAPPTR);
-        e_mov_mem_r(T, R11, 0, RAX);
+        e_test_r_r(T, RAX, RAX);
+        size_t ready = e_jcc(T, CC_NE);
+        e_mov_r_imm(T, RCX, 70);
+        nc_call_win(C, WIN_EXIT_PROCESS);
+        here(ready);
+        nc_load_bss(C, R11, 0);
+        e_mov_mem_r(T, R11, WIN_BSS_HEAPBASE, RAX);
+        e_mov_mem_r(T, R11, WIN_BSS_HEAPPTR, RAX);
         e_mov_r_imm(T, RDX, WIN_HEAP_CHUNK_SIZE);
         e_add_r_r(T, RAX, RDX);
-        e_mov_mem_r(T, R11, 8, RAX);                   /* WIN_BSS_HEAPEND */
+        e_mov_mem_r(T, R11, WIN_BSS_HEAPEND, RAX);
 
         nc_call_fn(C, "__sub_main");
 

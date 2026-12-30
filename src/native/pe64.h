@@ -29,6 +29,7 @@
 #define WIN_BSS_STDOUT    0x0010u   /* HANDLE from GetStdHandle(-11)            */
 #define WIN_BSS_STDERR    0x0018u   /* HANDLE from GetStdHandle(-12)            */
 #define WIN_BSS_STDIN     0x0020u   /* HANDLE from GetStdHandle(-10)            */
+#define WIN_BSS_HEAPBASE  0x0028u   /* current VirtualAlloc reservation base    */
 #define WIN_BSS_SCRATCH   0x0040u   /* 256-byte scratch buffer                  */
 #define WIN_BSS_GLOBALS   0x0400u   /* 4096 * 8 = 32 KB SUB globals             */
 #define WIN_BSS_SIZE      0x10000u  /* 64 KB static BSS section                 */
@@ -43,6 +44,7 @@ typedef enum {
     WIN_WRITE_FILE,
     WIN_READ_FILE,
     WIN_VIRTUAL_ALLOC,
+    WIN_VIRTUAL_FREE,
     WIN_CREATE_FILE_A,
     WIN_CLOSE_HANDLE,
     WIN_GET_FILE_SIZE_EX,

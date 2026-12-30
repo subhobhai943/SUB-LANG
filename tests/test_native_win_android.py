@@ -28,6 +28,8 @@ import subprocess
 import sys
 import tempfile
 
+from test_native_lifetime import chunk_workload, workload
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUBC = os.path.join(ROOT, "subc")
 SUBI = os.path.join(ROOT, "subi")
@@ -53,7 +55,13 @@ static uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v;
 
 #define MSABI __attribute__((ms_abi))
 
+/* Track only heap reservations made through the generated imports. */
+static struct { void *base; size_t size; } heap[64];
+static unsigned active, peak, allocations, releases;
+
 static MSABI void shim_ExitProcess(uint32_t code) {
+    if (getenv("SUB_TEST_HEAP_STATS"))
+        dprintf(2, "heap active=%u peak=%u alloc=%u free=%u\n", active, peak, allocations, releases);
     _exit((int)code);
 }
 
@@ -91,9 +99,25 @@ static MSABI int32_t shim_ReadFile(void *h, void *buf, uint32_t len,
 }
 
 static MSABI void *shim_VirtualAlloc(void *addr, size_t sz, uint32_t type, uint32_t prot) {
-    (void)addr; (void)type; (void)prot;
+    if (addr || type != 0x3000 || prot != 4 || !sz || active == 64) _exit(91);
+    const char *fail = getenv("SUB_TEST_FAIL_ALLOC");
+    if (fail && strtoul(fail, NULL, 10) == allocations + 1) return NULL;
     void *p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return (p == MAP_FAILED) ? NULL : p;
+    if (p == MAP_FAILED) return NULL;
+    heap[active].base = p;
+    heap[active++].size = sz;
+    if (active > peak) peak = active;
+    ++allocations;
+    return p;
+}
+
+static MSABI int32_t shim_VirtualFree(void *addr, size_t size, uint32_t flags) {
+    if (size || flags != 0x8000 || active <= 1 || addr != heap[active-1].base) _exit(92);
+    if (getenv("SUB_TEST_FAIL_FREE")) return 0;
+    if (munmap(addr, heap[active-1].size)) _exit(93);
+    --active;
+    ++releases;
+    return 1;
 }
 
 static MSABI void *shim_CreateFileA(const char *path, uint32_t access, uint32_t share,
@@ -173,6 +197,7 @@ static void *resolve_kernel32(const char *name) {
     if (!strcmp(name, "GetStdHandle"))            return (void *)shim_GetStdHandle;
     if (!strcmp(name, "WriteFile"))               return (void *)shim_WriteFile;
     if (!strcmp(name, "ReadFile"))                return (void *)shim_ReadFile;
+    if (!strcmp(name, "VirtualFree"))             return (void *)shim_VirtualFree;
     if (!strcmp(name, "VirtualAlloc"))            return (void *)shim_VirtualAlloc;
     if (!strcmp(name, "CreateFileA"))             return (void *)shim_CreateFileA;
     if (!strcmp(name, "CloseHandle"))             return (void *)shim_CloseHandle;
@@ -408,6 +433,36 @@ def check_android_elf(path, expect_class, expect_machine):
     assert pt_stacks[0][1] == 6, f"{path}: PT_GNU_STACK flags={pt_stacks[0][1]}, expected 6 (PF_R|PF_W)"
 
 
+def check_windows_heap(tmp, runner):
+    def build(source):
+        program = os.path.join(tmp, "heap.sb")
+        exe = os.path.join(tmp, "heap.exe")
+        with open(program, "w") as f:
+            f.write(source)
+        subprocess.run([SUBC, program, "--target", "x86_64-windows", "-o", exe],
+                       env={"PATH": "/nonexistent"}, capture_output=True, check=True, timeout=30)
+        return exe
+
+    def run(exe, status, output, stats, **options):
+        env = {"SUB_TEST_HEAP_STATS": "1", **options}
+        proc = subprocess.run([runner, exe], capture_output=True, env=env, timeout=30)
+        actual = (proc.returncode, proc.stdout, proc.stderr)
+        expected = (status, output, ("heap " + stats + "\n").encode())
+        if actual != expected:
+            fail(f"Windows heap {options}: expected {expected!r}, got {actual!r}")
+
+    source, output = workload(250_000)
+    # A second reservation here would mean temporary arrays or records leaked.
+    run(build(source), 0, output, "active=1 peak=1 alloc=1 free=0", SUB_TEST_FAIL_ALLOC="2")
+    source, output = chunk_workload()
+    exe = build(source)
+    run(exe, 0, output, "active=1 peak=3 alloc=5 free=4")
+    run(exe, 70, b"", "active=0 peak=0 alloc=0 free=0", SUB_TEST_FAIL_ALLOC="1")
+    run(exe, 70, b"", "active=1 peak=1 alloc=1 free=0", SUB_TEST_FAIL_ALLOC="2")
+    run(exe, 70, b"", "active=3 peak=3 alloc=3 free=0", SUB_TEST_FAIL_FREE="1")
+    print("  PASS: Windows heap reuse, multi-chunk release and allocation failures")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="sub_win_android_test_")
     try:
@@ -420,6 +475,8 @@ def main():
                            capture_output=True, text=True)
         if r.returncode != 0:
             fail(f"Failed to compile pe_runner:\n{r.stderr}")
+
+        check_windows_heap(tmp, runner_bin)
 
         # 2. Test ALL 26 conformance programs compiled to x86_64-windows PE32+ (.exe)
         #    and ACTUALLY EXECUTED under ASLR + W^X + ms_abi kernel32 shims!

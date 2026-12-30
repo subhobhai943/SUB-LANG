@@ -7198,6 +7198,10 @@ void nc_emit_runtime(NCtx *c) {
         { RT_SHA256_FILE,     emit_sha256_file },
     };
     int n = (int)(sizeof(routines) / sizeof(routines[0]));
+    if (win) {
+        c->rt_off[RT_WIN_POP_CHUNKS] = T->len;
+        emit_win_pop_chunks(c);
+    }
     if (c->os == X64_OS_MACOS) {
         /* Follow calls transitively so unused Linux routines never enter Mach-O. */
         int emitted[RT_COUNT] = {0};

@@ -8,15 +8,11 @@ import tempfile
 import test_native_all_arches as emu
 
 
-def measure(directory, target, calls):
-    source = directory / 'stress.sb'
-    binary = str(directory / 'stress')
+def workload(calls):
+    """The same reference checks run on ELF, PE and desktop hosts."""
     fixture = Path(__file__).with_name('native_lifetime.sb').read_text()
     assert fixture.count('let iterations = 20') == 1
-    source.write_text(fixture.replace('let iterations = 20', f'let iterations = {calls}'))
-    subprocess.run([emu.SUBC, str(source), '--target', target, '-o', binary],
-                   env={'PATH': '/nonexistent'}, check=True, timeout=20,
-                   stdout=subprocess.DEVNULL)
+    program = fixture.replace('let iterations = 20', f'let iterations = {calls}')
     total = calls * (calls + 9) // 2
     # Three prefix characters plus one or more decimal digits per label.
     size = 4 * calls + sum(max(0, calls - 10**i) for i in range(1, len(str(calls))))
@@ -29,6 +25,29 @@ def measure(directory, target, calls):
     expected = (f'5\n{total}\n{total}\n{size}\n{wide}\n{tall}\n'
                 f'43\n{records}\n5\n7\nok7\n{classes}\n{5 * calls}\n3\n'
                 'saved:42\n[41, 7]\n[1, 2, 3, 4, 8]\n').encode()
+    return program, expected
+
+
+def chunk_workload():
+    """Two live temporary chunks must be released for each call to wide."""
+    lines = ['fn wide(seed) {', '    let s0 = str(seed)']
+    # 2**25 bytes plus earlier strings outgrows the first 64 MiB chunk.
+    # 2**26 plus the terminator needs its own larger reservation.
+    for i in range(1, 27):
+        lines.append(f'    let s{i} = s{i-1} + s{i-1}')
+    lines += ['    return len(s26)', '}', 'let saved = [41, 7]',
+              'println(wide(1))', 'println(wide(2))', 'println(saved)']
+    return '\n'.join(lines) + '\n', b'67108864\n67108864\n[41, 7]\n'
+
+
+def measure(directory, target, calls):
+    source = directory / 'stress.sb'
+    binary = str(directory / 'stress')
+    program, expected = workload(calls)
+    source.write_text(program)
+    subprocess.run([emu.SUBC, str(source), '--target', target, '-o', binary],
+                   env={'PATH': '/nonexistent'}, check=True, timeout=20,
+                   stdout=subprocess.DEVNULL)
     if target == 'x86_64-linux':
         # Measure the child alone, excluding compilation and previous runs.
         import resource

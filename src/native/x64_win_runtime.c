@@ -23,8 +23,24 @@ static void here(NCtx *c, size_t site) { e_patch_rel32(T, site, c->text.len); }
 /* ----------------------------------------------------------------
    WIN RT_ALLOC - bump allocator backed by VirtualAlloc chunks
    ---------------------------------------------------------------- */
+/* Each overflow reservation begins with its predecessor's state. No
+   allocation is needed to unwind, and payloads stay 16-byte aligned. */
+enum { PREV_BASE = 0, PREV_PTR = 8, PREV_END = 16, LINK_SIZE = 32 };
+
+static void heap_failure(NCtx *c) {
+    /* Failure is terminal, even with an active exception handler. */
+    e_and_r_imm(T, RSP, -16);
+    e_sub_r_imm(T, RSP, 32);
+    e_mov_r_imm(T, RCX, 70);
+    nc_call_win(c, WIN_EXIT_PROCESS);
+}
+
 void emit_win_alloc(NCtx *c) {
-    /* Fast path: bump pointer inside current VirtualAlloc chunk */
+    /* Reserve room for alignment, the link and page rounding before
+       performing any arithmetic on a caller-provided size. */
+    e_mov_r_imm64(T, R10, INT64_MAX - (15 + LINK_SIZE + 4095));
+    e_cmp_r_r(T, RDI, R10);
+    size_t too_large = e_jcc(T, CC_A);
     e_mov_r_r(T, RCX, RDI);
     e_test_r_r(T, RCX, RCX);
     size_t nonzero = e_jcc(T, CC_NE);
@@ -33,59 +49,96 @@ void emit_win_alloc(NCtx *c) {
     e_add_r_imm(T, RCX, 15);
     e_and_r_imm(T, RCX, -16);
 
-    nc_load_bss(c, R11, WIN_BSS_HEAPPTR);
-    e_mov_r_mem(T, RAX, R11, 0);          /* ptr = HEAPPTR */
-    e_mov_r_r(T, RDX, RAX);
-    e_add_r_r(T, RDX, RCX);               /* new_ptr = ptr + aligned_size */
-    e_mov_r_mem(T, R10, R11, 8);          /* end = HEAPEND */
-    e_cmp_r_r(T, RDX, R10);
-    size_t slow = e_jcc(T, CC_A);         /* unsigned > -> allocate new chunk */
-    e_mov_mem_r(T, R11, 0, RDX);
+    nc_load_bss(c, R11, 0);
+    e_mov_r_mem(T, RAX, R11, WIN_BSS_HEAPPTR);
+    e_mov_r_mem(T, R10, R11, WIN_BSS_HEAPEND);
+    e_sub_r_r(T, R10, RAX);
+    e_cmp_r_r(T, RCX, R10);
+    size_t slow = e_jcc(T, CC_A);
+    e_add_r_r(T, RCX, RAX);
+    e_mov_mem_r(T, R11, WIN_BSS_HEAPPTR, RCX);
     e_ret(T);
 
-    /* Slow path: allocate a new >=64MB chunk via VirtualAlloc */
     here(c, slow);
     e_push(T, RBP);
     e_mov_r_r(T, RBP, RSP);
     e_push(T, R12);
     e_push(T, R13);
-    e_and_r_imm(T, RSP, -16);             /* guarantee 16-byte alignment */
-    e_sub_r_imm(T, RSP, 48);              /* 32B shadow + scratch */
+    e_and_r_imm(T, RSP, -16);
+    e_sub_r_imm(T, RSP, 32);
 
-    e_mov_r_r(T, R12, RCX);               /* R12 = aligned_size */
+    e_mov_r_r(T, R12, RCX);
+    e_lea_r_mem(T, R13, R12, LINK_SIZE);
+    e_cmp_r_imm(T, R13, WIN_HEAP_CHUNK_SIZE);
+    size_t round = e_jcc(T, CC_A);
     e_mov_r_imm(T, R13, WIN_HEAP_CHUNK_SIZE);
-    e_cmp_r_r(T, R12, R13);
-    size_t use_default = e_jcc(T, CC_BE);
-    e_mov_r_r(T, R13, R12);
+    here(c, round);
     e_add_r_imm(T, R13, 4095);
     e_and_r_imm(T, R13, -4096);
-    here(c, use_default);
 
-    /* VirtualAlloc(NULL, R13, MEM_COMMIT|MEM_RESERVE (0x3000), PAGE_READWRITE (0x04)) */
     e_xor_r_r(T, RCX, RCX);
     e_mov_r_r(T, RDX, R13);
-    e_mov_r_imm(T, R8, 0x3000);
-    e_mov_r_imm(T, R9, 0x04);
+    e_mov_r_imm(T, R8, 0x3000);  /* MEM_COMMIT | MEM_RESERVE */
+    e_mov_r_imm(T, R9, 0x04);    /* PAGE_READWRITE */
     nc_call_win(c, WIN_VIRTUAL_ALLOC);
-
     e_test_r_r(T, RAX, RAX);
     size_t alloc_ok = e_jcc(T, CC_NE);
-    e_mov_r_imm(T, RCX, 70);
-    nc_call_win(c, WIN_EXIT_PROCESS);
+    here(c, too_large);
+    heap_failure(c);
     here(c, alloc_ok);
 
-    nc_load_bss(c, R11, WIN_BSS_HEAPPTR);
-    e_mov_r_r(T, RDX, RAX);
-    e_add_r_r(T, RDX, R12);
-    e_mov_mem_r(T, R11, 0, RDX);          /* HEAPPTR = base + aligned_size */
-    e_mov_r_r(T, RDX, RAX);
-    e_add_r_r(T, RDX, R13);
-    e_mov_mem_r(T, R11, 8, RDX);          /* HEAPEND = base + chunk_size */
+    nc_load_bss(c, R11, 0);
+    e_mov_r_mem(T, RDX, R11, WIN_BSS_HEAPBASE);
+    e_mov_mem_r(T, RAX, PREV_BASE, RDX);
+    e_mov_r_mem(T, RDX, R11, WIN_BSS_HEAPPTR);
+    e_mov_mem_r(T, RAX, PREV_PTR, RDX);
+    e_mov_r_mem(T, RDX, R11, WIN_BSS_HEAPEND);
+    e_mov_mem_r(T, RAX, PREV_END, RDX);
+    e_mov_mem_r(T, R11, WIN_BSS_HEAPBASE, RAX);
+    e_add_r_r(T, R13, RAX);
+    e_mov_mem_r(T, R11, WIN_BSS_HEAPEND, R13);
+    e_add_r_imm(T, RAX, LINK_SIZE);
+    e_add_r_r(T, R12, RAX);
+    e_mov_mem_r(T, R11, WIN_BSS_HEAPPTR, R12);
 
     e_lea_r_mem(T, RSP, RBP, -16);
     e_pop(T, R13);
     e_pop(T, R12);
     e_pop(T, RBP);
+    e_ret(T);
+}
+
+/* RDI holds the saved chunk base and is nonvolatile across Win64 calls.
+   Restore each previous cursor before releasing the chunk containing the
+   link. The caller clears the used part of the surviving chunk. */
+void emit_win_pop_chunks(NCtx *c) {
+    e_push(T, RBP);
+    e_mov_r_r(T, RBP, RSP);
+    e_and_r_imm(T, RSP, -16);
+    e_sub_r_imm(T, RSP, 32);
+    size_t loop = T->len;
+    nc_load_bss(c, R11, 0);
+    e_mov_r_mem(T, RCX, R11, WIN_BSS_HEAPBASE);
+    e_cmp_r_r(T, RCX, RDI);
+    size_t done = e_jcc(T, CC_E);
+    e_mov_r_mem(T, RDX, RCX, PREV_BASE);
+    e_test_r_r(T, RDX, RDX);
+    size_t bad_link = e_jcc(T, CC_E);
+    e_mov_mem_r(T, R11, WIN_BSS_HEAPBASE, RDX);
+    e_mov_r_mem(T, RDX, RCX, PREV_PTR);
+    e_mov_mem_r(T, R11, WIN_BSS_HEAPPTR, RDX);
+    e_mov_r_mem(T, RDX, RCX, PREV_END);
+    e_mov_mem_r(T, R11, WIN_BSS_HEAPEND, RDX);
+
+    e_xor_r_r(T, RDX, RDX);
+    e_mov_r_imm(T, R8, 0x8000); /* VirtualFree(base, 0, MEM_RELEASE) */
+    nc_call_win(c, WIN_VIRTUAL_FREE);
+    e_shl_r_imm8(T, RAX, 32);  /* BOOL occupies only the low 32 bits */
+    e_patch_rel32(T, e_jcc(T, CC_NE), loop);
+    here(c, bad_link);
+    heap_failure(c);
+    here(c, done);
+    e_leave(T);
     e_ret(T);
 }
 

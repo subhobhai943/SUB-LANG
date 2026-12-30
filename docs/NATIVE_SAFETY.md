@@ -11,7 +11,7 @@ not guarantees of the current implementation.
 | --- | --- | --- |
 | Direct x86-64 Linux/Android | Fixed bump arena (2 GiB heap) | Reclamation requires a proven local lifetime |
 | Direct NIR Linux/Android targets | Fixed bump arena (64 MiB BSS including metadata) | Reclamation requires a proven local lifetime |
-| Direct x86-64 Windows | VirtualAlloc-backed bump chunks | No per-value or scope reclamation; separate allocator needs equivalent boundary tests |
+| Direct x86-64 Windows | VirtualAlloc-backed bump chunks | Only chunks created inside a proven scope are released |
 | Interpreter/VM | Reference counting plus cycle collection | Must migrate to the new ownership model before removing the collector |
 | C/transpiled execution | Backend-specific runtimes | Must be reviewed separately; direct-native guarantees do not imply parity |
 
@@ -52,17 +52,33 @@ not a present support claim.
   of whole-program memory safety or physical-device coverage.
 
 These guards do not yet check every size multiplication at its call site or
-prove references valid. Windows allocation behavior is unchanged in this step.
+prove references valid.
+
+## Windows x86-64 heap
+
+Each region saves the current reservation base and its allocation cursor.
+Allocations use 16-byte alignment and check the remaining space before
+advancing the cursor. A new reservation holds a link to the preceding
+reservation and its cursor and end. On scope exit the runtime releases
+newer reservations in reverse order with
+[`VirtualFree`](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualfree),
+then clears and rewinds the remaining temporary storage. The initial block
+and allocations that might still be referenced retain their original lifetimes.
+A failed reservation or release exits with status 70.
+
+The PE test runner measures reservation counts and simulates failed allocations
+and releases. The Windows x64 host suite also runs compiled programs that
+stay inside one block and programs that cross multiple 64 MiB blocks.
 
 ## Function-local storage reuse
 
-The direct x86-64 single-arena emitter and standalone NIR emitter share a
+The direct x86-64 and standalone NIR emitters share a
 conservative escape analysis in `src/native/native_lifetime.h`. For an eligible
 function they save the allocation cursor after receiving its
 arguments, then restore the cursor and clear the released range after computing
 the numeric return value. A local numeric array and its local aliases share
 one lifetime. This preserves reference semantics and needs no runtime GC.
-Reusing the range does not return its pages to the operating system.
+The fixed arenas reuse their pages within the process.
 
 The analysis accepts straight-line code, early returns and terminating
 `if`/`elif`/`else` branches. Each branch starts with the same bindings.
@@ -93,7 +109,7 @@ Returning an array, object or string, writing through a caller-owned reference o
 using an unknown call disables this optimization.
 The analysis also declines shadowing, dynamic object keys, changes of field
 type, more than 64 simultaneous bindings or more than 128 tracked fields.
-Windows x86-64 uses multiple chunks and is excluded. No general ownership or
+No general ownership or
 borrow checker is implied. An exception that bypasses a return cannot trigger
 early reuse. Its storage remains allocated.
 

@@ -28,6 +28,7 @@ static const char *WIN_API_NAMES[WIN_API_COUNT] = {
     "WriteFile",
     "ReadFile",
     "VirtualAlloc",
+    "VirtualFree",
     "CreateFileA",
     "CloseHandle",
     "GetFileSizeEx",

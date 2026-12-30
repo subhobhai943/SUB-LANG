@@ -159,6 +159,7 @@ typedef enum {
     RT_JSON_GET_ARR,   /* rdi=obj, rsi=key          -> rax=arr       */
     RT_CWD,            /*                           -> rax=cwd str   */
     RT_SHA256_FILE,    /* rdi=path                  -> rax=hex64/""  */
+    RT_WIN_POP_CHUNKS, /* rdi=saved VirtualAlloc base, Windows only */
     RT_COUNT
 } RtId;
 
@@ -277,6 +278,7 @@ void nc_resolve(NCtx *c, size_t rodata_off);
 
 /* Windows PE32+ OS-facing runtime emitters (x64_win_runtime.c) */
 void emit_win_alloc(NCtx *c);
+void emit_win_pop_chunks(NCtx *c);
 void emit_win_write(NCtx *c);
 void emit_win_ewrite(NCtx *c);
 void emit_win_die(NCtx *c);

@@ -106,6 +106,20 @@ class DesktopNative(unittest.TestCase):
         self.assertEqual(subprocess.check_output([out], timeout=15).splitlines(),
                          [b"Hello", b"42"])
 
+    @unittest.skipUnless(os.name == "nt" and _host_pe_machine(platform.machine()) == 0x8664,
+                         "Windows x64 host required")
+    def test_windows_temporary_heap(self):
+        from test_native_lifetime import chunk_workload, workload
+
+        for name, (program, expected) in (("local", workload(250_000)),
+                                          ("multiple chunks", chunk_workload())):
+            with self.subTest(name=name):
+                self.source.write_text(program)
+                exe = self.build("x86_64-windows")
+                proc = subprocess.run([exe], capture_output=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.splitlines(), expected.splitlines())
+
     def test_unsupported_operation_does_not_fall_back(self):
         self.source.write_text('print(read_file("missing"))\n')
         for target in [*MACH, "x86-windows", "arm64-windows"]:
