@@ -126,6 +126,7 @@ typedef struct {
     int         need_upper;
     int         need_lower;
     int         need_trim;
+    int         need_input;
     int         need_substr;
     int         need_char_at;
     int         need_contains;
@@ -296,7 +297,7 @@ static int asm_is_supported_builtin(const char *name) {
         "abs", "min", "max", "sqrt", "pow", "floor", "ceil", "round",
         "upper", "lower", "trim", "substring", "char_at", "contains",
         "starts_with", "ends_with", "index_of", "replace",
-        "range", "exit", NULL
+        "range", "exit", "input", NULL
     };
     if (!name) return 0;
     for (int i = 0; ok[i]; i++)
@@ -853,6 +854,19 @@ static void asm_gen_expr(AsmCtx *C, ASTNode *node) {
                 break;
             }
 
+            if (strcmp(fn, "input") == 0) {
+                C->need_input = 1;
+                if (node->child_count > 0) {
+                    asm_gen_as_string(C, node->children[0]);
+                    asb_fmt(C->text, "    mov rdi, rax\n"
+                                     "    mov rsi, [rip + stdout@GOTPCREL]\n"
+                                     "    mov rsi, [rsi]\n");
+                    asm_emit_call(C, "fputs@PLT");
+                }
+                asm_emit_call(C, "_sub_input");
+                break;
+            }
+
             if (strcmp(fn, "str") == 0 || strcmp(fn, "to_string") == 0) {
                 if (node->child_count > 0) asm_gen_as_string(C, node->children[0]);
                 else {
@@ -1331,7 +1345,7 @@ static void asm_gen_stmt(AsmCtx *C, ASTNode *node) {
             if (C->cont_depth  < ASM_MAX_BREAK) C->cont_lbls[C->cont_depth++]   = l_step;
 
             if (range_node || range_call) {
-                int var_off  = asm_declare_local(C, var, TYPE_INT);
+                int counter_off = asm_alloc_temp_slot(C);
                 int end_off  = asm_alloc_temp_slot(C);
                 int step_off = asm_alloc_temp_slot(C);
                 int has_step = 0;
@@ -1340,34 +1354,34 @@ static void asm_gen_stmt(AsmCtx *C, ASTNode *node) {
                     if (range_node->right) {
                         if (range_node->left) asm_gen_expr(C, range_node->left);
                         else asb_fmt(C->text, "    xor eax, eax\n");
-                        asb_fmt(C->text, "    mov [rbp - %d], rax\n", var_off);
+                        asb_fmt(C->text, "    mov [rbp - %d], rax\n", counter_off);
                         asm_gen_expr(C, range_node->right);
                         asb_fmt(C->text, "    mov [rbp - %d], rax\n", end_off);
                     } else if (range_node->left) {
-                        asb_fmt(C->text, "    mov qword ptr [rbp - %d], 0\n", var_off);
+                        asb_fmt(C->text, "    mov qword ptr [rbp - %d], 0\n", counter_off);
                         asm_gen_expr(C, range_node->left);
                         asb_fmt(C->text, "    mov [rbp - %d], rax\n", end_off);
                     } else {
-                        asb_fmt(C->text, "    mov qword ptr [rbp - %d], 0\n", var_off);
+                        asb_fmt(C->text, "    mov qword ptr [rbp - %d], 0\n", counter_off);
                         asb_fmt(C->text, "    mov qword ptr [rbp - %d], 0\n", end_off);
                     }
                     asb_fmt(C->text, "    mov qword ptr [rbp - %d], 1\n", step_off);
                 } else {
                     if (range_call->child_count == 1) {
-                        asb_fmt(C->text, "    mov qword ptr [rbp - %d], 0\n", var_off);
+                        asb_fmt(C->text, "    mov qword ptr [rbp - %d], 0\n", counter_off);
                         asm_gen_expr(C, range_call->children[0]);
                         asb_fmt(C->text, "    mov [rbp - %d], rax\n", end_off);
                         asb_fmt(C->text, "    mov qword ptr [rbp - %d], 1\n", step_off);
                     } else if (range_call->child_count == 2) {
                         asm_gen_expr(C, range_call->children[0]);
-                        asb_fmt(C->text, "    mov [rbp - %d], rax\n", var_off);
+                        asb_fmt(C->text, "    mov [rbp - %d], rax\n", counter_off);
                         asm_gen_expr(C, range_call->children[1]);
                         asb_fmt(C->text, "    mov [rbp - %d], rax\n", end_off);
                         asb_fmt(C->text, "    mov qword ptr [rbp - %d], 1\n", step_off);
                     } else if (range_call->child_count >= 3) {
                         has_step = 1;
                         asm_gen_expr(C, range_call->children[0]);
-                        asb_fmt(C->text, "    mov [rbp - %d], rax\n", var_off);
+                        asb_fmt(C->text, "    mov [rbp - %d], rax\n", counter_off);
                         asm_gen_expr(C, range_call->children[1]);
                         asb_fmt(C->text, "    mov [rbp - %d], rax\n", end_off);
                         asm_gen_expr(C, range_call->children[2]);
@@ -1376,7 +1390,7 @@ static void asm_gen_stmt(AsmCtx *C, ASTNode *node) {
                 }
 
                 asb_fmt(C->text, ".Lloop_%d:\n", l_start);
-                asb_fmt(C->text, "    mov rax, [rbp - %d]\n", var_off);
+                asb_fmt(C->text, "    mov rax, [rbp - %d]\n", counter_off);
                 asb_fmt(C->text, "    mov rcx, [rbp - %d]\n", end_off);
                 if (has_step) {
                     int l_neg = asm_lbl(C);
@@ -1392,11 +1406,15 @@ static void asm_gen_stmt(AsmCtx *C, ASTNode *node) {
                     asb_fmt(C->text, "    cmp rax, rcx\n");
                     asb_fmt(C->text, "    jge .Lloop_%d\n", l_end);
                 }
+                /* Bind only after evaluating the outer bounds. A write to
+                   the loop variable must not modify the private counter. */
+                int var_off = asm_declare_local(C, var, TYPE_INT);
+                asb_fmt(C->text, "    mov [rbp - %d], rax\n", var_off);
                 asm_gen_block_stmts(C, node->body, 1);
                 asb_fmt(C->text, ".Lloop_%d:\n", l_step);
-                asb_fmt(C->text, "    mov rax, [rbp - %d]\n", var_off);
+                asb_fmt(C->text, "    mov rax, [rbp - %d]\n", counter_off);
                 asb_fmt(C->text, "    add rax, [rbp - %d]\n", step_off);
-                asb_fmt(C->text, "    mov [rbp - %d], rax\n", var_off);
+                asb_fmt(C->text, "    mov [rbp - %d], rax\n", counter_off);
                 asb_fmt(C->text, "    jmp .Lloop_%d\n", l_start);
                 asb_fmt(C->text, ".Lloop_%d:\n", l_end);
             } else if (node->condition && infer_expr_type(node->condition) == TYPE_STRING) {
@@ -1405,9 +1423,8 @@ static void asm_gen_stmt(AsmCtx *C, ASTNode *node) {
                 int str_off = asm_alloc_temp_slot(C);
                 int len_off = asm_alloc_temp_slot(C);
                 int idx_off = asm_alloc_temp_slot(C);
-                int var_off = asm_declare_local(C, var, TYPE_STRING);
-
                 asm_gen_expr(C, node->condition);
+                int var_off = asm_declare_local(C, var, TYPE_STRING);
                 asb_fmt(C->text, "    mov [rbp - %d], rax\n", str_off);
                 asb_fmt(C->text, "    mov rdi, rax\n");
                 asm_emit_call(C, "strlen@PLT");
@@ -1727,6 +1744,27 @@ static void asm_emit_helpers(AsmCtx *C, AsmSB *rt_text, AsmSB *rt_ro) {
                 "    mov byte ptr [rdx + rbx], 0\n    mov rax, rdx\n"
                 "    pop r12\n    pop rbx\n    leave\n    ret\n");
         }
+    }
+    if (C->need_input) {
+        /* getline owns a fresh buffer per call so earlier results stay valid.
+           Both out parameters live in the aligned stack frame. */
+        asb_fmt(rt_ro, ".Linput_empty:\n    .byte 0\n");
+        asb_fmt(rt_text,
+            "\n_sub_input:\n"
+            "    push rbp\n    mov rbp, rsp\n    sub rsp, 16\n"
+            "    mov rdi, [rip + stdout@GOTPCREL]\n    mov rdi, [rdi]\n    call fflush@PLT\n"
+            "    mov qword ptr [rbp - 8], 0\n    mov qword ptr [rbp - 16], 0\n"
+            "    lea rdi, [rbp - 8]\n    lea rsi, [rbp - 16]\n"
+            "    mov rdx, [rip + stdin@GOTPCREL]\n    mov rdx, [rdx]\n    call getline@PLT\n"
+            "    test rax, rax\n    js .Linput_eof\n"
+            "    mov rcx, rax\n    mov rax, [rbp - 8]\n"
+            "    test rcx, rcx\n    jz .Linput_done\n"
+            "    cmp byte ptr [rax + rcx - 1], 10\n    jne .Linput_cr\n    dec rcx\n"
+            ".Linput_cr:\n    test rcx, rcx\n    jz .Linput_done\n"
+            "    cmp byte ptr [rax + rcx - 1], 13\n    jne .Linput_done\n    dec rcx\n"
+            ".Linput_done:\n    mov byte ptr [rax + rcx], 0\n    leave\n    ret\n"
+            ".Linput_eof:\n    mov rdi, [rbp - 8]\n    call free@PLT\n"
+            "    lea rax, [rip + .Linput_empty]\n    leave\n    ret\n");
     }
     if (C->need_trim) {
         asb_fmt(rt_text,

@@ -1485,22 +1485,26 @@ static void compile_stmt_inner(Compiler *c, ASTNode *n, int block_depth) {
                 emit(c, OP_INT_IMM, 0, 0, 0, 10);
                 emit(c, OP_SET_LOCAL_POP, (uint16_t)end_slot, 0, 0, 0);
             }
-            int var_slot = local_declare(c, n->value);
-            emit(c, OP_SET_LOCAL_POP, (uint16_t)var_slot, 0, 0, 0);
+            int counter_slot = local_alloc_temp(c);
+            emit(c, OP_SET_LOCAL_POP, (uint16_t)counter_slot, 0, 0, 0);
 
             int loop_start = c->fn->code_len;
             loop_push(c, 0);
-            emit(c, OP_GET_LOCAL, (uint16_t)var_slot, 0, 0, 0);
+            emit(c, OP_GET_LOCAL, (uint16_t)counter_slot, 0, 0, 0);
             emit(c, OP_GET_LOCAL, (uint16_t)end_slot, 0, 0, 0);
             emit(c, OP_LT, 0, 0, 0, 0);
             int jexit = emit(c, OP_JMP_FALSE, 0, 0, 0, 0);
 
+            /* Match the tree interpreter: each iteration binds a copy. */
+            int var_slot = local_declare(c, n->value);
+            emit(c, OP_GET_LOCAL, (uint16_t)counter_slot, 0, 0, 0);
+            emit(c, OP_SET_LOCAL_POP, (uint16_t)var_slot, 0, 0, 0);
             int bmark = local_mark(c);
             compile_block_stmts(c, n->body, block_depth + 1);
             local_restore(c, bmark);
 
             int step_pc = c->fn->code_len;
-            emit(c, OP_LOCAL_ADD_IMM, (uint16_t)var_slot, 0, 0, 1);
+            emit(c, OP_LOCAL_ADD_IMM, (uint16_t)counter_slot, 0, 0, 1);
             emit(c, OP_JMP, 0, 0, 0, (int32_t)loop_start);
 
             int loop_end = c->fn->code_len;

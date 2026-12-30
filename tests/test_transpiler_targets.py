@@ -45,8 +45,8 @@ def skip(name, reason):
     print(f"  [SKIP] {name}: {reason}")
 
 
-def run(argv, cwd=ROOT, timeout=15):
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
+def run(argv, cwd=ROOT, timeout=15, stdin=None):
+    return subprocess.run(argv, cwd=cwd, input=stdin, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout)
 
 
@@ -95,14 +95,14 @@ def test_assembly():
         return
 
     # Helper to compile and run a SUB snippet via assembly and diff against subi
-    def assert_asm_matches_subi(test_name, code, expect_rc=None, expect_stdout=None):
+    def assert_asm_matches_subi(test_name, code, expect_rc=None, expect_stdout=None, stdin=None):
         with tempfile.TemporaryDirectory() as td:
             sb = os.path.join(td, "prog.sb")
             sfile = os.path.join(td, "prog.s")
             exe = os.path.join(td, "prog")
             with open(sb, "w") as f:
                 f.write(code)
-            ref = run([SUBI, sb], cwd=td)
+            ref = run([SUBI, sb], cwd=td, stdin=stdin)
             if expect_stdout is not None and (ref.returncode != 0 or ref.stdout != expect_stdout):
                 fail(test_name, f"interpreter disagrees with expected output: {ref.stdout!r}; {ref.stderr}")
                 return
@@ -114,7 +114,7 @@ def test_assembly():
             if cc.returncode != 0:
                 fail(test_name, f"gcc failed: {cc.stderr.strip()[:300]}")
                 return
-            got = run([exe], cwd=td)
+            got = run([exe], cwd=td, stdin=stdin)
             want_rc = ref.returncode if expect_rc is None else expect_rc
             if got.returncode != want_rc or got.stdout != ref.stdout:
                 fail(test_name,
@@ -123,6 +123,36 @@ def test_assembly():
                      f"    ref: {ref.stdout!r}")
             else:
                 ok(test_name)
+
+    assert_asm_matches_subi(
+        "asm range bounds, independent counter and string shadowing",
+        """
+let limit = 3
+for limit in range(limit) {
+    print(limit)
+    limit = 99
+    continue
+}
+print(limit)
+let word = "ab"
+for word in word { print(word) }
+print(word)
+""",
+        expect_stdout="0\n1\n2\n3\na\nb\nab\n",
+    )
+    line = "a" * 9000 + "🌐"
+    assert_asm_matches_subi(
+        "asm input prompt, CRLF, blank line, long line and EOF",
+        """
+let first = input("Name: ")
+let blank = input()
+let last = input()
+println(first + ":" + blank + ":" + last)
+println("EOF=" + input())
+""",
+        stdin="Alice\r\n\n" + line,
+        expect_stdout="Name: Alice::" + line + "\nEOF=\n",
+    )
 
     # 8-parameter function + nested calls + recursion
     assert_asm_matches_subi(
@@ -285,6 +315,17 @@ let button = {
         width: "100%"
     }
 }
+let banner = {
+    color: theme.textMuted,
+    margin: [0, 12, -4, 8],
+    "&:hover, &:focus": {opacity: 0.8},
+    ".dark &": {color: "#fff"},
+    "@media (min-width: 700px)": {
+        "@supports (display: grid)": {
+            "@container card (width > 400px)": {gap: [8, 16]}
+        }
+    }
+}
 class Card {
     let backgroundColor = "#ffffff"
     let padding = 16
@@ -313,6 +354,13 @@ class Card {
                 ("background-color: var(--primary-color);" in css, "missing var(--primary-color)"),
                 ("button:hover {" in css, "missing flattened button:hover"),
                 ("@media (max-width: 640px) {" in css, "missing @media block"),
+                ("color: var(--text-muted);" in css, "missing theme member reference"),
+                ("margin: 0 12px -4px 8px;" in css, "wrong shorthand units"),
+                (".banner:hover, .banner:focus {" in css, "missing grouped parent selectors"),
+                (".dark .banner {" in css, "missing ancestor selector"),
+                ("@media (min-width: 700px) { @supports (display: grid) { "
+                 "@container card (width > 400px) { .banner { gap: 8px 16px; } } } }"
+                 in " ".join(css.split()), "nested conditions escaped their parent"),
                 (".card {" in css, "missing .card from class Card"),
                 ("padding: 16px;" in css, "missing px unit on class padding"),
                 ("border-radius: 12px;" in css, "missing px unit on class border-radius"),

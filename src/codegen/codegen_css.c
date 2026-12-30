@@ -166,7 +166,6 @@ typedef struct {
 typedef struct {
     CssSB   *root_vars;
     CssSB   *rules;
-    CssSB   *media;
     CssToken tokens[CSS_MAX_TOKENS];
     int      ntokens;
     int      emitted_ui_window;
@@ -306,6 +305,14 @@ static int css_format_expr(CssCtx *C, ASTNode *expr, const char *prop_name,
         return 0;
     }
 
+    if (expr->type == AST_MEMBER_ACCESS && expr->left &&
+        expr->left->type == AST_IDENTIFIER && css_is_token_container(expr->left->value)) {
+        const char *v = css_find_token_var(C, expr->value);
+        if (!v) return 0;
+        snprintf(out, n, "var(%s)", v);
+        return 1;
+    }
+
     if (expr->type == AST_IDENTIFIER && expr->value) {
         const char *v = css_find_token_var(C, expr->value);
         if (v) {
@@ -340,11 +347,12 @@ static int css_format_expr(CssCtx *C, ASTNode *expr, const char *prop_name,
         size_t pos = 0;
         for (int i = 0; i < expr->child_count; i++) {
             char item[128];
-            if (!css_format_expr(C, expr->children[i], NULL, item, sizeof(item)))
+            if (!css_format_expr(C, expr->children[i], prop_name, item, sizeof(item)))
                 continue;
             const char *sep = (pos == 0) ? "" : (comma_list ? ", " : " ");
             int w = snprintf(out + pos, n - pos, "%s%s", sep, item);
-            if (w > 0 && (size_t)w < n - pos) pos += (size_t)w;
+            if (w < 0 || (size_t)w >= n - pos) return 0;
+            pos += (size_t)w;
         }
         return pos > 0;
     }
@@ -357,6 +365,32 @@ static int css_is_nested_selector_key(const char *k) {
     if (!k || !k[0]) return 0;
     return k[0] == ':' || k[0] == '.' || k[0] == '#' || k[0] == '>' ||
            k[0] == '&' || k[0] == '@' || k[0] == '[';
+}
+
+/* Expand nesting selectors without touching quoted attribute values or
+   escaped ampersands. Reject oversized selectors instead of truncating them. */
+static int css_expand_parent(const char *key, const char *parent, char *out, size_t cap) {
+    size_t len = 0, parent_len = strlen(parent);
+    char quote = 0;
+    int escaped = 0, replaced = 0;
+    for (const char *p = key; *p; p++) {
+        if (!escaped && !quote && *p == '&') {
+            if (parent_len >= cap - len) return -1;
+            memcpy(out + len, parent, parent_len);
+            len += parent_len;
+            replaced = 1;
+            continue;
+        }
+        if (len + 1 >= cap) return -1;
+        out[len++] = *p;
+        if (escaped) escaped = 0;
+        else if (*p == '\\') escaped = 1;
+        else if (quote) {
+            if (*p == quote) quote = 0;
+        } else if (*p == '"' || *p == '\'') quote = *p;
+    }
+    out[len] = '\0';
+    return replaced;
 }
 
 /* Emit a CSS object literal as a rule block plus any flat nested pseudo/media rules */
@@ -397,17 +431,21 @@ static void css_emit_object_rule(CssCtx *C, const char *selector, ASTNode *obj,
         css_sanitize_val(k, clean_k, sizeof(clean_k));
         if (!clean_k[0]) continue;
 
-        if (strncmp(clean_k, "@media", 6) == 0 || strncmp(clean_k, "@supports", 9) == 0) {
+        if (strncmp(clean_k, "@media", 6) == 0 || strncmp(clean_k, "@supports", 9) == 0 ||
+            strncmp(clean_k, "@container", 10) == 0 || strncmp(clean_k, "@layer", 6) == 0) {
             CssSB *inner = csb_new();
             if (inner) {
-                css_emit_object_rule(C, selector, pair->right, inner, "    ");
+                char nested_indent[128];
+                snprintf(nested_indent, sizeof(nested_indent), "%s    ", indent);
+                css_emit_object_rule(C, selector, pair->right, inner, nested_indent);
                 if (inner->len > 0) {
                     /* Trim trailing extra newline inside @media */
                     while (inner->len > 1 && inner->buf[inner->len - 1] == '\n' &&
                            inner->buf[inner->len - 2] == '\n') {
                         inner->buf[--inner->len] = '\0';
                     }
-                    csb_fmt(C->media, "%s {\n%s}\n\n", clean_k, inner->buf);
+                    /* Keep inner conditions inside their enclosing block. */
+                    csb_fmt(target_sb, "%s%s {\n%s%s}\n\n", indent, clean_k, inner->buf, indent);
                 }
                 csb_free(inner);
             }
@@ -416,14 +454,18 @@ static void css_emit_object_rule(CssCtx *C, const char *selector, ASTNode *obj,
             char kebab_k[192];
             css_kebab_name(clean_k, kebab_k, sizeof(kebab_k));
             const char *pseudo_pfx = css_bare_pseudo_prefix(kebab_k);
-            if (clean_k[0] == '&') {
-                snprintf(sub_sel, sizeof(sub_sel), "%s%s", selector, clean_k + 1);
-            } else if (clean_k[0] == ':') {
-                snprintf(sub_sel, sizeof(sub_sel), "%s%s", selector, clean_k);
-            } else if (pseudo_pfx) {
-                snprintf(sub_sel, sizeof(sub_sel), "%s%s%s", selector, pseudo_pfx, kebab_k);
-            } else {
-                snprintf(sub_sel, sizeof(sub_sel), "%s %s", selector, clean_k);
+            int expanded = css_expand_parent(clean_k, selector, sub_sel, sizeof(sub_sel));
+            if (expanded < 0) continue;
+            if (!expanded) {
+                int written;
+                if (clean_k[0] == ':') {
+                    written = snprintf(sub_sel, sizeof(sub_sel), "%s%s", selector, clean_k);
+                } else if (pseudo_pfx && (isalpha((unsigned char)clean_k[0]))) {
+                    written = snprintf(sub_sel, sizeof(sub_sel), "%s%s%s", selector, pseudo_pfx, kebab_k);
+                } else {
+                    written = snprintf(sub_sel, sizeof(sub_sel), "%s %s", selector, clean_k);
+                }
+                if (written < 0 || (size_t)written >= sizeof(sub_sel)) continue;
             }
             css_emit_object_rule(C, sub_sel, pair->right, target_sb, indent);
         }
@@ -676,9 +718,8 @@ char* codegen_css(ASTNode *ast, const char *source) {
     if (!C) return NULL;
     C->root_vars = csb_new();
     C->rules     = csb_new();
-    C->media     = csb_new();
-    if (!C->root_vars || !C->rules || !C->media) {
-        csb_free(C->root_vars); csb_free(C->rules); csb_free(C->media); free(C);
+    if (!C->root_vars || !C->rules) {
+        csb_free(C->root_vars); csb_free(C->rules); free(C);
         return NULL;
     }
 
@@ -687,7 +728,7 @@ char* codegen_css(ASTNode *ast, const char *source) {
 
     CssSB *out = csb_new();
     if (!out) {
-        csb_free(C->root_vars); csb_free(C->rules); csb_free(C->media); free(C);
+        csb_free(C->root_vars); csb_free(C->rules); free(C);
         return NULL;
     }
 
@@ -728,10 +769,6 @@ char* codegen_css(ASTNode *ast, const char *source) {
         csb_fmt(out, "%s", C->rules->buf);
     }
 
-    if (C->media->len > 0) {
-        csb_fmt(out, "%s", C->media->buf);
-    }
-
     if (C->has_ui) {
         csb_fmt(out, "/* Responsive utilities */\n");
         csb_fmt(out, "@media (max-width: 640px) {\n");
@@ -743,7 +780,6 @@ char* codegen_css(ASTNode *ast, const char *source) {
 
     csb_free(C->root_vars);
     csb_free(C->rules);
-    csb_free(C->media);
     free(C);
     return csb_take(out);
 }

@@ -888,14 +888,20 @@ Notes on the two specialised targets:
   scoped locals/globals/shadowing, integers, IEEE-754 floats, strings,
   booleans, `null`, `if`/`elif`/`else`, `while`, `do`-`while`, `for` ranges
   and string iteration, `break`/`continue`, `switch`/`case`/`default`,
-  recursion, >6 arguments, and core math/string builtins. Higher-level heap
+  recursion, >6 arguments, and core math/string builtins. On Linux,
+  `input()` and `input(prompt)` read lines with POSIX `getline`, strip LF
+  or CRLF, and return an empty string at EOF. Range bounds are evaluated
+  before the loop variable is bound. Assigning to the variable leaves the
+  loop counter unchanged. Higher-level heap
   containers (arrays, objects, classes, FFI, and `try`/`catch`) are
   **rejected with a clear error** at transpile time.
 - **CSS** turns SUB design tokens (`let`/`const` scalars and `theme`/`tokens`
   objects) into `:root` custom properties and `var(--...)` references, lowers
-  style objects (including nested `:hover`/`::before`/`@media` rules) and
-  `class` declarations into flat CSS3 rules, emits deduplicated UI component
-  styles, and preserves `#embed css` blocks.
+  style objects and `class` declarations into CSS rules, emits deduplicated
+  UI component styles, and preserves `#embed css` blocks. Use `theme.textMuted`
+  to reference a theme token, `margin: [0, 12]` for `margin: 0 12px`, and
+  `"&:hover, &:focus"` to style multiple states. Nested `@media`, `@supports`,
+  `@container` and `@layer` blocks retain their enclosing conditions.
 
 ---
 
