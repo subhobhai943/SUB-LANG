@@ -862,6 +862,11 @@ thirteen language targets execute that way (including TypeScript and x86-64
 Assembly), and CSS is verified for valid stylesheet structure, tokens, nesting,
 and crash-safety across all test programs.
 
+The C++17 target supports object literals, nested fields and class instances
+created with `Point.new`. Programs that use objects or classes share the C
+backend's collection runtime so assignments and function calls preserve
+references. Compile the generated file with `c++ -std=c++17 file.cpp -o program`.
+
 Java (and the `android` platform target) is the one target whose filename is
 fixed rather than derived: the public class is named `SubProgram`, so the file
 is written as `SubProgram.java`.

@@ -25,11 +25,13 @@ typedef struct {
     char *buffer;
     size_t size;
     size_t capacity;
+    bool cpp;
 } StringBuilder;
 
 static StringBuilder* sb_create(void) {
     StringBuilder *sb = malloc(sizeof(StringBuilder));
     if (!sb) return NULL;
+    sb->cpp = false;
     sb->capacity = 4096;
     sb->size = 0;
     sb->buffer = malloc(sb->capacity);
@@ -67,6 +69,20 @@ static void sb_append(StringBuilder *sb, const char *fmt, ...) {
     vsnprintf(sb->buffer + sb->size, (size_t)needed + 1, fmt, args);
     sb->size += (size_t)needed;
     va_end(args);
+}
+
+/* Evaluate side effects once, in source order. C uses a GNU statement
+   expression, while C++17 uses an immediately invoked capturing lambda. */
+static void begin_value_block(StringBuilder *sb) {
+    sb_append(sb, sb->cpp ? "([&]() { " : "({ ");
+}
+
+static const char *value_return(const StringBuilder *sb) {
+    return sb->cpp ? "return " : "";
+}
+
+static const char *value_end(const StringBuilder *sb) {
+    return sb->cpp ? "; }())" : "; })";
 }
 
 static void sb_append_raw(void *ctx, const char *s) {
@@ -1012,7 +1028,8 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     ASTNode *target = is_post ? node->left : node->right;
                     if (target && target->type == AST_ARRAY_ACCESS) {
                         if (infer_expr_type(target->left) == TYPE_OBJECT) {
-                            sb_append(sb, "({ SubObject *_o = (SubObject*)(");
+                            begin_value_block(sb);
+                            sb_append(sb, "SubObject *_o = (SubObject*)(");
                             generate_expression(sb, target->left);
                             sb_append(sb, "); const char *_k = (const char*)(");
                             if (target->right && target->right->type == AST_LITERAL &&
@@ -1025,26 +1042,28 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                             }
                             sb_append(sb, "); long long _old = sub_obj_get(_o, _k); "
                                       "long long _nv = _old + (%d); "
-                                      "sub_obj_set(_o, _k, GEN_VK_INT, _nv); %s; })",
-                                      delta, is_post ? "_old" : "_nv");
+                                      "sub_obj_set(_o, _k, GEN_VK_INT, _nv); %s%s%s",
+                                      delta, value_return(sb), is_post ? "_old" : "_nv", value_end(sb));
                         } else {
-                            sb_append(sb, "({ SubArray *_a = (SubArray*)(");
+                            begin_value_block(sb);
+                            sb_append(sb, "SubArray *_a = (SubArray*)(");
                             generate_expression(sb, target->left);
                             sb_append(sb, "); long long _i = (long long)(");
                             generate_expression(sb, target->right);
                             sb_append(sb, "); long long _old = sub_array_get(_a, _i); "
                                       "long long _nv = _old + (%d); "
-                                      "sub_array_set_k(_a, _i, GEN_VK_INT, _nv); %s; })",
-                                      delta, is_post ? "_old" : "_nv");
+                                      "sub_array_set_k(_a, _i, GEN_VK_INT, _nv); %s%s%s",
+                                      delta, value_return(sb), is_post ? "_old" : "_nv", value_end(sb));
                         }
                     } else if (target && target->type == AST_MEMBER_ACCESS && target->value) {
                         char *esc = escape_c_string_literal(target->value);
-                        sb_append(sb, "({ SubObject *_o = (SubObject*)(");
+                        begin_value_block(sb);
+                        sb_append(sb, "SubObject *_o = (SubObject*)(");
                         generate_expression(sb, target->left);
                         sb_append(sb, "); long long _old = sub_obj_get(_o, \"%s\"); "
                                   "long long _nv = _old + (%d); "
-                                  "sub_obj_set(_o, \"%s\", GEN_VK_INT, _nv); %s; })",
-                                  esc, delta, esc, is_post ? "_old" : "_nv");
+                                  "sub_obj_set(_o, \"%s\", GEN_VK_INT, _nv); %s%s%s",
+                                  esc, delta, esc, value_return(sb), is_post ? "_old" : "_nv", value_end(sb));
                         free(esc);
                     } else if (is_post) {
                         sb_append(sb, "((");
@@ -1106,7 +1125,8 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
             break;
 
         case AST_OBJECT_LITERAL:
-            sb_append(sb, "({ SubObject *_o = sub_object_new(); ");
+            begin_value_block(sb);
+            sb_append(sb, "SubObject *_o = sub_object_new(); ");
             for (int i = 0; i < node->child_count; i++) {
                 ASTNode *pair = node->children[i];
                 if (!pair || !pair->value) continue;
@@ -1125,7 +1145,7 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                 }
                 free(esc);
             }
-            sb_append(sb, "_o; })");
+            sb_append(sb, "%s_o%s", value_return(sb), value_end(sb));
             break;
 
         case AST_ARRAY_ACCESS: {
@@ -1190,7 +1210,8 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                 }
             } else if (node->value && strcmp(node->value, "new") == 0) {
                 ASTNode *cls = class_lookup(node->left ? node->left->value : NULL);
-                sb_append(sb, "({ SubObject *_o = sub_object_new(); ");
+                begin_value_block(sb);
+                sb_append(sb, "SubObject *_o = sub_object_new(); ");
                 for (ASTNode *f = cls ? block_first(cls->body) : NULL; f; f = f->next) {
                     if (f->type != AST_VAR_DECL && f->type != AST_CONST_DECL) continue;
                     if (!f->value) continue;
@@ -1203,7 +1224,7 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     else sb_append(sb, "0LL");
                     sb_append(sb, "); ");
                 }
-                sb_append(sb, "_o; })");
+                sb_append(sb, "%s_o%s", value_return(sb), value_end(sb));
             } else if (node->left) {
                 DataType vt = infer_expr_type(node);
                 if (vt == TYPE_STRING) {
@@ -1337,9 +1358,10 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     sb_append(sb, "))");
                 } else if (method && strcmp(method, "clear") == 0) {
                     DataType rt = infer_expr_type(node->left->left);
-                    sb_append(sb, rt == TYPE_OBJECT ? "({ sub_obj_clear((SubObject*)(" : "({ sub_array_clear((SubArray*)(");
+                    begin_value_block(sb);
+                    sb_append(sb, rt == TYPE_OBJECT ? "sub_obj_clear((SubObject*)(" : "sub_array_clear((SubArray*)(");
                     generate_expression(sb, node->left->left);
-                    sb_append(sb, ")); 0LL; })");
+                    sb_append(sb, ")); %s0LL%s", value_return(sb), value_end(sb));
                 } else if (method && strcmp(method, "keys") == 0) {
                     sb_append(sb, "sub_obj_keys((SubObject*)(");
                     generate_expression(sb, node->left->left);
@@ -1404,7 +1426,7 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     } else {
                         /* Evaluate arguments strictly left-to-right into temporaries. */
                         int seq = g_loop_seq++;
-                        sb_append(sb, "({ ");
+                        begin_value_block(sb);
                         for (int i = 0; i < node->child_count; i++) {
                             ASTNode *arg = node->children[i];
                             DataType it = infer_expr_type(arg);
@@ -1445,6 +1467,7 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                                 sb_append(sb, "); ");
                             }
                         }
+                        sb_append(sb, "%s", value_return(sb));
                         sb_append(sb, "fprintf(%s, \"", stream);
                         for (int i = 0; i < node->child_count; i++) {
                             ASTNode *arg = node->children[i];
@@ -1459,7 +1482,7 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                         sb_append(sb, "\"");
                         for (int i = 0; i < node->child_count; i++)
                             sb_append(sb, ", _p%d_%d", seq, i);
-                        sb_append(sb, "); })");
+                        sb_append(sb, ")%s", value_end(sb));
                     }
                 } else if (strcmp(fn, "float") == 0) {
                     ASTNode *a0 = node->child_count > 0 ? node->children[0] : NULL;
@@ -1657,9 +1680,10 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     sb_append(sb, "))");
                 } else if (strcmp(fn, "clear") == 0) {
                     DataType rt = node->child_count > 0 ? infer_expr_type(node->children[0]) : TYPE_ARRAY;
-                    sb_append(sb, rt == TYPE_OBJECT ? "({ sub_obj_clear((SubObject*)(" : "({ sub_array_clear((SubArray*)(");
+                    begin_value_block(sb);
+                    sb_append(sb, rt == TYPE_OBJECT ? "sub_obj_clear((SubObject*)(" : "sub_array_clear((SubArray*)(");
                     if (node->child_count > 0) generate_expression(sb, node->children[0]); else sb_append(sb, "NULL");
-                    sb_append(sb, ")); 0LL; })");
+                    sb_append(sb, ")); %s0LL%s", value_return(sb), value_end(sb));
                 } else if (strcmp(fn, "args") == 0) {
                     sb_append(sb, "sub_args()");
                 } else if (strcmp(fn, "env") == 0) {
@@ -1667,9 +1691,10 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     if (node->child_count > 0) generate_expression(sb, node->children[0]); else sb_append(sb, "\"\"");
                     sb_append(sb, "))");
                 } else if (strcmp(fn, "exit") == 0) {
-                    sb_append(sb, "({ exit((int)(long long)(");
+                    begin_value_block(sb);
+                    sb_append(sb, "exit((int)(long long)(");
                     if (node->child_count > 0) generate_expression(sb, node->children[0]); else sb_append(sb, "0");
-                    sb_append(sb, ")); 0LL; })");
+                    sb_append(sb, ")); %s0LL%s", value_return(sb), value_end(sb));
                 } else if (strcmp(fn, "read_file") == 0) {
                     sb_append(sb, "sub_read_file((const char*)(");
                     if (node->child_count > 0) generate_expression(sb, node->children[0]); else sb_append(sb, "\"\"");
@@ -2018,7 +2043,8 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     sb_append(sb, "))");
                 } else if (strcmp(fn, "json_stringify") == 0) {
                     if (node->child_count > 0 && is_obj_slot_expr(node->children[0])) {
-                        sb_append(sb, "({ SubObject *_jo = (SubObject*)(");
+                        begin_value_block(sb);
+                        sb_append(sb, "SubObject *_jo = (SubObject*)(");
                         generate_expression(sb, node->children[0]->left);
                         sb_append(sb, "); const char *_jk = ");
                         if (node->children[0]->type == AST_MEMBER_ACCESS) {
@@ -2030,7 +2056,7 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                             generate_expression(sb, node->children[0]->right);
                             sb_append(sb, ")");
                         }
-                        sb_append(sb, "; sub_json_stringify_val(sub_obj_get_kind(_jo, _jk), sub_obj_get(_jo, _jk)); })");
+                        sb_append(sb, "; %ssub_json_stringify_val(sub_obj_get_kind(_jo, _jk), sub_obj_get(_jo, _jk))%s", value_return(sb), value_end(sb));
                     } else if (node->child_count > 0) {
                         DataType at = infer_expr_type(node->children[0]);
                         int vk = val_kind_code(node->children[0], TYPE_INT);
@@ -2254,7 +2280,7 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     }
                     if (fdecl && node->child_count > 1) {
                         int seq = g_loop_seq++;
-                        sb_append(sb, "({ ");
+                        begin_value_block(sb);
                         for (int i = 0; i < node->child_count; i++) {
                             const char *pt = (i < fdecl->child_count)
                                 ? c_param_type(fdecl->children[i]) : "long long";
@@ -2265,12 +2291,13 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                                 generate_expression(sb, node->children[i]);
                             sb_append(sb, "; ");
                         }
+                        sb_append(sb, "%s", value_return(sb));
                         sb_append(sb, "%s(", cname);
                         for (int i = 0; i < node->child_count; i++) {
                             if (i > 0) sb_append(sb, ", ");
                             sb_append(sb, "_ca%d_%d", seq, i);
                         }
-                        sb_append(sb, "); })");
+                        sb_append(sb, ")%s", value_end(sb));
                     } else {
                         sb_append(sb, "%s(", cname);
                         for (int i = 0; i < node->child_count; i++) {
@@ -3177,18 +3204,20 @@ static ASTNode* class_lookup(const char *name) {
     return NULL;
 }
 
-static char* generate_c_code(ASTNode *ast) {
+static char* generate_shared_code(ASTNode *ast, bool cpp) {
     g_class_count = 0;
     classes_collect(ast);
 
     StringBuilder *sb = sb_create();
     if (!sb) return NULL;
 
+    sb->cpp = cpp;
     optimize_c_output(ast);
     g_program_ast = ast;
     fn_hash_rebuild(ast);
 
-    sb_append(sb, "/*\n * Generated by SUB Language Compiler\n * C99 Compliant Output\n */\n\n");
+    if (cpp) sb_append(sb, "// Generated by SUB Language Compiler (C++17 Target)\n#include <iostream>\n#include <string>\n");
+    else sb_append(sb, "/*\n * Generated by SUB Language Compiler\n * C99 Compliant Output\n */\n\n");
     sb_append(sb, "/* Standard Library Headers */\n");
     sb_append(sb, "#include <stdio.h>\n");
     sb_append(sb, "#include <stdlib.h>\n");
@@ -3250,7 +3279,7 @@ static char* generate_c_code(ASTNode *ast) {
     sb_append(sb, "static inline char* sub_strdup(const char *s) {\n");
     sb_append(sb, "    if (!s) return NULL;\n");
     sb_append(sb, "    size_t len = strlen(s) + 1;\n");
-    sb_append(sb, "    char *copy = malloc(len);\n");
+    sb_append(sb, "    char *copy = (char*)malloc(len);\n");
     sb_append(sb, "    if (copy) memcpy(copy, s, len);\n");
     sb_append(sb, "    return copy;\n");
     sb_append(sb, "}\n");
@@ -4798,6 +4827,18 @@ static char* generate_android(ASTNode *ast) {
 static char* generate_ios(ASTNode *ast) {
     infer_function_signatures(ast);
     return codegen_swift(ast, "");
+}
+
+static char* generate_c_code(ASTNode *ast) {
+    return generate_shared_code(ast, false);
+}
+
+char* codegen_cpp_objects(ASTNode *ast) {
+    if (contains_why(ast)) {
+        fprintf(stderr, "Error: 'why' provenance is supported by subi only\n");
+        return NULL;
+    }
+    return generate_shared_code(ast, true);
 }
 
 static char* generate_web(ASTNode *ast) {

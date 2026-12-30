@@ -7,7 +7,6 @@
 #define _GNU_SOURCE
 #include "codegen_cpp.h"
 
-int codegen_reject_unsupported(ASTNode *n, const char *lang);
 #include "codegen_infer.h"
 #include "codegen_switch.h"
 #include "codegen_globals.h"
@@ -221,22 +220,22 @@ static char* escape_string_for_cpp(const char *raw) {
 static void generate_expr_cpp(StringBuilder *sb, ASTNode *node);
 static void generate_node_cpp(StringBuilder *sb, ASTNode *node, int indent);
 
-static bool ast_needs_map(ASTNode *node) {
+static bool needs_object_runtime(ASTNode *node) {
     if (!node) return false;
-    if (node->type == AST_OBJECT_LITERAL) return true;
-    if (ast_needs_map(node->left)) return true;
-    if (ast_needs_map(node->right)) return true;
-    if (ast_needs_map(node->condition)) return true;
+    if (node->type == AST_OBJECT_LITERAL || node->type == AST_CLASS_DECL) return true;
+    if (needs_object_runtime(node->left)) return true;
+    if (needs_object_runtime(node->right)) return true;
+    if (needs_object_runtime(node->condition)) return true;
     if (node->child_count > 0) {
         for (int i = 0; i < node->child_count; i++) {
-            if (ast_needs_map(node->children[i])) return true;
+            if (needs_object_runtime(node->children[i])) return true;
         }
         if (node->body && node->children[0] != node->body) {
-            if (ast_needs_map(node->body)) return true;
+            if (needs_object_runtime(node->body)) return true;
         }
     } else if (node->body) {
         for (ASTNode *s = node->body; s; s = s->next) {
-            if (ast_needs_map(s)) return true;
+            if (needs_object_runtime(s)) return true;
         }
     }
     return false;
@@ -448,19 +447,6 @@ static void generate_expr_cpp(StringBuilder *sb, ASTNode *node) {
             sb_append(sb, "}");
             break;
         }
-
-        case AST_OBJECT_LITERAL:
-            sb_append(sb, "std::map<std::string, std::string>{");
-            for (int i = 0; i < node->child_count; i++) {
-                ASTNode *pair = node->children[i];
-                if (!pair) continue;
-                if (i > 0) sb_append(sb, ", ");
-                sb_append(sb, "{\"%s\", ", pair->value ? pair->value : "");
-                generate_expr_cpp(sb, pair->right);
-                sb_append(sb, "}");
-            }
-            sb_append(sb, "}");
-            break;
 
         case AST_MEMBER_ACCESS:
             generate_expr_cpp(sb, node->left);
@@ -791,16 +777,6 @@ static void generate_node_cpp(StringBuilder *sb, ASTNode *node, int indent) {
             }
             break;
 
-        case AST_CLASS_DECL:
-            indent_code(sb, indent);
-            sb_append(sb, "class %s {\npublic:\n", node->value ? node->value : "Object");
-            if (node->body) {
-                generate_node_cpp(sb, node->body, indent + 1);
-            }
-            indent_code(sb, indent);
-            sb_append(sb, "};\n");
-            break;
-
         case AST_TRY_STMT:
             indent_code(sb, indent);
             sb_append(sb, "try {\n");
@@ -881,8 +857,10 @@ CPPVersion codegen_cpp_parse_version(const char *version_str) {
 char* codegen_cpp(ASTNode *ast, const char *source, CPPCodegenOptions *options) {
     (void)source; /* Reserved for embedded code extraction */
     (void)options; /* Options reserved for future fine-tuning */
-    if (codegen_reject_unsupported(ast, "c++"))
-        return NULL;
+    /* A whole program must agree on the representation of aliased arrays
+       and mixed-type object fields, including across function calls. */
+    if (needs_object_runtime(ast))
+        return codegen_cpp_objects(ast);
 
     StringBuilder *sb = sb_create();
     if (!sb) return NULL;
@@ -901,9 +879,6 @@ char* codegen_cpp(ASTNode *ast, const char *source, CPPCodegenOptions *options) 
        program uses an array, and a template still has to name its types. */
     sb_append(sb, "#include <string>\n");
     sb_append(sb, "#include <vector>\n");
-    if (ast_needs_map(ast)) {
-        sb_append(sb, "#include <map>\n");
-    }
     sb_append(sb, "\n");
 
     /* Integer division by zero is undefined behaviour in C++ and lands as

@@ -223,11 +223,9 @@ def check(case, target, spec, workdir):
 
     rc, _, err = run([SUB, case, target], workdir)
     if rc != 0:
-        # Some constructs are a language-level fit for only some targets:
-        # objects and classes transpile to python, javascript and ruby, but
-        # are refused (clearly, at transpile time) by the statically typed
-        # targets. A target that says so up front has nothing to test.
-        if "not supported by the" in (err or "") and "transpiler" in (err or ""):
+        # Some targets still reject dynamic objects. C++ must run the full
+        # suite, including object/class and collection aliasing cases.
+        if target != "cpp" and "not supported by the" in (err or "") and "transpiler" in (err or ""):
             return "skip", "target does not support this construct"
         return "fail", "transpile failed: %s" % first_errors(err)
 

@@ -48,8 +48,7 @@ FIXTURES = [
     ("fizzbuzz.sb", fizzbuzz_output()),
     ("fibonacci.sb", fibonacci_output()),
     # A class program that used to die with "undefined variable 'Point'"
-    # through subi and segfault through subc's C backend. The c++ target
-    # honestly refuses it (see the SKIP in the cpp step).
+    # through subi and segfault through subc's C backend.
     ("../tests/test_class.sb", "10\n20"),
 ]
 
@@ -329,21 +328,20 @@ def main():
         test_transpile_and_run(sb_file, expected, "js", ".js", ["node"])
         # C++ needs a compile step first, so it's handled separately below
         # rather than through test_transpile_and_run's single-runner shape.
-        stem = os.path.splitext(fname)[0]
+        stem = os.path.splitext(os.path.basename(fname))[0]
         if CXX_BIN:
             label = f"sub cpp(compiled): {fname}"
             rc, out = run([SUB, sb_file, "cpp"])
             cpp_file = os.path.join(ROOT_DIR, stem + ".cpp")
-            if "not supported by the" in out and "transpiler" in out:
-                # Honest refusal: the c++ target cannot express this
-                # construct and says so. Nothing to test there.
-                print(f"  SKIP {label} ({' '.join(l for l in out.splitlines() if 'not supported' in l)[:60]})")
-            elif rc == 0 and os.path.exists(cpp_file):
+            if rc == 0 and os.path.exists(cpp_file):
                 bin_path = os.path.join(ROOT_DIR, stem + "_cpp" + EXE)
-                rc, out = run([CXX_BIN, cpp_file, "-o", bin_path])
+                rc, out = run([CXX_BIN, "-std=c++17", "-pedantic-errors", cpp_file, "-o", bin_path])
                 if rc == 0 and os.path.exists(bin_path):
                     rc, run_out = run([bin_path])
-                    check_suffix(run_out, expected, label)
+                    if rc == 0:
+                        check_suffix(run_out, expected, label)
+                    else:
+                        fail(label, f"C++ program exited with {rc}: {run_out}")
                     os.remove(bin_path)
                 else:
                     fail(label, f"{CXX_BIN} compile failed: {out}")
