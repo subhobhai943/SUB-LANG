@@ -82,9 +82,54 @@ for i in range(0, bound) {
 }
 let pick = true ? "yes" : "no"
 print(pick)
+
+fn truth(v) {
+    if v { print("yes") } else { print("no") }
+    print(!v)
+    print(v || false)
+    print(true && v)
+}
+truth([])
+truth({})
+truth(0)
+truth("")
+truth([1])
+truth("ok")
+fn side_effect() {
+    print("evaluated")
+    return true
+}
+print(false && side_effect())
+print(true || side_effect())
+print(true && side_effect())
+let n = 3
+for n in range(n) { print(n) }
+print(n)
+let items = [4, 5]
+for items in items { print(items) }
+print(items)
+let rows = [[1, 2], [3]]
+for rows in rows {
+    for rows in rows { print(rows) }
+    print(rows)
+}
+print(rows)
+let empty = []
+if false { print("bad") } elif empty { print("bad") } else { print("empty") }
+while empty { print("bad"); break }
+let turns = 0
+do {
+    turns = turns + 1
+    if turns > 1 { break }
+} while (empty)
+print(turns)
 '''
 EXPECTED = ["42", "cleanup", "outer", "before catch", "inner", "before rethrow",
             "5", "before return", "7", "0", "1", "replacement", "2", "0", "1", "2", "yes"]
+EXPECTED += ["no", "true", "false", "false"] * 4
+EXPECTED += ["yes", "false", "true", "true"] * 2
+EXPECTED += ["false", "true", "evaluated", "true", "0", "1", "2", "3", "4", "5", "[4, 5]"]
+EXPECTED += ["1", "2", "[1, 2]", "3", "[3]", "[[1, 2], [3]]", "empty", "1"]
 
 
 class TranspilerFlow(unittest.TestCase):

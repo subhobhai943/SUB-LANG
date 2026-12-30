@@ -766,12 +766,34 @@ static int any_float_operand(ASTNode *node) {
            infer_expr_type(node->right) == TYPE_FLOAT;
 }
 
+/* Host logical operators short circuit but may return either operand.
+   Convert each evaluated operand in place, keeping the right side lazy. */
+static void emit_truth_test(StringBuilder *sb, ASTNode *expr, TargetLang lang, ExprGen gen) {
+    sb_append(sb, "%s(", lang == LANG_PY ? "bool" :
+                         lang == LANG_RUBY ? "_sub_truthy" : "_subTruthy");
+    gen(sb, expr);
+    sb_append(sb, ")");
+}
+
 /* Emits a special form and returns 1, or returns 0 to let the caller emit the
    ordinary infix expression. */
 static int emit_special_binop(StringBuilder *sb, ASTNode *node,
                               TargetLang lang, ExprGen gen) {
     const char *op = node->value;
     if (!op) return 0;
+
+    if (lang == LANG_PY || lang == LANG_JS || lang == LANG_RUBY) {
+        int is_and = !strcmp(op, "&&") || !strcmp(op, "and");
+        if (is_and || !strcmp(op, "||") || !strcmp(op, "or")) {
+            sb_append(sb, "(");
+            emit_truth_test(sb, node->left, lang, gen);
+            sb_append(sb, "%s", lang == LANG_PY ? (is_and ? " and " : " or ")
+                                                 : (is_and ? " && " : " || "));
+            emit_truth_test(sb, node->right, lang, gen);
+            sb_append(sb, ")");
+            return 1;
+        }
+    }
 
     /* Java is the one target where comparing strings with the operators
        does the wrong thing: == compares references rather than contents,
@@ -1119,13 +1141,7 @@ static void generate_expr_python(StringBuilder *sb, ASTNode *node) {
             }
             sb_append(sb, "(");
             generate_expr_python(sb, node->left);
-            if (node->value && (strcmp(node->value, "&&") == 0 || strcmp(node->value, "and") == 0)) {
-                sb_append(sb, " and ");
-            } else if (node->value && (strcmp(node->value, "||") == 0 || strcmp(node->value, "or") == 0)) {
-                sb_append(sb, " or ");
-            } else {
-                sb_append(sb, " %s ", node->value ? node->value : "+");
-            }
+            sb_append(sb, " %s ", node->value ? node->value : "+");
             generate_expr_python(sb, node->right);
             sb_append(sb, ")");
             break;
@@ -1441,8 +1457,12 @@ static void generate_node_python(StringBuilder *sb, ASTNode *node, int indent) {
         case AST_FOR_STMT: {
             int scope_mark = g_nscope, rename_mark = g_nrename;
             indent_code(sb, indent);
-            sb_append(sb, "for %s in ",
-                      shadow_declare_loop_var(node->value ? node->value : "i"));
+            /* The iterable sees the enclosing binding. Python has no loop
+               scope, so introduce a private name only for the body. */
+            const char *name = node->value ? node->value : "i";
+            int id = g_rename_seq++;
+            if (rename_mark < SHADOW_MAX) sb_append(sb, "for _sub_item_%d in ", id);
+            else sb_append(sb, "for %s in ", name);
             if (node->children && node->child_count > 0) {
                 ASTNode *range = node->children[0];
                 if (range && range->type == AST_RANGE_EXPR) {
@@ -1461,6 +1481,12 @@ static void generate_node_python(StringBuilder *sb, ASTNode *node, int indent) {
             } else {
                 sb_append(sb, "range(10)");
             }
+            if (rename_mark < SHADOW_MAX) {
+                g_rename[rename_mark].from = name;
+                snprintf(g_rename[rename_mark].to, sizeof g_rename[0].to, "_sub_item_%d", id);
+                g_nrename++;
+            }
+            scope_push(name);
             sb_append(sb, ":\n");
             generate_node_python(sb, node->body, indent + 1);
             if (!node->body || block_first(node->body) == NULL) {
@@ -1920,12 +1946,17 @@ static void generate_expr_js(StringBuilder *sb, ASTNode *node) {
             sb_append(sb, ")");
             break;
         case AST_UNARY_EXPR:
-            sb_append(sb, "%s", node->value ? node->value : "");
-            generate_expr_js(sb, node->right);
+            if (node->value && (!strcmp(node->value, "!") || !strcmp(node->value, "not"))) {
+                sb_append(sb, "!");
+                emit_truth_test(sb, node->right ? node->right : node->left, LANG_JS, generate_expr_js);
+            } else {
+                sb_append(sb, "%s", node->value ? node->value : "");
+                generate_expr_js(sb, node->right ? node->right : node->left);
+            }
             break;
         case AST_TERNARY_EXPR:
             sb_append(sb, "(");
-            generate_expr_js(sb, node->condition);
+            emit_truth_test(sb, node->condition, LANG_JS, generate_expr_js);
             sb_append(sb, " ? ");
             generate_expr_js(sb, node->left);
             sb_append(sb, " : ");
@@ -2083,7 +2114,7 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
             generate_node_js(sb, node->body, indent + 1);
             indent_code(sb, indent);
             sb_append(sb, "} while (");
-            generate_expr_js(sb, node->condition);
+            emit_truth_test(sb, node->condition, LANG_JS, generate_expr_js);
             sb_append(sb, ");\n");
             break;
         case AST_BREAK_STMT:
@@ -2254,7 +2285,7 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
         case AST_IF_STMT: {
             indent_code(sb, indent);
             sb_append(sb, "if (");
-            generate_expr_js(sb, node->condition);
+            emit_truth_test(sb, node->condition, LANG_JS, generate_expr_js);
             sb_append(sb, ") {\n");
             generate_node_js(sb, node->body, indent + 1);
             indent_code(sb, indent);
@@ -2262,7 +2293,7 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
             ASTNode *branch = node->right;
             while (branch && branch->type == AST_IF_STMT) {
                 sb_append(sb, " else if (");
-                generate_expr_js(sb, branch->condition);
+                emit_truth_test(sb, branch->condition, LANG_JS, generate_expr_js);
                 sb_append(sb, ") {\n");
                 generate_node_js(sb, branch->body, indent + 1);
                 indent_code(sb, indent);
@@ -2299,9 +2330,13 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
             }
             // Check for collection iteration
             else if (node->condition) {
-                sb_append(sb, "for (let %s of ", node->value ? node->value : "item");
+                /* Avoid a temporal dead zone in `for items in items`. */
+                int id = g_rename_seq++;
+                sb_append(sb, "for (const _sub_item_%d of ", id);
                 generate_expr_js(sb, node->condition);
                 sb_append(sb, ") {\n");
+                indent_code(sb, indent + 1);
+                sb_append(sb, "let %s = _sub_item_%d;\n", node->value ? node->value : "item", id);
             }
             // Fallback
             else {
@@ -2320,7 +2355,7 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
         case AST_WHILE_STMT:
             indent_code(sb, indent);
             sb_append(sb, "while (");
-            generate_expr_js(sb, node->condition);
+            emit_truth_test(sb, node->condition, LANG_JS, generate_expr_js);
             sb_append(sb, ") {\n");
             generate_node_js(sb, node->body, indent + 1);
             indent_code(sb, indent);
@@ -2465,6 +2500,14 @@ static void generate_node_js(StringBuilder *sb, ASTNode *node, int indent) {
     }
 }
 
+static void emit_js_truthy(StringBuilder *sb, int ts) {
+    sb_append(sb, "function _subTruthy(v%s)%s {\n"
+                  "    if (Array.isArray(v)) return v.length !== 0;\n"
+                  "    if (v !== null && typeof v === 'object') return Object.keys(v).length !== 0;\n"
+                  "    return !!v;\n"
+                  "}\n", ts ? ": any" : "", ts ? ": boolean" : "");
+}
+
 /* Read synchronously so input() also works inside ordinary SUB functions.
    Keep unread bytes between calls and decode complete UTF-8 lines. */
 static void emit_js_input(StringBuilder *sb, int ts) {
@@ -2510,6 +2553,7 @@ char* codegen_javascript(ASTNode *ast, const char *source) {
     /* printf's %g, as the interpreter prints floats. JavaScript has one
        number type, so which values get this treatment is decided at
        transpile time from the inferred type, not at runtime. */
+    emit_js_truthy(sb, 0);
     emit_js_input(sb, 0);
     sb_append(sb, "function _subFmt(d) {\n");
     sb_append(sb, "    if (Number.isNaN(d)) return 'nan';\n");
@@ -2693,6 +2737,7 @@ char* codegen_typescript(ASTNode *ast, const char *source) {
     sb_append(sb, "declare const process: any;\n");
     sb_append(sb, "declare function require(mod: string): any;\n\n");
 
+    emit_js_truthy(sb, 1);
     emit_js_input(sb, 1);
     sb_append(sb, "function _subFmt(d: number): string {\n");
     sb_append(sb, "    if (Number.isNaN(d)) return 'nan';\n");
@@ -4818,7 +4863,7 @@ static void generate_expr_ruby(StringBuilder *sb, ASTNode *node) {
 
         case AST_TERNARY_EXPR:
             sb_append(sb, "(");
-            generate_expr_ruby(sb, node->condition);
+            emit_truth_test(sb, node->condition, LANG_RUBY, generate_expr_ruby);
             sb_append(sb, " ? ");
             generate_expr_ruby(sb, node->left);
             sb_append(sb, " : ");
@@ -4920,10 +4965,13 @@ static void generate_expr_ruby(StringBuilder *sb, ASTNode *node) {
             break;
         }
         case AST_UNARY_EXPR:
-            /* Without this case the operand vanished entirely: abs(-7)
-               generated `().abs` and classify(-5) generated `classify()`. */
-            sb_append(sb, "%s", node->value ? node->value : "");
-            generate_expr_ruby(sb, node->right ? node->right : node->left);
+            if (node->value && (!strcmp(node->value, "!") || !strcmp(node->value, "not"))) {
+                sb_append(sb, "!");
+                emit_truth_test(sb, node->right ? node->right : node->left, LANG_RUBY, generate_expr_ruby);
+            } else {
+                sb_append(sb, "%s", node->value ? node->value : "");
+                generate_expr_ruby(sb, node->right ? node->right : node->left);
+            }
             break;
         case AST_ARRAY_LITERAL:
             sb_append(sb, "[");
@@ -5034,7 +5082,7 @@ static void generate_node_ruby(StringBuilder *sb, ASTNode *node, int indent) {
             generate_node_ruby(sb, node->body, indent + 1);
             indent_ruby(sb, indent);
             sb_append(sb, "end while (");
-            generate_expr_ruby(sb, node->condition);
+            emit_truth_test(sb, node->condition, LANG_RUBY, generate_expr_ruby);
             sb_append(sb, ")\n");
             break;
 
@@ -5159,14 +5207,14 @@ static void generate_node_ruby(StringBuilder *sb, ASTNode *node, int indent) {
         case AST_IF_STMT:
             indent_ruby(sb, indent);
             sb_append(sb, "if ");
-            generate_expr_ruby(sb, node->condition);
+            emit_truth_test(sb, node->condition, LANG_RUBY, generate_expr_ruby);
             sb_append(sb, "\n");
             generate_node_ruby(sb, node->body, indent + 1);
             if (node->right) {
                 if (node->right->type == AST_IF_STMT) {
                     indent_ruby(sb, indent);
                     sb_append(sb, "elsif ");
-                    generate_expr_ruby(sb, node->right->condition);
+                    emit_truth_test(sb, node->right->condition, LANG_RUBY, generate_expr_ruby);
                     sb_append(sb, "\n");
                     generate_node_ruby(sb, node->right->body, indent + 1);
                     if (node->right->right) {
@@ -5174,7 +5222,7 @@ static void generate_node_ruby(StringBuilder *sb, ASTNode *node, int indent) {
                         while (else_branch && else_branch->type == AST_IF_STMT) {
                             indent_ruby(sb, indent);
                             sb_append(sb, "elsif ");
-                            generate_expr_ruby(sb, else_branch->condition);
+                            emit_truth_test(sb, else_branch->condition, LANG_RUBY, generate_expr_ruby);
                             sb_append(sb, "\n");
                             generate_node_ruby(sb, else_branch->body, indent + 1);
                             else_branch = else_branch->right;
@@ -5244,7 +5292,7 @@ static void generate_node_ruby(StringBuilder *sb, ASTNode *node, int indent) {
         case AST_WHILE_STMT:
             indent_ruby(sb, indent);
             sb_append(sb, "while ");
-            generate_expr_ruby(sb, node->condition);
+            emit_truth_test(sb, node->condition, LANG_RUBY, generate_expr_ruby);
             sb_append(sb, "\n");
             generate_node_ruby(sb, node->body, indent + 1);
             indent_ruby(sb, indent);
@@ -5386,6 +5434,13 @@ char* codegen_ruby(ASTNode *ast, const char *source) {
     /* SUB prints a float with no fractional part as an integer (sqrt(81.0)
        is 9, not 9.0) and spells booleans true/false, which Ruby already
        does. Route printing through a helper for the float case. */
+    sb_append(sb, "\ndef _sub_truthy(v)\n"
+                  "  case v\n"
+                  "  when NilClass, FalseClass then false\n"
+                  "  when Numeric then !v.zero?\n"
+                  "  when String, Array, Hash then !v.empty?\n"
+                  "  else true\n"
+                  "  end\nend\n");
     sb_append(sb, "\ndef _sub_input(prompt = '')\n"
                   "  STDOUT.write(_sub_str(prompt))\n"
                   "  STDOUT.flush\n"
