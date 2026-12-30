@@ -60,6 +60,8 @@ jobs:
 
       - name: Native allocator boundaries
         run: python3 tests/test_native_allocator.py
+      - name: Native object lifetimes and loop memory usage
+        run: python3 tests/test_native_lifetime.py
       - name: Windows x86-64 PE32+ (ASLR+W^X) & Android 16KB ELF targets
         run: python3 tests/test_native_win_android.py
 

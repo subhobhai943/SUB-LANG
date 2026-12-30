@@ -148,14 +148,6 @@ static void native_classes_collect(ASTNode *n) {
     }
 }
 
-static ASTNode *native_class_lookup(const char *name) {
-    if (!name) return NULL;
-    for (int i = 0; i < g_native_class_count; i++)
-        if (g_native_classes[i]->value &&
-            strcmp(g_native_classes[i]->value, name) == 0)
-            return g_native_classes[i];
-    return NULL;
-}
 
 /* The program's top-level variables. Unlike F.locals these outlive a
    function, so reset_fn() leaves them alone. */
@@ -3152,7 +3144,7 @@ static void gen_expr(ASTNode *n) {
         }
 
         if (!strcmp(m, "new") && n->left->type == AST_IDENTIFIER) {
-            ASTNode *cls = native_class_lookup(n->left->value);
+            ASTNode *cls = native_find_class(g_native_classes, g_native_class_count, n->left->value);
             if (!cls) {
                 nc_fail(C, "'%s' is not a class (line %d)",
                         n->left->value ? n->left->value : "?", n->line);
@@ -4857,7 +4849,8 @@ static void emit_function(ASTNode *fn, const char *name) {
 
     /* Windows x64 uses multiple VirtualAlloc chunks, not one arena. */
     if (C->os != X64_OS_WINDOWS && !fn_find("len") && !fn_find("push") &&
-        !fn_find("append") && !fn_find("str") && native_scratch_scope(fn, ret)) {
+        !fn_find("append") && !fn_find("str") &&
+        native_scratch_scope(fn, ret, g_native_classes, g_native_class_count)) {
         F.arena_mark = save_scratch();
     }
     if (fn) {

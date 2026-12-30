@@ -172,13 +172,6 @@ static NFn *fn_add(LowerCtx *L, const char *name, int nparams, ASTNode *node) {
     return f;
 }
 
-static ASTNode *class_find(LowerCtx *L, const char *name) {
-    if (!name) return NULL;
-    for (int i = 0; i < L->nclasses; i++)
-        if (L->classes[i]->value && !strcmp(L->classes[i]->value, name))
-            return L->classes[i];
-    return NULL;
-}
 
 static NVar *glb_find(LowerCtx *L, const char *name) {
     if (!name) return NULL;
@@ -1409,7 +1402,7 @@ static DataType gen_expr(LowerCtx *L, ASTNode *n) {
             return TYPE_INT;
         }
         if (!strcmp(m, "new") && n->left && n->left->type == AST_IDENTIFIER) {
-            ASTNode *cls = class_find(L, n->left->value);
+            ASTNode *cls = native_find_class(L->classes, L->nclasses, n->left->value);
             if (!cls) { l_fail(L, "'%s' is not a class (line %d)", n->left->value, n->line); return TYPE_OBJECT; }
             int s_obj = nir_new_local(L->F);
             nir_call(L->F, V0, L->M->rt_id[NRT_OBJ_NEW], 0);
@@ -2404,7 +2397,8 @@ static void lower_user_func(LowerCtx *L, NFn *fn) {
 
     if (!try_lower_recursive_binadd_nir(L, fn)) {
         if (!L->object && !fn_find(L, "len") && !fn_find(L, "push") &&
-            !fn_find(L, "append") && !fn_find(L, "str") && native_scratch_scope(n, fn->ret_type)) {
+            !fn_find(L, "append") && !fn_find(L, "str") &&
+            native_scratch_scope(n, fn->ret_type, L->classes, L->nclasses)) {
             L->arena_mark = save_scratch(L);
         }
         gen_block(L, n->body);

@@ -9,8 +9,8 @@ not guarantees of the current implementation.
 
 | Execution path | Current allocation model | Remaining limitation |
 | --- | --- | --- |
-| Direct x86-64 Linux/Android | Fixed bump arena (2 GiB heap) | Only proven temporary array and string scopes are reclaimed |
-| Direct NIR Linux/Android targets | Fixed bump arena (64 MiB BSS including metadata) | Only proven temporary array and string scopes are reclaimed |
+| Direct x86-64 Linux/Android | Fixed bump arena (2 GiB heap) | Reclamation requires a proven local lifetime |
+| Direct NIR Linux/Android targets | Fixed bump arena (64 MiB BSS including metadata) | Reclamation requires a proven local lifetime |
 | Direct x86-64 Windows | VirtualAlloc-backed bump chunks | No per-value or scope reclamation; separate allocator needs equivalent boundary tests |
 | Interpreter/VM | Reference counting plus cycle collection | Must migrate to the new ownership model before removing the collector |
 | C/transpiled execution | Backend-specific runtimes | Must be reviewed separately; direct-native guarantees do not imply parity |
@@ -77,13 +77,22 @@ the inner loop exits. Only numeric updates can carry new values across
 iterations. The loop may create local numeric arrays, push through local
 aliases, convert numbers with `str`, concatenate strings and read lengths.
 
+The analysis records the fields of each object literal and each class instance
+with literal defaults. Aliases refer to the same construction site. Reading a
+known field by name or literal key preserves the field's original lifetime,
+even through a nested object. A local field may receive a replacement number
+or string of the same kind. Numeric array elements can be updated in place.
+
 Growing an outer array could leave its buffer pointing into reclaimed space.
 A push through any alias of that array disables reuse for the whole function.
+The same rule applies to writes through an outer object, including an alias
+stored in a field of a newly created object.
 Early transfers within a loop also disable reuse.
 
-Returning an array or string, writing through a caller-owned reference or
+Returning an array, object or string, writing through a caller-owned reference or
 using an unknown call disables this optimization.
-The analysis also declines shadowing, complex values and more than 64 bindings.
+The analysis also declines shadowing, dynamic object keys, changes of field
+type, more than 64 simultaneous bindings or more than 128 tracked fields.
 Windows x86-64 uses multiple chunks and is excluded. No general ownership or
 borrow checker is implied. An exception that bypasses a return cannot trigger
 early reuse. Its storage remains allocated.

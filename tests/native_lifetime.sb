@@ -61,6 +61,66 @@ fn nested(rows, cols) {
     }
     return score
 }
+# Local records can be released. A caller-visible field write must survive.
+fn record_sum(limit) {
+    let sum = 0
+    for i in range(limit) {
+        let record = {value: i, note: "v" + str(i), extra: {weight: 2}}
+        let alias = record
+        alias.value = alias.value + 1
+        sum = sum + record.value + len(record.note) + record.extra.weight
+    }
+    return sum
+}
+fn borrow_label(limit) {
+    let out = {label: "old"}
+    for k in range(limit) {
+        let view = out
+        view.label = "id:" + str(k)
+    }
+    return len(out.label)
+}
+fn make_object(code) {
+    let envelope = {value: code, label: "ok" + str(code)}
+    return envelope
+}
+# Class instances must remain distinct. Wrapping an outer array in a record
+# must preserve its longer lifetime even when an inner alias grows it.
+class Pair {
+    let a = 1
+    let tag = "x"
+}
+fn class_sum(limit) {
+    let total = 0
+    for i in range(limit) {
+        let left = Pair.new
+        let right = Pair.new
+        let alternate = left
+        alternate.a = i
+        alternate.tag = "v" + str(i)
+        total = total + left.a + right.a + len(left.tag)
+    }
+    return total
+}
+fn arrays_in_object(limit) {
+    let total = 0
+    for i in range(limit) {
+        let item = {numbers: [i, 2, 3, 4]}
+        let nums = item.numbers
+        push(nums, 5)
+        total = total + len(item.numbers)
+    }
+    return total
+}
+fn object_borrow() {
+    let out = [1, 2, 3, 4]
+    for i in range(4) {
+        let box = {values: out}
+        let vals = box.values
+        push(vals, i)
+    }
+    return out[7]
+}
 fn keep_label(n) {
     let label = "saved:" + str(n)
     return label
@@ -75,6 +135,7 @@ fn grow_caller(items) {
     push(items, temp[0])
     return len(items)
 }
+let saved_object = make_object(7)
 let saved_text = keep_label(42)
 let saved = retain(41)
 let caller = [1, 2, 3, 4]
@@ -90,6 +151,13 @@ println(text_size(iterations))
 println(nested(1, iterations))
 println(nested(iterations, 1))
 println(persistent(40))
+println(record_sum(iterations))
+println(borrow_label(13))
+println(saved_object.value)
+println(saved_object.label)
+println(class_sum(iterations))
+println(arrays_in_object(iterations))
+println(object_borrow())
 println(saved_text)
 println(saved)
 println(caller)
