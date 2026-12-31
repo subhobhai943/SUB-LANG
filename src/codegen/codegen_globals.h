@@ -38,6 +38,9 @@ typedef struct {
    is not collected. */
 void globals_collect(Globals *g, ASTNode *program);
 
+/* Source-order index of the first declaration, or -1 if absent. */
+int globals_index(const Globals *g, const char *name);
+
 /* Whether `name` is one of them. Backends ask this at an assignment or a
    read to decide whether it refers to a global. */
 int globals_has(const Globals *g, const char *name);

@@ -192,6 +192,35 @@ println("miss_has_err=" + str(len(r4["err"]) > 0))
           f"comp={comp.returncode} cerr={comp.stderr!r} rc={rc.returncode if rc else None} out={rc.stdout if rc else None!r}")
 
 
+def test_c_global_names(workdir):
+    # subpkg uses j1 for a JSON result. Some math headers declare j1 and
+    # y1, and a local with the same name must still shadow a SUB global.
+    code = r'''
+let j1 = 21
+let y1 = 3
+let sub_global_0_j1 = 30
+let log = 10
+fn bump(j1) {
+    let sub_global_0_j1 = j1 + 1
+    return sub_global_0_j1
+}
+fn read_total() { return j1 + y1 + log + sub_global_0_j1 }
+println(bump(12))
+println(read_total())
+for y1 in range(2) { println(y1) }
+for j1 in [5, 7] { println(j1) }
+j1 *= 2
+println(read_total())
+'''
+    expected = "13\n64\n0\n1\n5\n7\n85\n"
+    interp = run_subi(code, workdir)
+    comp, run = compile_and_run_subc(code, workdir, "c_global_names")
+    check(interp.returncode == 0 and interp.stdout == expected and
+          run is not None and run.returncode == 0 and run.stdout == expected,
+          "C globals avoid system declarations and preserve shadowing",
+          f"interp={interp.stdout!r} compiler={comp.stderr!r} run={run}")
+
+
 def test_json_stdlib(workdir):
     print("\n[2] import \"json\" + json_valid (subi + subc)")
     code = r'''
@@ -751,6 +780,7 @@ def main():
     workdir = tempfile.mkdtemp(prefix="subpkg_ready_")
     try:
         test_exec_and_exec_argv(workdir)
+        test_c_global_names(workdir)
         test_json_stdlib(workdir)
         test_semver_fs_cli_and_platform_builtins(workdir)
         test_https_redirects_and_mini_subpkg(workdir)

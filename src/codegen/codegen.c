@@ -482,8 +482,23 @@ static ASTNode* block_first(ASTNode *node) {
     return NULL;
 }
 
+static Globals g_globals;
+
 static const char* sanitize_c_identifier(const char *name, char *buf, size_t buf_sz) {
     if (!name) return "var";
+    /* File-scope variables share the namespace of libc declarations (e.g.
+       j1 in math.h). Keep a readable suffix, but distinguish even names
+       that differ beyond the buffer limit. Locals shadowing a global use
+       the same spelling in their own C scope. */
+    int global = globals_index(&g_globals, name);
+    if (global >= 0) {
+        snprintf(buf, buf_sz, "sub_global_%d_%.80s", global, name);
+        return buf;
+    }
+    if (strncmp(name, "sub_global_", 11) == 0) {
+        snprintf(buf, buf_sz, "sub_global_local_%s", name);
+        return buf;
+    }
     static const char *c_kw[] = {
         "auto", "break", "case", "char", "const", "continue", "default", "do",
         "double", "else", "enum", "extern", "float", "for", "goto", "if",
@@ -2353,7 +2368,6 @@ static DataType find_return_type_recursive(ASTNode *node) {
 
 static int g_break_switch = -1;
 static int g_break_used = 0;
-static Globals g_globals;
 static const char *g_cur_fn_ret = "long long";
 
 static int join_elem_kind(ASTNode *arr) {
@@ -2601,7 +2615,9 @@ static void generate_node(StringBuilder *sb, ASTNode *node, int indent) {
         case AST_FOR_STMT:
             indent_code(sb, indent);
             {
-                const char *var = node->value ? node->value : "i";
+                char id_buf[128];
+                const char *var = node->value
+                    ? sanitize_c_identifier(node->value, id_buf, sizeof(id_buf)) : "i";
                 if (node->children && node->child_count > 0 &&
                     node->children[0]->type == AST_RANGE_EXPR) {
                     ASTNode *range = node->children[0];
@@ -2619,7 +2635,7 @@ static void generate_node(StringBuilder *sb, ASTNode *node, int indent) {
                     }
                     sb_append(sb, "; %s++) {\n", var);
                 } else if (node->condition) {
-                    const char *lvar = node->value ? node->value : "item";
+                    const char *lvar = node->value ? var : "item";
                     int seq = g_loop_seq++;
                     DataType ct = infer_expr_type(node->condition);
                     if (ct == TYPE_STRING || node->condition->data_type == TYPE_STRING) {

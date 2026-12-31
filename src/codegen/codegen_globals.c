@@ -51,16 +51,20 @@ void globals_collect(Globals *g, ASTNode *program) {
     }
 }
 
-int globals_has(const Globals *g, const char *name) {
-    if (!g || !name || g->count == 0) return 0;
+int globals_index(const Globals *g, const char *name) {
+    if (!g || !name || g->count == 0) return -1;
     unsigned h = globals_hash(name) & (GLOBALS_HASH_SIZE - 1);
     while (g->hash_first[h]) {
         int idx = (int)g->hash_first[h] - 1;
         if (g->decls[idx]->value && strcmp(g->decls[idx]->value, name) == 0)
-            return 1;
+            return idx;
         h = (h + 1) & (GLOBALS_HASH_SIZE - 1);
     }
-    return 0;
+    return -1;
+}
+
+int globals_has(const Globals *g, const char *name) {
+    return globals_index(g, name) >= 0;
 }
 
 int globals_is_decl(const Globals *g, ASTNode *node) {
