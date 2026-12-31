@@ -635,7 +635,7 @@ static void build_val_str(NirModule *m) {
     nir_label(f, L_flt);  rt_call1(f, m, NRT_F2S, V0, V0); nir_ret(f, V0);
     nir_label(f, L_str);  nir_ret(f, V0);
     nir_label(f, L_bool); rt_call1(f, m, NRT_B2S, V0, V0); nir_ret(f, V0);
-    nir_label(f, L_arr);  nir_imm(f, V1, NIR_TAG_INT); rt_call2(f, m, NRT_ARR_STR, V0, V0, V1); nir_ret(f, V0);
+    nir_label(f, L_arr);  rt_call1(f, m, NRT_ARR_STR, V0, V0); nir_ret(f, V0);
     nir_label(f, L_obj);  rt_call1(f, m, NRT_OBJ_STR, V0, V0); nir_ret(f, V0);
 }
 
@@ -1189,7 +1189,91 @@ static void check_array_capacity(NirModule *m, NirFunc *f, int cap, int scale) {
     nir_label(f, ok);
 }
 
+/* Resolve the tag for array V0 at index V1 into V2. A BSS offset works
+   even when the embedding host maps the arena above the 32-bit range. */
+static void load_array_tag(NirFunc *f) {
+    int done = nir_new_label(f);
+    nir_ld32u(f, V2, V0, NIR_ARR_TAG);
+    nir_imm(f, V3, NIR_BSS_HEAP_OFF);
+    nir_bin(f, NIR_ULT, V3, V2, V3);
+    nir_jnz(f, V3, done);
+    nir_bss(f, V3, 0);
+    nir_bin(f, NIR_ADD, V2, V2, V3);
+    nir_bin(f, NIR_ADD, V2, V2, V1);
+    nir_ld8u(f, V2, V2, 0);
+    nir_label(f, done);
+}
+
+/* Allocate a new byte table matching the current capacity. Leave the
+   previous tag/offset in V1 and the new table address in V2. */
+static void allocate_array_tags(NirFunc *f, NirModule *m) {
+    nir_ld32u(f, V2, V0, NIR_ARR_CAP);
+    rt_call1(f, m, NRT_ALLOC, V2, V2);
+    nir_ld_loc(f, V0, 0);
+    nir_ld32u(f, V1, V0, NIR_ARR_TAG);
+    nir_bss(f, V3, 0);
+    nir_bin(f, NIR_SUB, V4, V2, V3);
+    nir_st32(f, V0, NIR_ARR_TAG, V4);
+}
+
+/* Only reached for the first non-null element, a change of type, or
+   an already mixed array. Uniform arrays keep their eight-byte stride. */
+static void build_array_tag_set(NirModule *m) {
+    NirFunc *f = &m->funcs[m->rt_id[NRT_ARR_TAG_SET]];
+    int mixed = nir_new_label(f), promote = nir_new_label(f);
+    int fill = nir_new_label(f), store = nir_new_label(f);
+    nir_ld_loc(f, V0, 0);
+    nir_ld32u(f, V1, V0, NIR_ARR_TAG);
+    nir_imm(f, V2, NIR_BSS_HEAP_OFF);
+    nir_bin(f, NIR_ULT, V2, V1, V2);
+    nir_jz(f, V2, mixed);
+    nir_ld64(f, V2, V0, NIR_ARR_COUNT);
+    nir_jnz(f, V2, promote);
+    nir_ld_loc(f, V2, 2);
+    nir_st32(f, V0, NIR_ARR_TAG, V2);
+    nir_ret(f, V0);
+
+    nir_label(f, promote);
+    allocate_array_tags(f, m);
+    nir_ld64(f, V3, V0, NIR_ARR_COUNT);
+    nir_imm(f, V4, 1);
+    nir_label(f, fill);
+    nir_bin(f, NIR_SUB, V3, V3, V4);
+    nir_bin(f, NIR_ADD, V5, V2, V3);
+    nir_st8(f, V5, 0, V1);
+    nir_jnz(f, V3, fill);
+    nir_jmp(f, store);
+
+    nir_label(f, mixed);
+    nir_bss(f, V2, 0);
+    nir_bin(f, NIR_ADD, V2, V2, V1);
+    nir_label(f, store);
+    nir_ld_loc(f, V3, 1);
+    nir_bin(f, NIR_ADD, V2, V2, V3);
+    nir_ld_loc(f, V3, 2);
+    nir_st8(f, V2, 0, V3);
+    nir_ret(f, V0);
+}
+
+/* V0 is the array, V1 is the checked index. The value and its tag
+   occupy consecutive argument slots in both PUSH and SET. */
+static void store_array_element(NirFunc *f, NirModule *m, int value_slot) {
+    int done = nir_new_label(f);
+    nir_ld64(f, V2, V0, NIR_ARR_DATA);
+    nir_imm(f, V3, 3); nir_bin(f, NIR_SHL, V4, V1, V3);
+    nir_bin(f, NIR_ADD, V2, V2, V4);
+    nir_ld_loc(f, V5, value_slot);
+    nir_st64(f, V2, 0, V5);
+    nir_ld32u(f, V2, V0, NIR_ARR_TAG);
+    nir_ld_loc(f, V3, value_slot + 1);
+    nir_bin(f, NIR_EQ, V4, V2, V3);
+    nir_jnz(f, V4, done);
+    rt_call3(f, m, NRT_ARR_TAG_SET, V0, V0, V1, V3);
+    nir_label(f, done);
+}
+
 static void build_arrays(NirModule *m) {
+    build_array_tag_set(m);
     /* ARR_NEW(cap) -> Arr* */
     {
         NirFunc *f = &m->funcs[m->rt_id[NRT_ARR_NEW]];
@@ -1211,17 +1295,18 @@ static void build_arrays(NirModule *m) {
         nir_ld_loc(f, V0, s_hdr);
         nir_st64(f, V0, NIR_ARR_DATA, V1);
         nir_imm(f, V2, 0); nir_st64(f, V0, NIR_ARR_COUNT, V2);
-        nir_ld_loc(f, V2, s_cap); nir_st64(f, V0, NIR_ARR_CAP, V2);
+        nir_st32(f, V0, NIR_ARR_TAG, V2);
+        nir_ld_loc(f, V2, s_cap); nir_st32(f, V0, NIR_ARR_CAP, V2);
         nir_ret(f, V0);
     }
-    /* ARR_PUSH(arr, val) -> new_count */
+    /* ARR_PUSH(arr, val, tag) -> new_count */
     {
         NirFunc *f = &m->funcs[m->rt_id[NRT_ARR_PUSH]];
         int s_ncap = nir_new_local(f), s_ndata = nir_new_local(f);
         int L_fit = nir_new_label(f);
         nir_ld_loc(f, V0, 0);
         nir_ld64(f, V1, V0, NIR_ARR_COUNT);
-        nir_ld64(f, V2, V0, NIR_ARR_CAP);
+        nir_ld32u(f, V2, V0, NIR_ARR_CAP);
         nir_bin(f, NIR_LT, V3, V1, V2); nir_jnz(f, V3, L_fit);
         /* grow: cap = cap ? cap * 2 : 4 */
         check_array_capacity(m, f, V2, 2);
@@ -1234,7 +1319,7 @@ static void build_arrays(NirModule *m) {
            additional slots, using the same checked allocator as relocation.
            No allocating operation may intervene between the check and call. */
         int L_move = nir_new_label(f), L_publish = nir_new_label(f);
-        nir_ld64(f, V1, V0, NIR_ARR_CAP);
+        nir_ld32u(f, V1, V0, NIR_ARR_CAP);
         nir_jz(f, V1, L_move);
         nir_imm(f, V3, 3); nir_bin(f, NIR_SHL, V1, V1, V3);
         nir_ld64(f, V3, V0, NIR_ARR_DATA);
@@ -1258,16 +1343,22 @@ static void build_arrays(NirModule *m) {
         nir_ld_loc(f, V2, s_ndata); nir_st64(f, V0, NIR_ARR_DATA, V2);
         nir_label(f, L_publish);
         nir_ld_loc(f, V0, 0);
-        nir_ld_loc(f, V2, s_ncap);  nir_st64(f, V0, NIR_ARR_CAP, V2);
+        nir_ld_loc(f, V2, s_ncap);  nir_st32(f, V0, NIR_ARR_CAP, V2);
+        nir_ld32u(f, V1, V0, NIR_ARR_TAG);
+        nir_imm(f, V2, NIR_BSS_HEAP_OFF);
+        nir_bin(f, NIR_ULT, V3, V1, V2);
+        nir_jnz(f, V3, L_fit);
+        allocate_array_tags(f, m);
+        nir_bss(f, V3, 0);
+        nir_bin(f, NIR_ADD, V1, V1, V3);
+        nir_ld64(f, V3, V0, NIR_ARR_COUNT);
+        rt_call3(f, m, NRT_MEMCPY, V0, V2, V1, V3);
 
         nir_label(f, L_fit);
         nir_ld_loc(f, V0, 0);
         nir_ld64(f, V1, V0, NIR_ARR_COUNT);
-        nir_ld64(f, V2, V0, NIR_ARR_DATA);
-        nir_imm(f, V3, 3); nir_bin(f, NIR_SHL, V4, V1, V3);
-        nir_bin(f, NIR_ADD, V2, V2, V4);
-        nir_ld_loc(f, V5, 1);
-        nir_st64(f, V2, 0, V5);
+        store_array_element(f, m, 1);
+        nir_ld64(f, V1, V0, NIR_ARR_COUNT);
         nir_imm(f, V3, 1); nir_bin(f, NIR_ADD, V1, V1, V3);
         nir_st64(f, V0, NIR_ARR_COUNT, V1);
         nir_ret(f, V1);
@@ -1312,7 +1403,7 @@ static void build_arrays(NirModule *m) {
         nir_ld64(f, V0, V2, 0);
         nir_ret(f, V0);
     }
-    /* ARR_SET(arr, idx, val) -> val (negative idx counts from end) */
+    /* ARR_SET(arr, idx, val, tag) -> val (negative idx counts from end) */
     {
         NirFunc *f = &m->funcs[m->rt_id[NRT_ARR_SET]];
         int L_pos = nir_new_label(f), L_oob = nir_new_label(f), L_ok = nir_new_label(f);
@@ -1328,35 +1419,49 @@ static void build_arrays(NirModule *m) {
         nir_rodata(f, V0, nir_intern_str(m, "RuntimeError: array index out of bounds\n"));
         rt_call1(f, m, NRT_DIE, V0, V0);
         nir_label(f, L_ok);
-        nir_ld64(f, V2, V0, NIR_ARR_DATA);
-        nir_imm(f, V3, 3); nir_bin(f, NIR_SHL, V4, V1, V3);
-        nir_bin(f, NIR_ADD, V2, V2, V4);
+        store_array_element(f, m, 2);
         nir_ld_loc(f, V0, 2);
-        nir_st64(f, V2, 0, V0);
         nir_ret(f, V0);
     }
     /* ARR_SLICE(arr, lo, hi) -> new Arr* */
     {
         NirFunc *f = &m->funcs[m->rt_id[NRT_ARR_SLICE]];
         int s_res = nir_new_local(f), s_i = nir_new_local(f);
-        int L1 = nir_new_label(f), L2 = nir_new_label(f), L3 = nir_new_label(f);
+        int L3 = nir_new_label(f);
         int L_loop = nir_new_label(f), L_end = nir_new_label(f);
         nir_ld_loc(f, V0, 0); nir_ld64(f, V3, V0, NIR_ARR_COUNT);
-        nir_ld_loc(f, V1, 1); nir_imm(f, V4, 0);
-        nir_bin(f, NIR_GE, V5, V1, V4); nir_jnz(f, V5, L1); nir_imm(f, V1, 0); nir_st_loc(f, 1, V1);
-        nir_label(f, L1);
-        nir_ld_loc(f, V2, 2); nir_bin(f, NIR_LE, V5, V2, V3); nir_jnz(f, V5, L2); nir_st_loc(f, 2, V3);
-        nir_label(f, L2);
-        nir_ld_loc(f, V2, 2); nir_ld_loc(f, V1, 1); nir_bin(f, NIR_SUB, V4, V2, V1);
-        nir_imm(f, V5, 0); nir_bin(f, NIR_GE, V6, V4, V5); nir_jnz(f, V6, L3); nir_imm(f, V4, 0);
+        /* Negative bounds count from the end. Clamp each before subtracting. */
+        nir_imm(f, V4, 0);
+        for (int bound = 1; bound <= 2; bound++) {
+            int nonnegative = nir_new_label(f), ready = nir_new_label(f);
+            nir_ld_loc(f, V1, bound);
+            nir_bin(f, NIR_GE, V5, V1, V4); nir_jnz(f, V5, nonnegative);
+            nir_bin(f, NIR_ADD, V1, V1, V3);
+            nir_bin(f, NIR_GE, V5, V1, V4); nir_jnz(f, V5, ready);
+            nir_mov(f, V1, V4); nir_jmp(f, ready);
+            nir_label(f, nonnegative);
+            nir_bin(f, NIR_LE, V5, V1, V3); nir_jnz(f, V5, ready);
+            nir_mov(f, V1, V3);
+            nir_label(f, ready);
+            nir_st_loc(f, bound, V1);
+        }
+        nir_ld_loc(f, V2, 2); nir_ld_loc(f, V1, 1);
+        nir_bin(f, NIR_GE, V6, V2, V1); nir_jnz(f, V6, L3);
+        nir_mov(f, V2, V1);
         nir_label(f, L3);
+        nir_bin(f, NIR_SUB, V4, V2, V1);
         rt_call1(f, m, NRT_ARR_NEW, V0, V4); nir_st_loc(f, s_res, V0);
         nir_ld_loc(f, V1, 1); nir_st_loc(f, s_i, V1);
         nir_label(f, L_loop);
         nir_ld_loc(f, V1, s_i); nir_ld_loc(f, V2, 2);
         nir_bin(f, NIR_LT, V4, V1, V2); nir_jz(f, V4, L_end);
-        nir_ld_loc(f, V0, 0); rt_call2(f, m, NRT_ARR_GET, V3, V0, V1);
-        nir_ld_loc(f, V0, s_res); rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V3);
+        nir_ld_loc(f, V0, 0);
+        load_array_tag(f);
+        nir_ld64(f, V3, V0, NIR_ARR_DATA);
+        nir_imm(f, V4, 3); nir_bin(f, NIR_SHL, V1, V1, V4);
+        nir_bin(f, NIR_ADD, V3, V3, V1);
+        nir_ld64(f, V3, V3, 0);
+        nir_ld_loc(f, V0, s_res); rt_call3(f, m, NRT_ARR_PUSH, V0, V0, V3, V2);
         nir_ld_loc(f, V1, s_i); nir_imm(f, V5, 1); nir_bin(f, NIR_ADD, V1, V1, V5); nir_st_loc(f, s_i, V1);
         nir_jmp(f, L_loop);
         nir_label(f, L_end);
@@ -1365,26 +1470,44 @@ static void build_arrays(NirModule *m) {
     /* ARR_REMOVE(arr, idx) -> removed val */
     {
         NirFunc *f = &m->funcs[m->rt_id[NRT_ARR_REMOVE]];
-        int s_val = nir_new_local(f), s_i = nir_new_local(f);
-        int L_loop = nir_new_label(f), L_end = nir_new_label(f);
+        int s_val = nir_new_local(f);
+        int L_pos = nir_new_label(f), L_end = nir_new_label(f);
         nir_ld_loc(f, V0, 0); nir_ld_loc(f, V1, 1);
         rt_call2(f, m, NRT_ARR_GET, V2, V0, V1); nir_st_loc(f, s_val, V2);
-        nir_st_loc(f, s_i, V1);
-        nir_label(f, L_loop);
+        /* GET validated the original index. Recover it from its argument
+           slot, then normalize once before shifting the remaining slots. */
         nir_ld_loc(f, V0, 0); nir_ld64(f, V2, V0, NIR_ARR_COUNT);
-        nir_imm(f, V3, 1); nir_bin(f, NIR_SUB, V2, V2, V3);
-        nir_ld_loc(f, V1, s_i);
-        nir_bin(f, NIR_LT, V4, V1, V2); nir_jz(f, V4, L_end);
-        nir_bin(f, NIR_ADD, V5, V1, V3);
-        rt_call2(f, m, NRT_ARR_GET, V6, V0, V5);
-        nir_ld_loc(f, V0, 0); nir_ld_loc(f, V1, s_i);
-        rt_call3(f, m, NRT_ARR_SET, V0, V0, V1, V6);
-        nir_ld_loc(f, V1, s_i); nir_imm(f, V3, 1); nir_bin(f, NIR_ADD, V1, V1, V3); nir_st_loc(f, s_i, V1);
-        nir_jmp(f, L_loop);
-        nir_label(f, L_end);
-        nir_ld_loc(f, V0, 0); nir_ld64(f, V2, V0, NIR_ARR_COUNT);
+        nir_ld_loc(f, V1, 1); nir_imm(f, V3, 0);
+        nir_bin(f, NIR_GE, V4, V1, V3); nir_jnz(f, V4, L_pos);
+        nir_bin(f, NIR_ADD, V1, V1, V2); nir_st_loc(f, 1, V1);
+        nir_label(f, L_pos);
         nir_imm(f, V3, 1); nir_bin(f, NIR_SUB, V2, V2, V3);
         nir_st64(f, V0, NIR_ARR_COUNT, V2);
+        nir_bin(f, NIR_EQ, V4, V1, V2); nir_jnz(f, V4, L_end);
+        /* NRT_MEMCPY copies forward. For both values and optional tags
+           the destination starts exactly one slot before the source. */
+        for (int tags = 0; tags <= 1; tags++) {
+            nir_ld_loc(f, V0, 0); nir_ld_loc(f, V1, 1);
+            nir_ld64(f, V2, V0, NIR_ARR_COUNT);
+            nir_bin(f, NIR_SUB, V2, V2, V1);
+            if (tags) {
+                nir_ld32u(f, V0, V0, NIR_ARR_TAG);
+                nir_imm(f, V3, NIR_BSS_HEAP_OFF);
+                nir_bin(f, NIR_ULT, V4, V0, V3); nir_jnz(f, V4, L_end);
+                nir_bss(f, V3, 0);
+                nir_bin(f, NIR_ADD, V0, V0, V3);
+            } else {
+                nir_ld64(f, V0, V0, NIR_ARR_DATA);
+                nir_imm(f, V3, 3);
+                nir_bin(f, NIR_SHL, V1, V1, V3);
+                nir_bin(f, NIR_SHL, V2, V2, V3);
+            }
+            nir_bin(f, NIR_ADD, V0, V0, V1);
+            nir_imm(f, V3, tags ? 1 : 8);
+            nir_bin(f, NIR_ADD, V1, V0, V3);
+            rt_call3(f, m, NRT_MEMCPY, V0, V0, V1, V2);
+        }
+        nir_label(f, L_end);
         nir_ld_loc(f, V0, s_val); nir_ret(f, V0);
     }
     /* ARR_CLEAR(arr) -> 0 */
@@ -1454,7 +1577,7 @@ static void format_piece(NirModule *m, NirFunc *f, int cursor) {
     nir_st_loc(f, cursor, V0);
 }
 
-/* JOIN(array, separator, tag), ARR_STR(array, tag) and OBJ_STR(object)
+/* JOIN(array, separator), ARR_STR(array) and OBJ_STR(object)
    produce a single contiguous result without rebuilding previous prefixes. */
 static void build_format(NirModule *m, NirRtId id) {
     NirFunc *f = &m->funcs[m->rt_id[id]];
@@ -1494,10 +1617,11 @@ static void build_format(NirModule *m, NirRtId id) {
 
     nir_label(f, value);
     nir_ld_loc(f, V0, 0);
-    nir_ld64(f, V0, V0, object ? NIR_OBJ_DATA : NIR_ARR_DATA);
     nir_ld_loc(f, V1, index);
-    nir_imm(f, V2, object ? NIR_OBJ_ENT_SIZE : 8);
-    nir_bin(f, NIR_MUL, V1, V1, V2);
+    if (!object) load_array_tag(f);
+    nir_ld64(f, V0, V0, object ? NIR_OBJ_DATA : NIR_ARR_DATA);
+    nir_imm(f, V3, object ? NIR_OBJ_ENT_SIZE : 8);
+    nir_bin(f, NIR_MUL, V1, V1, V3);
     nir_bin(f, NIR_ADD, V0, V0, V1);
     if (object) {
         nir_st_loc(f, entry, V0);
@@ -1510,7 +1634,7 @@ static void build_format(NirModule *m, NirRtId id) {
         nir_ld64(f, V1, V2, NIR_OBJ_ENT_TAG);
     } else {
         nir_ld64(f, V0, V0, 0);
-        nir_ld_loc(f, V1, join ? 2 : 1);
+        nir_mov(f, V1, V2);
     }
     rt_call2(f, m, NRT_VAL_STR, V1, V0, V1);
     format_piece(m, f, cursor);
@@ -1545,7 +1669,7 @@ static void build_split(NirModule *m) {
     nir_imm(f, V1, 0); nir_bin(f, NIR_LT, V2, V0, V1); nir_jnz(f, V2, L_done);
     nir_ld_loc(f, V0, s_cur); nir_imm(f, V1, 0); nir_ld_loc(f, V2, s_idx);
     rt_call3(f, m, NRT_SUBSTR, V1, V0, V1, V2);
-    nir_ld_loc(f, V0, s_arr); rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
+    nir_ld_loc(f, V0, s_arr); nir_imm(f, V2, NIR_TAG_STRING); rt_call3(f, m, NRT_ARR_PUSH, V0, V0, V1, V2);
     nir_ld_loc(f, V0, s_cur); nir_ld_loc(f, V1, s_idx); nir_ld_loc(f, V2, s_dl);
     nir_bin(f, NIR_ADD, V1, V1, V2); nir_bin(f, NIR_ADD, V0, V0, V1);
     nir_st_loc(f, s_cur, V0);
@@ -1553,7 +1677,7 @@ static void build_split(NirModule *m) {
 
     nir_label(f, L_done);
     nir_ld_loc(f, V0, s_arr); nir_ld_loc(f, V1, s_cur);
-    rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
+    nir_imm(f, V2, NIR_TAG_STRING); rt_call3(f, m, NRT_ARR_PUSH, V0, V0, V1, V2);
     nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
 
     /* Empty delim: split into 1-char strings */
@@ -1567,7 +1691,7 @@ static void build_split(NirModule *m) {
     nir_ld_loc(f, V1, 0); nir_bin(f, NIR_ADD, V1, V1, V0);
     nir_ld8u(f, V2, V1, 0);
     nir_byte_string(m, f, V1, V2);
-    nir_ld_loc(f, V0, s_arr); rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
+    nir_ld_loc(f, V0, s_arr); nir_imm(f, V2, NIR_TAG_STRING); rt_call3(f, m, NRT_ARR_PUSH, V0, V0, V1, V2);
     nir_ld_loc(f, V0, s_idx); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1); nir_st_loc(f, s_idx, V0);
     nir_jmp(f, L_cloop);
     nir_label(f, L_cend);
@@ -1731,7 +1855,7 @@ static void build_objects(NirModule *m) {
         nir_imm(f, V5, NIR_OBJ_ENT_SIZE); nir_bin(f, NIR_MUL, V5, V2, V5);
         nir_bin(f, NIR_ADD, V4, V4, V5);
         nir_ld64(f, V1, V4, NIR_OBJ_ENT_KEY);
-        nir_ld_loc(f, V0, s_arr); rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
+        nir_ld_loc(f, V0, s_arr); nir_imm(f, V2, NIR_TAG_STRING); rt_call3(f, m, NRT_ARR_PUSH, V0, V0, V1, V2);
         nir_ld_loc(f, V2, s_i); nir_imm(f, V3, 1); nir_bin(f, NIR_ADD, V2, V2, V3); nir_st_loc(f, s_i, V2);
         nir_jmp(f, L_loop);
         nir_label(f, L_end);
@@ -2031,7 +2155,7 @@ static void build_fs(NirModule *m) {
         nir_imm(f, V3, 1); nir_bin(f, NIR_ADD, V2, V2, V3);
         rt_call3(f, m, NRT_MEMCPY, V0, V0, V1, V2);
         nir_ld_loc(f, V0, s_arr); nir_ld_loc(f, V1, s_copy);
-        rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
+        nir_imm(f, V2, NIR_TAG_STRING); rt_call3(f, m, NRT_ARR_PUSH, V0, V0, V1, V2);
 
         nir_label(f, L_next);
         nir_ld_loc(f, V0, s_pos); nir_ld_loc(f, V1, s_reclen);
@@ -2072,7 +2196,7 @@ static void build_fs(NirModule *m) {
         nir_ld_loc(f, V3, s_buf); nir_bin(f, NIR_ADD, V3, V3, V0);
         nir_ld8u(f, V4, V3, 0);
         nir_ld_loc(f, V5, s_arr);
-        rt_call2(f, m, NRT_ARR_PUSH, V5, V5, V4);
+        nir_imm(f, V2, NIR_TAG_INT); rt_call3(f, m, NRT_ARR_PUSH, V5, V5, V4, V2);
         nir_ld_loc(f, V0, s_i); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1);
         nir_st_loc(f, s_i, V0);
         nir_jmp(f, L_inner);
@@ -2142,7 +2266,7 @@ static void build_fs(NirModule *m) {
         nir_label(f, L_got);
         nir_jz(f, V4, L_done);
         nir_ld_loc(f, V0, s_arr);
-        rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V4);
+        nir_imm(f, V2, NIR_TAG_STRING); rt_call3(f, m, NRT_ARR_PUSH, V0, V0, V4, V2);
         nir_ld_loc(f, V0, s_i); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1);
         nir_st_loc(f, s_i, V0);
         nir_jmp(f, L_loop);
@@ -2543,15 +2667,16 @@ void nir_emit_runtime(NirModule *m) {
         { NRT_STRTOL,      "__rt_strtol",      1 },
         { NRT_STRTOD,      "__rt_strtod",      1 },
         { NRT_ARR_NEW,     "__rt_arr_new",     1 },
-        { NRT_ARR_PUSH,    "__rt_arr_push",    2 },
+        { NRT_ARR_TAG_SET, "__rt_arr_tag_set", 3 },
+        { NRT_ARR_PUSH,    "__rt_arr_push",    3 },
         { NRT_ARR_POP,     "__rt_arr_pop",     1 },
         { NRT_ARR_GET,     "__rt_arr_get",     2 },
-        { NRT_ARR_SET,     "__rt_arr_set",     3 },
+        { NRT_ARR_SET,     "__rt_arr_set",     4 },
         { NRT_ARR_SLICE,   "__rt_arr_slice",   3 },
         { NRT_ARR_REMOVE,  "__rt_arr_remove",  2 },
         { NRT_ARR_CLEAR,   "__rt_arr_clear",   1 },
         { NRT_SPLIT,       "__rt_split",       2 },
-        { NRT_JOIN,        "__rt_join",        3 },
+        { NRT_JOIN,        "__rt_join",        2 },
         { NRT_OBJ_NEW,     "__rt_obj_new",     0 },
         { NRT_OBJ_SET,     "__rt_obj_set",     4 },
         { NRT_OBJ_GET,     "__rt_obj_get",     2 },
@@ -2577,7 +2702,7 @@ void nir_emit_runtime(NirModule *m) {
         { NRT_SHA256_FILE, "__rt_sha256_file", 1 },
         { NRT_SHA256,      "__rt_sha256",      1 },
         { NRT_VAL_STR,     "__rt_val_str",     2 },
-        { NRT_ARR_STR,     "__rt_arr_str",     2 },
+        { NRT_ARR_STR,     "__rt_arr_str",     1 },
         { NRT_OBJ_STR,     "__rt_obj_str",     1 },
         { NRT_INPUT,       "__rt_input",       0 },
         { NRT_FORMAT_APPEND, "__rt_format_append", 2 }

@@ -69,6 +69,11 @@ def main():
                     check(target, pushes, needed, 0, 'dynamic')
                     check(target, pushes, needed - 16, 70, 'dynamic')
             else:
+                # The first mixed element adds an aligned tag table. Each
+                # growth relocates both the value slots and the tag bytes.
+                for pushes, needed in ((5, 136), (9, 280)):
+                    check(target, pushes, needed, 0, 'dynamic')
+                    check(target, pushes, needed - 8, 70, 'dynamic')
                 # Join lengths exclude the NUL. Check exact fit, a missing
                 # terminator byte and cleanup of transient integer strings.
                 check(target, 7, 64, 0, 'join')

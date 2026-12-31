@@ -65,7 +65,8 @@ class Objects(unittest.TestCase):
     @unittest.skipUnless(LINUX, "x86-64 Linux host")
     def test_against_interpreter(self):
         cases = sorted((ROOT / "tests/conformance").glob("*.sb"))
-        cases += [ROOT / "tests/agent_vectors.sb", ROOT / "examples/agent_routing.sb"]
+        cases += [ROOT / "tests/agent_vectors.sb", ROOT / "examples/agent_routing.sb",
+                  ROOT / "tests/native_formatting.sb", ROOT / "tests/native_array_ops.sb"]
         binary = self.folder / "console"
         for source in cases:
             with self.subTest(program=source.name):
@@ -131,11 +132,12 @@ let inserted = db_exec(db, "INSERT INTO items VALUES (42)")
 println(inserted.rows_affected)
 let rows = db_query(db, "SELECT id FROM items")
 println(rows[0].id)
+println(rows)
 println(db_rollback(db))
 println(db_close(db))
 ''')
         self.assertEqual(subprocess.check_output([binary], input=b"", timeout=10),
-                         b"7.5\nsqlite\ntrue\ntrue\n1\n42\ntrue\ntrue\n")
+                         b"7.5\nsqlite\ntrue\ntrue\n1\n42\n[{id: 42}]\ntrue\ntrue\n")
 
     @unittest.skipUnless(LINUX, "x86-64 Linux host")
     def test_tls(self):

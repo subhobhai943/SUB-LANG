@@ -157,6 +157,8 @@ do {
 | `str(x)` / `to_string(x)` / `int(x)` / `float(x)` / `type(x)` | Conversions and runtime type name |
 | `len(x)` / `length(x)` | Length of string, array, or object |
 | `push(a, v)` / `pop(a)` / `join(a, sep)` | Array mutation & formatting (also methods) |
+| `slice(a, start, end)` / `a.slice(start, end)` | Shallow copy of the half-open range. Negative bounds count from the end. Bounds clamp to the array and a reversed range is empty. |
+| `remove(a, i)` / `a.remove(i)` | Remove and return the element at index `i`, preserving order. Negative indices count from the end. An out-of-range index raises an error. |
 | `split(s, sep)` / `trim(s)` / `contains(s, sub)` / `replace(s, a, b)` / `substring(s, i, j)` / `char_at(s, i)` / `upper(s)` / `lower(s)` | String helpers (also methods) |
 | `ord(s)` / `chr(n)` | Byte value of first character / 1-byte string from `[0, 255]` |
 | `keys(obj)` / `object_keys(obj)` / `has_key(obj, k)` | Inspect object keys |

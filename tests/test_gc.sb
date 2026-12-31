@@ -163,4 +163,20 @@ journal = null
 assert_true(gc_collect() == 2, "unreachable timeline cycle releases both containers")
 assert_true(tracked_now() == 0, "timeline collection leaves no containers")
 
+# Slicing keeps nested values alive. Removal transfers the references.
+let owned = [{label: "retained"}, "text", [11, 22]]
+let view = owned.slice(0, 3)
+let saved_record = remove(owned, 0)
+let saved_list = view.remove(-1)
+owned = null
+gc_collect()
+assert_true(saved_record.label == "retained", "removed record survives source release")
+assert_true(view[1] == "text" && saved_list[0] == 11, "slice retains values")
+saved_record.label = "changed"
+assert_true(view[0].label == "changed", "slice shares nested references")
+view = null
+saved_record = null
+saved_list = null
+assert_true(tracked_now() == 0, "sliced and removed references release exactly once")
+
 println("GC_TESTS_OK")

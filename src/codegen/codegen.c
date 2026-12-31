@@ -592,6 +592,29 @@ static void gen_elem_out_open(StringBuilder *sb, DataType elem) {
     else                          sb_append(sb, "(");
 }
 
+/* The receiver and bounds may have side effects. Evaluate them in SUB
+   order, for both a.slice(lo, hi) and slice(a, lo, hi). */
+static void gen_array_slice_or_remove(StringBuilder *sb, ASTNode *array,
+                                      ASTNode *first, ASTNode *end) {
+    int seq = g_loop_seq++;
+    begin_value_block(sb);
+    sb_append(sb, "SubArray *_src%d = (SubArray*)(", seq);
+    generate_expression(sb, array);
+    sb_append(sb, "); long long _lo%d = (long long)(", seq);
+    generate_expression(sb, first);
+    if (end) {
+        sb_append(sb, "); long long _hi%d = (long long)(", seq);
+        generate_expression(sb, end);
+        sb_append(sb, "); %ssub_array_slice(_src%d, _lo%d, _hi%d)",
+                  value_return(sb), seq, seq, seq);
+    } else {
+        sb_append(sb, "); %s", value_return(sb));
+        gen_elem_out_open(sb, infer_elem_type(array));
+        sb_append(sb, "sub_array_remove_at(_src%d, _lo%d))", seq, seq);
+    }
+    sb_append(sb, "%s", value_end(sb));
+}
+
 /* The C type a loop variable takes when iterating an array of `elem`. */
 static const char *elem_c_type(DataType elem) {
     switch (elem) {
@@ -1312,6 +1335,10 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     sb_append(sb, "sub_array_pop((SubArray*)(");
                     generate_expression(sb, node->left->left);
                     sb_append(sb, ")))");
+                } else if (method && strcmp(method, "slice") == 0 && node->child_count == 2) {
+                    gen_array_slice_or_remove(sb, node->left->left, node->children[0], node->children[1]);
+                } else if (method && strcmp(method, "remove") == 0 && node->child_count == 1) {
+                    gen_array_slice_or_remove(sb, node->left->left, node->children[0], NULL);
                 } else if (method && strcmp(method, "join") == 0) {
                     sb_append(sb, "sub_array_join((SubArray*)(");
                     generate_expression(sb, node->left->left);
@@ -1661,6 +1688,10 @@ static void generate_expression(StringBuilder *sb, ASTNode *node) {
                     if (node->child_count > 0) generate_expression(sb, node->children[0]);
                     else sb_append(sb, "NULL");
                     sb_append(sb, ")))");
+                } else if (strcmp(fn, "slice") == 0 && node->child_count == 3) {
+                    gen_array_slice_or_remove(sb, node->children[0], node->children[1], node->children[2]);
+                } else if (strcmp(fn, "remove") == 0 && node->child_count == 2) {
+                    gen_array_slice_or_remove(sb, node->children[0], node->children[1], NULL);
                 } else if (strcmp(fn, "join") == 0) {
                     sb_append(sb, "sub_array_join((SubArray*)(");
                     if (node->child_count > 0) generate_expression(sb, node->children[0]);
@@ -3345,20 +3376,27 @@ static char* generate_shared_code(ASTNode *ast, bool cpp) {
     sb_append(sb, "static char* sub_array_str(SubArray *a);\n");
     sb_append(sb, "static char* sub_obj_str(SubObject *o);\n\n");
 
-    sb_append(sb, "static inline SubArray* sub_array_create(void) {\n");
+    sb_append(sb, "static inline void sub_array_reserve(SubArray *a, long long capacity) {\n");
+    sb_append(sb, "    if (capacity <= a->capacity) return;\n");
+    sb_append(sb, "    if ((uint64_t)capacity > SIZE_MAX / sizeof(*a->items)) sub_die(\"out of memory\");\n");
+    sb_append(sb, "    long long *items = (long long*)realloc(a->items, (size_t)capacity * sizeof(*items));\n");
+    sb_append(sb, "    if (!items) sub_die(\"out of memory\");\n");
+    sb_append(sb, "    a->items = items;\n");
+    sb_append(sb, "    int *kinds = (int*)realloc(a->kinds, (size_t)capacity * sizeof(*kinds));\n");
+    sb_append(sb, "    if (!kinds) sub_die(\"out of memory\");\n");
+    sb_append(sb, "    a->kinds = kinds; a->capacity = capacity;\n}\n");
+    sb_append(sb, "static inline SubArray* sub_array_create_sized(long long n) {\n");
     sb_append(sb, "    SubArray *a = (SubArray*)malloc(sizeof(SubArray));\n");
     sb_append(sb, "    if (!a) sub_die(\"out of memory\");\n");
-    sb_append(sb, "    a->count = 0; a->capacity = 8; a->kind = GEN_VK_INT;\n");
-    sb_append(sb, "    a->items = (long long*)calloc((size_t)a->capacity, sizeof(long long));\n");
-    sb_append(sb, "    a->kinds = (int*)calloc((size_t)a->capacity, sizeof(int));\n");
+    sb_append(sb, "    a->count = 0; a->capacity = 0; a->kind = GEN_VK_INT;\n");
+    sb_append(sb, "    a->items = NULL; a->kinds = NULL;\n");
+    sb_append(sb, "    sub_array_reserve(a, n < 8 ? 8 : n);\n");
     sb_append(sb, "    return a;\n}\n");
+    sb_append(sb, "static inline SubArray* sub_array_create(void) { return sub_array_create_sized(8); }\n");
     sb_append(sb, "static inline void sub_array_push_k(SubArray *a, int vk, long long val) {\n");
     sb_append(sb, "    if (!a) return;\n");
     sb_append(sb, "    if (a->count >= a->capacity) {\n");
-    sb_append(sb, "        long long ncap = a->capacity ? a->capacity * 2 : 8;\n");
-    sb_append(sb, "        a->items = (long long*)realloc(a->items, sizeof(long long) * (size_t)ncap);\n");
-    sb_append(sb, "        a->kinds = (int*)realloc(a->kinds, sizeof(int) * (size_t)ncap);\n");
-    sb_append(sb, "        a->capacity = ncap;\n    }\n");
+    sb_append(sb, "        sub_array_reserve(a, a->capacity ? a->capacity * 2 : 8);\n    }\n");
     sb_append(sb, "    if (a->count > 0 && a->kind != GEN_VK_DYNAMIC && vk != a->kind) a->kind = GEN_VK_DYNAMIC;\n");
     sb_append(sb, "    else if (a->count == 0 && vk != GEN_VK_INT && a->kind == GEN_VK_INT) a->kind = vk;\n");
     sb_append(sb, "    a->kinds[a->count] = vk;\n");
@@ -3366,12 +3404,8 @@ static char* generate_shared_code(ASTNode *ast, bool cpp) {
     sb_append(sb, "static inline void sub_array_push(SubArray *a, long long val) {\n");
     sb_append(sb, "    sub_array_push_k(a, a ? (a->kind == GEN_VK_DYNAMIC ? GEN_VK_INT : a->kind) : GEN_VK_INT, val);\n}\n");
     sb_append(sb, "static inline SubArray* sub_array_of(int kind, long long n, ...) {\n");
-    sb_append(sb, "    SubArray *a = sub_array_create();\n");
+    sb_append(sb, "    SubArray *a = sub_array_create_sized(n);\n");
     sb_append(sb, "    a->kind = kind;\n");
-    sb_append(sb, "    if (n > a->capacity) {\n");
-    sb_append(sb, "        a->capacity = n < 8 ? 8 : n * 2;\n");
-    sb_append(sb, "        a->items = (long long*)realloc(a->items, sizeof(long long) * (size_t)a->capacity);\n");
-    sb_append(sb, "        a->kinds = (int*)realloc(a->kinds, sizeof(int) * (size_t)a->capacity);\n    }\n");
     sb_append(sb, "    va_list args; va_start(args, n);\n");
     sb_append(sb, "    int ik = (kind == GEN_VK_DYNAMIC) ? GEN_VK_INT : kind;\n");
     sb_append(sb, "    for (long long i = 0; i < n; i++) {\n");
@@ -3379,12 +3413,8 @@ static char* generate_shared_code(ASTNode *ast, bool cpp) {
     sb_append(sb, "        a->items[a->count++] = va_arg(args, long long);\n    }\n");
     sb_append(sb, "    va_end(args); return a;\n}\n");
     sb_append(sb, "static inline SubArray* sub_array_of_mixed(long long n, ...) {\n");
-    sb_append(sb, "    SubArray *a = sub_array_create();\n");
+    sb_append(sb, "    SubArray *a = sub_array_create_sized(n);\n");
     sb_append(sb, "    a->kind = GEN_VK_DYNAMIC;\n");
-    sb_append(sb, "    if (n > a->capacity) {\n");
-    sb_append(sb, "        a->capacity = n < 8 ? 8 : n * 2;\n");
-    sb_append(sb, "        a->items = (long long*)realloc(a->items, sizeof(long long) * (size_t)a->capacity);\n");
-    sb_append(sb, "        a->kinds = (int*)realloc(a->kinds, sizeof(int) * (size_t)a->capacity);\n    }\n");
     sb_append(sb, "    va_list args; va_start(args, n);\n");
     sb_append(sb, "    for (long long i = 0; i < n; i++) {\n");
     sb_append(sb, "        a->kinds[a->count] = va_arg(args, int);\n");
@@ -3403,6 +3433,24 @@ static char* generate_shared_code(ASTNode *ast, bool cpp) {
     sb_append(sb, "    return idx;\n}\n");
     sb_append(sb, "static inline long long sub_array_get(SubArray *a, long long idx) {\n");
     sb_append(sb, "    return a->items[sub_array_idx(a, idx)];\n}\n");
+    sb_append(sb, "static inline long long sub_array_remove_at(SubArray *a, long long idx) {\n");
+    sb_append(sb, "    long long i = sub_array_idx(a, idx), value = a->items[i];\n");
+    sb_append(sb, "    size_t tail = (size_t)(--a->count - i);\n");
+    sb_append(sb, "    memmove(a->items + i, a->items + i + 1, tail * sizeof(*a->items));\n");
+    sb_append(sb, "    memmove(a->kinds + i, a->kinds + i + 1, tail * sizeof(*a->kinds));\n");
+    sb_append(sb, "    return value;\n}\n");
+    sb_append(sb, "static inline long long sub_slice_bound(long long i, long long n) {\n");
+    sb_append(sb, "    if (i < 0) i += n;\n");
+    sb_append(sb, "    return i < 0 ? 0 : i > n ? n : i;\n}\n");
+    sb_append(sb, "static inline SubArray* sub_array_slice(SubArray *a, long long lo, long long hi) {\n");
+    sb_append(sb, "    if (!a) sub_die(\"slice expects an array\");\n");
+    sb_append(sb, "    lo = sub_slice_bound(lo, a->count); hi = sub_slice_bound(hi, a->count);\n");
+    sb_append(sb, "    long long n = hi > lo ? hi - lo : 0;\n");
+    sb_append(sb, "    SubArray *out = sub_array_create_sized(n);\n");
+    sb_append(sb, "    out->count = n; out->kind = a->kind;\n");
+    sb_append(sb, "    memcpy(out->items, a->items + lo, (size_t)n * sizeof(*out->items));\n");
+    sb_append(sb, "    memcpy(out->kinds, a->kinds + lo, (size_t)n * sizeof(*out->kinds));\n");
+    sb_append(sb, "    return out;\n}\n");
     sb_append(sb, "static inline void sub_array_set_k(SubArray *a, long long idx, int vk, long long val) {\n");
     sb_append(sb, "    long long i = sub_array_idx(a, idx);\n");
     sb_append(sb, "    if (a->kind != GEN_VK_DYNAMIC && vk != a->kind) a->kind = GEN_VK_DYNAMIC;\n");

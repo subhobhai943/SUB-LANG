@@ -27,10 +27,13 @@
 #define NIR_BSS_GLOBALS   4096u   /* up to 7680 8-byte global slots */
 #define NIR_BSS_HEAP_OFF  65536u  /* start of 63+ MB bump heap */
 
-/* Runtime container field offsets (uniform 64-bit slots across all arches) */
+/* Arrays use 64-bit value slots. A capacity in the fixed arena fits easily
+   in 32 bits. The other word holds a common element tag or, for mixed
+   arrays, a BSS-relative offset to one byte per slot. */
 #define NIR_ARR_DATA      0
 #define NIR_ARR_COUNT     8
 #define NIR_ARR_CAP       16
+#define NIR_ARR_TAG       20
 #define NIR_ARR_HDR_SIZE  24
 
 #define NIR_OBJ_DATA      0
@@ -42,7 +45,7 @@
 #define NIR_OBJ_ENT_TAG   16
 #define NIR_OBJ_ENT_SIZE  24
 
-/* Value tags stored in object entries & runtime type checks */
+/* Value tags stored in objects and arrays and used by runtime type checks */
 #define NIR_TAG_NULL      0
 #define NIR_TAG_INT       1
 #define NIR_TAG_FLOAT     2
@@ -216,6 +219,7 @@ typedef enum {
     NRT_STRTOL,
     NRT_STRTOD,
     NRT_ARR_NEW,
+    NRT_ARR_TAG_SET,
     NRT_ARR_PUSH,
     NRT_ARR_POP,
     NRT_ARR_GET,

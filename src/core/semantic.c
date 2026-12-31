@@ -121,7 +121,7 @@ static const char* find_similar_symbol(LocalSymbolTable *table, const char *name
         "int", "float", "bool", "len", "length", "type", "range",
         "abs", "sqrt", "pow", "min", "max", "floor", "ceil", "round",
         "sin", "cos", "tan", "log", "exp",
-        "push", "append", "pop", "keys", "values", "contains",
+        "push", "append", "pop", "slice", "remove", "keys", "values", "contains",
         "split", "join", "trim", "upper", "lower", "replace",
         "substring", "char_at", "ord", "chr", "starts_with", "ends_with", "index_of",
         "read_file", "write_file", "file_exists", "mkdir", "list_dir",
@@ -745,7 +745,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                 if (fn_name && (strcmp(fn_name, "file_exists") == 0 ||
                                 strcmp(fn_name, "is_dir") == 0 ||
                                 strcmp(fn_name, "mkdir") == 0 ||
-                                strcmp(fn_name, "remove") == 0 ||
+                                (strcmp(fn_name, "remove") == 0 && node->child_count == 1) ||
                                 strcmp(fn_name, "rename") == 0 ||
                                 strcmp(fn_name, "chmod") == 0 ||
                                 strcmp(fn_name, "has_key") == 0 ||
@@ -1002,7 +1002,7 @@ static DataType check_expression_type(ASTNode *node, LocalSymbolTable *table) {
                     node->data_type = TYPE_VOID;
                     return TYPE_VOID;
                 }
-                if (fn_name && strcmp(fn_name, "pop") == 0) {
+                if (fn_name && (strcmp(fn_name, "pop") == 0 || strcmp(fn_name, "remove") == 0)) {
                     for (int i = 0; i < node->child_count; i++)
                         check_expression_type(node->children[i], table);
                     node->data_type = TYPE_AUTO;

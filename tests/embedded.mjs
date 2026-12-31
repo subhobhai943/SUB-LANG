@@ -42,7 +42,8 @@ try {
   assert.notEqual(rejected.status, 0);
   assert.match(rejected.stderr, /OS service/);
 
-  const programs = ['tests/agent_vectors.sb', 'examples/agent_routing.sb'];
+  const programs = ['tests/agent_vectors.sb', 'examples/agent_routing.sb',
+                    'tests/native_formatting.sb', 'tests/native_array_ops.sb'];
   for (const file of readdirSync('tests/conformance').sort())
     if (file.endsWith('.sb')) programs.push(join('tests/conformance', file));
   for (const path of programs) {

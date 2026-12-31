@@ -7,7 +7,7 @@
 #include <stdio.h>
 
 /* A live array at the arena boundary. A second allocation forces relocation. */
-static void probe_growth(NirModule *m, NirFunc *f, int gap, int count) {
+static void probe_growth(NirModule *m, NirFunc *f, int gap, int mixed, int count) {
     int array = nir_new_local(f), fail = nir_new_label(f);
     nir_imm(f, V0, 4);
     nir_arg(f, 0, V0);
@@ -25,7 +25,9 @@ static void probe_growth(NirModule *m, NirFunc *f, int gap, int count) {
         nir_imm(f, V1, 10 + i);
         nir_arg(f, 0, V0);
         nir_arg(f, 1, V1);
-        nir_call(f, V0, m->rt_id[NRT_ARR_PUSH], 2);
+        nir_imm(f, V2, mixed && i % 2 ? NIR_TAG_BOOL : NIR_TAG_INT);
+        nir_arg(f, 2, V2);
+        nir_call(f, V0, m->rt_id[NRT_ARR_PUSH], 3);
     }
     /* Success cases exactly fill the arena. Check the original header,
        all elements and any intervening allocation. */
@@ -42,7 +44,20 @@ static void probe_growth(NirModule *m, NirFunc *f, int gap, int count) {
     nir_ld64(f, V1, V0, NIR_ARR_COUNT);
     nir_imm(f, V2, count);
     nir_bin(f, NIR_NE, V3, V1, V2); nir_jnz(f, V3, fail);
-    nir_ld64(f, V1, V0, NIR_ARR_CAP);
+    nir_ld32u(f, V1, V0, NIR_ARR_TAG);
+    if (mixed) {
+        nir_bss(f, V2, 0);
+        nir_bin(f, NIR_ADD, V1, V1, V2);
+        for (int i = 0; i < count; i++) {
+            nir_ld8u(f, V2, V1, i);
+            nir_imm(f, V3, i % 2 ? NIR_TAG_BOOL : NIR_TAG_INT);
+            nir_bin(f, NIR_NE, V4, V2, V3); nir_jnz(f, V4, fail);
+        }
+    } else {
+        nir_imm(f, V2, NIR_TAG_INT);
+        nir_bin(f, NIR_NE, V3, V1, V2); nir_jnz(f, V3, fail);
+    }
+    nir_ld32u(f, V1, V0, NIR_ARR_CAP);
     nir_imm(f, V2, count == 5 ? 8 : 16);
     nir_bin(f, NIR_NE, V3, V1, V2); nir_jnz(f, V3, fail);
     nir_ld64(f, V0, V0, NIR_ARR_DATA);
@@ -74,15 +89,15 @@ static void probe_join(NirModule *m, NirFunc *f, int length) {
         else nir_rodata(f, V1, nir_intern_str(m, i ? "def" : "abc"));
         nir_arg(f, 0, V0);
         nir_arg(f, 1, V1);
-        nir_call(f, V0, m->rt_id[NRT_ARR_PUSH], 2);
+        nir_imm(f, V2, numbers ? NIR_TAG_INT : NIR_TAG_STRING);
+        nir_arg(f, 2, V2);
+        nir_call(f, V0, m->rt_id[NRT_ARR_PUSH], 3);
     }
     nir_ld_loc(f, V0, array);
     nir_rodata(f, V1, nir_intern_str(m, length == 8 ? "--" : "-"));
-    nir_imm(f, V2, numbers ? NIR_TAG_INT : NIR_TAG_STRING);
     nir_arg(f, 0, V0);
     nir_arg(f, 1, V1);
-    nir_arg(f, 2, V2);
-    nir_call(f, V0, m->rt_id[NRT_JOIN], 3);
+    nir_call(f, V0, m->rt_id[NRT_JOIN], 2);
     nir_rodata(f, V1, nir_intern_str(m, numbers ? "1-2" : "abc-def"));
     nir_arg(f, 0, V0);
     nir_arg(f, 1, V1);
@@ -227,9 +242,10 @@ int main(int argc, char **argv) {
     if (argc == 6 && !strcmp(argv[5], "join")) {
         if (size != 3 && size != 7 && size != 8) return 2;
         probe_join(&m, f, (int)size);
-    } else if (argc == 6 && (!strcmp(argv[5], "array") || !strcmp(argv[5], "gap"))) {
+    } else if (argc == 6 && (!strcmp(argv[5], "array") || !strcmp(argv[5], "gap") ||
+                             !strcmp(argv[5], "dynamic"))) {
         if (size != 5 && size != 9) return 2;
-        probe_growth(&m, f, !strcmp(argv[5], "gap"), (int)size);
+        probe_growth(&m, f, !strcmp(argv[5], "gap"), !strcmp(argv[5], "dynamic"), (int)size);
     } else {
         nir_imm(f, V0, (int64_t)size);
         nir_arg(f, 0, V0);

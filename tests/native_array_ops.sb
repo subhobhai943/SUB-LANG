@@ -1,0 +1,29 @@
+# Both forms use an exclusive end and count negative bounds from the end.
+let letters = ["a", "b", "c", "d", "e"]
+let kept = slice(letters, 1, -1)
+println(kept)
+println(letters.slice(-3, 99))
+println(slice(letters, -99, 2))
+println(letters.slice(3, 1))
+println(slice(letters, 77, 99))
+let removed = remove(letters, -2)
+println(removed)
+println(letters)
+println(letters.remove(0))
+println(letters.remove(-1))
+println(letters)
+println(kept)
+
+# The new array has its own slots and retains the nested references.
+let raw = [1, "two", true, 3.5, "five", null, [6]]
+let middle = raw.slice(1, -1)
+println(middle)
+remove(raw, 1)
+raw.remove(-2)
+println(raw)
+println(middle)
+let first = [1, 2, 3]
+let grid = [first, [7, 8, 9]]
+let copy = slice(grid, 0, 1)
+first[1] = 99
+println(copy)

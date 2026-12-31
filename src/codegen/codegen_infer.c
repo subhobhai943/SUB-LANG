@@ -251,6 +251,7 @@ static int builtin_return_type(const char *name, DataType *out) {
         {"json_valid", TYPE_BOOL},
 
         {"array",     TYPE_ARRAY},  {"split",     TYPE_ARRAY},
+        {"slice",     TYPE_ARRAY},
         {"range",     TYPE_ARRAY},  {"keys",      TYPE_ARRAY},
         {"object_keys", TYPE_ARRAY}, {"args",     TYPE_ARRAY},
         {"list_dir",  TYPE_ARRAY},  {"read_bytes", TYPE_ARRAY},
@@ -821,7 +822,8 @@ DataType infer_expr_type(ASTNode *expr) {
                 if (type_is_unresolved(result)) result = TYPE_INT;
                 break;
             }
-            if (expr->value && strcmp(expr->value, "pop") == 0 &&
+            if (expr->value && (strcmp(expr->value, "pop") == 0 ||
+                                (strcmp(expr->value, "remove") == 0 && expr->child_count == 2)) &&
                 expr->child_count > 0 && expr->children && expr->children[0]) {
                 result = infer_elem_type(expr->children[0]);
                 break;
@@ -845,12 +847,17 @@ DataType infer_expr_type(ASTNode *expr) {
             if (!expr->value && expr->left && expr->left->type == AST_MEMBER_ACCESS &&
                 expr->left->value) {
                 const char *mn = expr->left->value;
+                if (strcmp(mn, "pop") == 0 || strcmp(mn, "remove") == 0) {
+                    result = infer_elem_type(expr->left->left);
+                    break;
+                }
                 if (strcmp(mn, "has_key") == 0 || strcmp(mn, "delete_key") == 0 ||
                     strcmp(mn, "keys") == 0 || strcmp(mn, "contains") == 0 ||
                     strcmp(mn, "starts_with") == 0 || strcmp(mn, "ends_with") == 0 ||
                     strcmp(mn, "trim") == 0 || strcmp(mn, "upper") == 0 ||
                     strcmp(mn, "lower") == 0 || strcmp(mn, "substring") == 0 ||
-                    strcmp(mn, "split") == 0 || strcmp(mn, "replace") == 0 ||
+                    strcmp(mn, "split") == 0 || strcmp(mn, "slice") == 0 ||
+                    strcmp(mn, "replace") == 0 ||
                     strcmp(mn, "char_at") == 0 || strcmp(mn, "join") == 0) {
                     if (builtin_return_type(mn, &bt)) {
                         result = bt;
@@ -1382,7 +1389,7 @@ static void scan_param_usage(ASTNode *node, const char *pname, DataType *acc,
              strcmp(node->value, "is_dir") == 0 ||
              strcmp(node->value, "mkdir") == 0 ||
              strcmp(node->value, "list_dir") == 0 ||
-             strcmp(node->value, "remove") == 0 ||
+             (strcmp(node->value, "remove") == 0 && node->child_count == 1) ||
              strcmp(node->value, "rename") == 0 ||
              strcmp(node->value, "chmod") == 0 ||
              strcmp(node->value, "env") == 0) &&
@@ -1412,6 +1419,8 @@ static void scan_param_usage(ASTNode *node, const char *pname, DataType *acc,
             *acc = type_merge(*acc, TYPE_INT);
 
         if ((strcmp(node->value, "push") == 0 || strcmp(node->value, "pop") == 0 ||
+             strcmp(node->value, "slice") == 0 ||
+             (strcmp(node->value, "remove") == 0 && node->child_count == 2) ||
              strcmp(node->value, "append") == 0) &&
             node->child_count > 0 && node->children[0] &&
             node->children[0]->type == AST_IDENTIFIER &&
@@ -1964,6 +1973,11 @@ static DataType infer_elem_type_impl(ASTNode *expr, int strict) {
         const char *fn = expr->value;
         if (!fn && expr->left && expr->left->type == AST_MEMBER_ACCESS)
             fn = expr->left->value;
+        if (fn && strcmp(fn, "slice") == 0) {
+            ASTNode *source = expr->value ? (expr->child_count ? expr->children[0] : NULL)
+                                          : expr->left->left;
+            return infer_elem_type_impl(source, strict);
+        }
         if (fn && (strcmp(fn, "split") == 0 || strcmp(fn, "keys") == 0 ||
                    strcmp(fn, "object_keys") == 0 || strcmp(fn, "args") == 0 ||
                    strcmp(fn, "list_dir") == 0)) return TYPE_STRING;

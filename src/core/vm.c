@@ -750,7 +750,7 @@ static int is_known_builtin(const char *name) {
         "str", "to_string", "int", "float", "len", "type",
         "abs", "min", "max", "sqrt", "floor", "ceil", "round",
         "upper", "lower", "split", "join", "substring", "contains",
-        "replace", "trim", "char_at", "push", "append", "pop",
+        "replace", "trim", "char_at", "push", "append", "pop", "slice",
         "input", "read_file", "sha256", "write_file", "append_file",
         "file_exists", "is_dir", "mkdir", "list_dir", "remove", "rename",
         "env", "args", "ord", "chr", "object_keys", "keys", "has_key",

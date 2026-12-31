@@ -140,13 +140,14 @@ def test_interpreter(sb_file, expected):
     check_suffix(out, expected, label)
 
 
-def test_native_compile(sb_file, expected):
-    label = f"subc: {os.path.basename(sb_file)}"
-    if not CC_BIN:
+def test_native_compile(sb_file, expected, *, via_c=False):
+    label = f"subc{' (via C)' if via_c else ''}: {os.path.basename(sb_file)}"
+    if via_c and not CC_BIN:
         print(f"  SKIP {label} (C compiler not found)")
         return
     out_name = os.path.join(ROOT_DIR, "_regtest_bin")
-    rc, out = run([SUBC, sb_file, "-o", out_name])
+    flags = ["--via-c"] if via_c else []
+    rc, out = run([SUBC, sb_file, *flags, "-o", out_name])
     if rc != 0:
         fail(label, f"compile exit {rc}: {out}")
         return
@@ -395,6 +396,15 @@ def main():
                  f"exit {proc.returncode}: {out}")
     except (subprocess.TimeoutExpired, OSError) as e:
         fail("subi: why runtime input", str(e))
+
+    print("\n=== Array slices and removal ===")
+    sb_file = os.path.join(SCRIPT_DIR, "native_array_ops.sb")
+    expected = ("[b, c, d]\n[c, d, e]\n[a, b]\n[]\n[]\nd\n[a, b, c, e]\na\ne\n[b, c]\n"
+                "[b, c, d]\n[two, true, 3.5, five, null]\n[1, true, 3.5, five, [6]]\n"
+                "[two, true, 3.5, five, null]\n[[1, 99, 3]]")
+    test_interpreter(sb_file, expected)
+    test_native_compile(sb_file, expected)
+    test_native_compile(sb_file, expected, via_c=True)
 
     # 64-bit integer precision. int+int used to go through a double, so
     # 2**53 + 1 rounded to 2**53 through subi while the native backend kept

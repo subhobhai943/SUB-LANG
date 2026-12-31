@@ -861,9 +861,16 @@ static void array_push(SubArray *arr, SubVal item) {
         return;
     }
     if (arr->count >= arr->capacity) {
-        int new_cap = arr->capacity ? arr->capacity * 2 : 8;
-        arr->items = realloc(arr->items, (size_t)new_cap * sizeof(SubVal));
-        arr->capacity = new_cap;
+        size_t cap = arr->capacity ? (size_t)arr->capacity * 2 : 8;
+        SubVal *items = cap <= INT_MAX && cap <= SIZE_MAX / sizeof(*items)
+                         ? realloc(arr->items, cap * sizeof(*items)) : NULL;
+        if (!items) {
+            val_free(item);
+            runtime_error("push: out of memory");
+            return;
+        }
+        arr->items = items;
+        arr->capacity = (int)cap;
     }
     arr->items[arr->count++] = item;
 }
@@ -878,6 +885,54 @@ static SubVal array_pop(SubArray *arr) {
         return NULL_VAL;
     }
     return arr->items[--arr->count];
+}
+
+static SubVal array_remove_at(SubArray *arr, long long index) {
+    if (!g_suppress_guards && arr->frozen) {
+        raise_state_error("cannot remove from frozen array");
+        return NULL_VAL;
+    }
+    if (index < 0) index += arr->count;
+    if (index < 0 || index >= arr->count) {
+        runtime_error("array index %lld out of bounds [0, %d)", index, arr->count);
+        return NULL_VAL;
+    }
+    /* Transfer the removed slot's reference to the caller. Neither the
+       shifted values nor the old final slot acquire another reference. */
+    SubVal result = arr->items[index];
+    arr->count--;
+    if (index < arr->count)
+        memmove(arr->items + index, arr->items + index + 1,
+                (size_t)(arr->count - index) * sizeof(*arr->items));
+    arr->items[arr->count] = NULL_VAL;
+    return result;
+}
+
+static int array_slice_bound(long long bound, int count) {
+    if (bound < 0) bound += count;
+    return bound < 0 ? 0 : bound > count ? count : (int)bound;
+}
+
+static SubVal array_slice(SubArray *arr, long long start, long long end) {
+    int lo = array_slice_bound(start, arr->count);
+    int hi = array_slice_bound(end, arr->count);
+    int length = hi > lo ? hi - lo : 0;
+    SubVal result = make_array_val();
+    if (!result.arr) {
+        runtime_error("slice: out of memory");
+        return NULL_VAL;
+    }
+    if (!length) return result;
+    result.arr->items = calloc((size_t)length, sizeof(*result.arr->items));
+    if (!result.arr->items) {
+        val_free(result);
+        runtime_error("slice: out of memory");
+        return NULL_VAL;
+    }
+    result.arr->capacity = length;
+    for (int i = lo; i < hi; i++)
+        result.arr->items[result.arr->count++] = val_copy(arr->items[i]);
+    return result;
 }
 
 /* ================================================================
@@ -2780,6 +2835,24 @@ static SubVal eval_array_method(SubArray *arr, const char *method,
     if (strcmp(method, "pop") == 0)
         return array_pop(arr);
 
+    if (strcmp(method, "slice") == 0 || strcmp(method, "remove") == 0) {
+        int slicing = strcmp(method, "slice") == 0;
+        if (!call_node || call_node->child_count != (slicing ? 2 : 1)) {
+            runtime_error("%s", slicing ? "slice needs a start and end" : "remove needs an index");
+            return NULL_VAL;
+        }
+        SubVal first = eval(call_node->children[0], env);
+        long long index = val_as_int(first);
+        val_free(first);
+        if (g_runtime_aborted || g_exception_thrown) return NULL_VAL;
+        if (!slicing) return array_remove_at(arr, index);
+        SubVal last = eval(call_node->children[1], env);
+        long long end = val_as_int(last);
+        val_free(last);
+        if (g_runtime_aborted || g_exception_thrown) return NULL_VAL;
+        return array_slice(arr, index, end);
+    }
+
     if (strcmp(method, "join") == 0) {
         const char *sep = "";
         SubVal v = NULL_VAL;
@@ -3160,19 +3233,24 @@ static SubVal eval_call_expr(ASTNode *node, Env *env) {
             return result;
         }
 
-        /* join: join array elements with separator (or forward to foreign .join()) */
-        if (fn && strcmp(fn, "join") == 0 && node->child_count >= 1) {
+        /* One-argument remove(path) is the filesystem operation below. */
+        if (fn && node->child_count >= 1 &&
+            (strcmp(fn, "join") == 0 || strcmp(fn, "slice") == 0 ||
+             (strcmp(fn, "remove") == 0 && node->child_count >= 2))) {
             SubVal arr = eval(node->children[0], env);
             SubVal result;
             if (arr.type == VAL_FOREIGN && arr.foreign) {
-                result = eval_foreign_method_args(arr.foreign, "join", node, 1, env);
+                result = eval_foreign_method_args(arr.foreign, fn, node, 1, env);
             } else if (arr.type == VAL_ARRAY && arr.arr) {
                 ASTNode temp = *node;
                 temp.child_count = node->child_count - 1;
                 temp.children    = node->child_count > 1 ? &node->children[1] : NULL;
-                result = eval_array_method(arr.arr, "join", &temp, env);
-            } else {
+                result = eval_array_method(arr.arr, fn, &temp, env);
+            } else if (strcmp(fn, "join") == 0) {
                 result = make_str("");
+            } else {
+                runtime_error("%s expects an array", fn);
+                result = NULL_VAL;
             }
             val_free(arr);
             return result;

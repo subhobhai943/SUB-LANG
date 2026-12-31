@@ -97,6 +97,15 @@ terminator. Only a temporary conversion may allocate above this cursor.
 After copying it down, the formatter realigns the heap and clears any
 released words. The input collection and earlier results remain live.
 
+NIR arrays keep a common element type in their 24-byte header. The
+64 MiB arena bounds the capacity, so a 32-bit capacity leaves room for
+the type. When a second type is stored, the runtime creates a byte per
+slot for the tags and keeps the table's offset relative to the arena.
+This works with relocated arenas and preserves the eight-byte stride
+used by numeric operations. Growing, slicing and removing entries keep
+the tags with the values. Nested formatting and `str` read these tags
+even when the caller has no information about the inner array.
+
 The x86-64 runtime can span multiple heap blocks on Windows. It records
 each formatted piece and its length, then copies the pieces into one
 contiguous result. It checks the descriptor count and the combined byte

@@ -26,3 +26,28 @@ let separated_text = join(chars, "<>")
 println(repeated_text == eight + eight)
 println(len(separated_text))
 println(saved_nums)
+
+# Nested and mixed values retain their types through aliases and growth.
+let grouped = {labels: ["left", "right"], flags: [true, false], values: [1.25, 2.75]}
+println(grouped)
+let grid = [["a", "b"], ["c", "d"]]
+println(grid)
+println(join(grid, " and "))
+println(str(grid))
+println(str(grouped))
+let words = []
+push(words, "hello")
+push(words, "world")
+println({words: words, pieces: split("top:bottom", ":")})
+let things = ["red", 7, true, 2.5]
+let alias = things
+push(things, null)
+push(alias, "blue")
+push(alias, [1, 2])
+push(things, {label: "value"})
+push(alias, -99)
+println(things)
+alias[1] = "green"
+things[-1] = false
+println(join(things, " / "))
+println(things)

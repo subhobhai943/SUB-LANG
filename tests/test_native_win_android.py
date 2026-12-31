@@ -495,6 +495,7 @@ def main():
         conf_files.append(os.path.join(ROOT, "tests", "agent_vectors.sb"))
         conf_files.append(os.path.join(ROOT, "tests", "native_string_iteration.sb"))
         conf_files.append(os.path.join(ROOT, "tests", "native_formatting.sb"))
+        conf_files.append(os.path.join(ROOT, "tests", "native_array_ops.sb"))
         print(f"=== Windows x86-64 PE32+ Zero-Dependency Native Compiler ({len(conf_files)} conformance suites) ===")
         no_cc_env = {"PATH": "/nonexistent"}
         for sb in conf_files:

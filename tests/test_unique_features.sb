@@ -257,6 +257,17 @@ check(len(settings.allowed) == 2, "frozen nested array unchanged")
 
 caught = ""
 try {
+    remove(settings.allowed, -1)
+} catch (e) {
+    caught = e
+}
+check(contains(caught, "frozen"), "frozen nested array rejects removal")
+let editable = slice(settings.allowed, 0, 2)
+check(editable.remove(-1) == "eu", "slice has independent slots")
+check(len(settings.allowed) == 2, "removing from slice leaves frozen original intact")
+
+caught = ""
+try {
     settings.allowed[0] = "xx"
 } catch (e) {
     caught = e

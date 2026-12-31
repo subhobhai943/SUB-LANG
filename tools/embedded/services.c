@@ -81,7 +81,8 @@ static U container(Arena a, int count, int stride) {
     Byte *p = at(a, base);
     store(p, base + 24);
     store(p + 8, count);
-    store(p + 16, capacity);
+    /* The only array built by this bridge contains database row objects. */
+    store(p + 16, stride == 8 ? capacity | ((U)NIR_TAG_OBJECT << 32) : capacity);
     return base;
 }
 static int field(Arena a, U obj, int index, const char *key, U value, int tag) {

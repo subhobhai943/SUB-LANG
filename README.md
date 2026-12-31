@@ -689,7 +689,14 @@ list.push(4)
 println(list.length)           # 4
 println(list.pop())            # 4
 println(list.join(" - "))      # 1 - 2 - 3
+let first_two = list.slice(0, -1)
+println(remove(list, -2))      # 2
+println(first_two)             # [1, 2]
+println(list)                  # [1, 3]
 ```
+
+The end of a slice is exclusive. Negative indices count from the end.
+A slice has independent slots and shares any nested arrays or objects.
 
 ### Cross-Platform UI Declarations
 
@@ -724,6 +731,8 @@ ui.window(title="SUB App", width=800, height=600) {
 | `min(a, b)` / `max(a, b)` | Minimum / Maximum of two values | `max(10, 20)` |
 | `floor(x)` / `ceil(x)` / `round(x)` | Rounding operations | `floor(3.7)` -> `3` |
 | `push(arr, val)` / `pop(arr)` | Array operations | `push(arr, 10)` |
+| `slice(arr, start, end)` | Copy a range of array slots | `slice([1, 2, 3], 1, 3)` → `[2, 3]` |
+| `remove(arr, index)` | Remove and return one element | `remove(arr, -1)` |
 | `upper(s)` / `lower(s)` / `trim(s)` | Case and whitespace | `upper("hi")` |
 | `substring(s, start[, end])` | A slice; both bounds are clamped | `substring("hello", 1, 3)` -> `"el"` |
 | `char_at(s, i)` | One character; `i` may count from the end | `char_at("abc", -1)` -> `"c"` |

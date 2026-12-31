@@ -296,7 +296,8 @@ static DataType builtin_ret_type(LowerCtx *L, const char *name, ASTNode *call) {
     if (!strcmp(name, "bool") || !strcmp(name, "contains") || !strcmp(name, "starts_with") ||
         !strcmp(name, "ends_with") || !strcmp(name, "has_key") || !strcmp(name, "delete_key") ||
         !strcmp(name, "write_file") || !strcmp(name, "file_exists") || !strcmp(name, "mkdir") ||
-        !strcmp(name, "remove_file") || !strcmp(name, "remove") || !strcmp(name, "rename") ||
+        !strcmp(name, "remove_file") || (!strcmp(name, "remove") && call && call->child_count == 1) ||
+        !strcmp(name, "rename") ||
         !strcmp(name, "chmod"))
         return TYPE_BOOL;
     if (!strcmp(name, "split") || !strcmp(name, "object_keys") || !strcmp(name, "slice"))
@@ -454,6 +455,10 @@ static void emit_convert(LowerCtx *L, DataType from, DataType to) {
             call_rt1(L, NRT_F2S, V0, V0);
         } else if (from == TYPE_BOOL) {
             call_rt1(L, NRT_B2S, V0, V0);
+        } else if (from == TYPE_ARRAY) {
+            call_rt1(L, NRT_ARR_STR, V0, V0);
+        } else if (from == TYPE_OBJECT) {
+            call_rt1(L, NRT_OBJ_STR, V0, V0);
         } else if (from == TYPE_NULL) {
             nir_rodata(L->F, V0, nir_intern_str(L->M, "null"));
         }
@@ -467,6 +472,24 @@ static void gen_block(LowerCtx *L, ASTNode *n);
 static void gen_as(LowerCtx *L, ASTNode *n, DataType want) {
     DataType got = gen_expr(L, n);
     emit_convert(L, got, want);
+}
+
+/* Store the tag of the actual value, including numeric promotion. A mixed
+   array has no single static type that can describe every slot. */
+static int gen_array_value(LowerCtx *L, ASTNode *value, DataType elem) {
+    DataType got = gen_expr(L, value);
+    if (elem == TYPE_FLOAT && got == TYPE_INT) {
+        emit_convert(L, got, TYPE_FLOAT);
+        got = TYPE_FLOAT;
+    }
+    return tag_for_type(got);
+}
+
+static void gen_array_push(LowerCtx *L, int array_slot, ASTNode *value, DataType elem) {
+    int tag = gen_array_value(L, value, elem);
+    nir_ld_loc(L->F, V1, array_slot);
+    nir_imm(L->F, V2, tag);
+    call_rt3(L, NRT_ARR_PUSH, V0, V1, V0, V2);
 }
 
 static void gen_var_load(LowerCtx *L, NVar *v, uint8_t dst) {
@@ -574,9 +597,8 @@ static int try_gen_method_call(LowerCtx *L, ASTNode *n, DataType *out_t) {
     }
     if (rt == TYPE_ARRAY) {
         if ((!strcmp(m, "push") || !strcmp(m, "append")) && n->child_count >= 1) {
-            gen_as(L, n->children[0], elem_type_of(L, recv) == TYPE_FLOAT ? TYPE_FLOAT : TYPE_UNKNOWN);
-            nir_ld_loc(L->F, V1, s_recv);
-            call_rt2(L, NRT_ARR_PUSH, V0, V1, V0); *out_t = TYPE_INT; return 1;
+            gen_array_push(L, s_recv, n->children[0], elem_type_of(L, recv));
+            *out_t = TYPE_INT; return 1;
         }
         if (!strcmp(m, "pop")) {
             nir_ld_loc(L->F, V0, s_recv);
@@ -602,8 +624,7 @@ static int try_gen_method_call(LowerCtx *L, ASTNode *n, DataType *out_t) {
             if (n->child_count >= 1) gen_as(L, n->children[0], TYPE_STRING);
             else nir_rodata(L->F, V0, nir_intern_str(L->M, ""));
             nir_ld_loc(L->F, V1, s_recv);
-            nir_imm(L->F, V2, tag_for_type(elem_type_of(L, recv)));
-            call_rt3(L, NRT_JOIN, V0, V1, V0, V2); *out_t = TYPE_STRING; return 1;
+            call_rt2(L, NRT_JOIN, V0, V1, V0); *out_t = TYPE_STRING; return 1;
         }
     }
     return 0;
@@ -652,7 +673,7 @@ static void gen_vector_dot(LowerCtx *L, ASTNode *n) {
         nir_imm(f, V4, 0);
         nir_bin(f, NIR_LT, V5, count, V4);
         nir_jnz(f, V5, invalid);
-        nir_ld64(f, V4, ptr, NIR_ARR_CAP);
+        nir_ld32u(f, V4, ptr, NIR_ARR_CAP);
         nir_bin(f, NIR_GT, V5, count, V4);
         nir_jnz(f, V5, invalid);
         nir_ld64(f, ptr, ptr, NIR_ARR_DATA);
@@ -725,14 +746,7 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
             if (L->object) L->print_arg = a;
             DataType at = gen_expr(L, a);
             L->print_arg = prev;
-            if (at == TYPE_ARRAY) {
-                nir_imm(L->F, V1, tag_for_type(elem_type_of(L, a)));
-                call_rt2(L, NRT_ARR_STR, V0, V0, V1);
-            } else if (at == TYPE_OBJECT) {
-                call_rt1(L, NRT_OBJ_STR, V0, V0);
-            } else {
-                emit_convert(L, at, TYPE_STRING);
-            }
+            emit_convert(L, at, TYPE_STRING);
             call_rt1(L, one_line ? NRT_PUTS : NRT_PUTSN, V0, V0);
         }
         if (one_line) {
@@ -933,8 +947,7 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
         if (n->child_count >= 2) gen_as(L, n->children[1], TYPE_STRING);
         else nir_rodata(L->F, V0, nir_intern_str(L->M, ""));
         nir_ld_loc(L->F, V1, s_a);
-        nir_imm(L->F, V2, tag_for_type(elem_type_of(L, n->children[0])));
-        call_rt3(L, NRT_JOIN, V0, V1, V0, V2); *out_t = TYPE_STRING; return 1;
+        call_rt2(L, NRT_JOIN, V0, V1, V0); *out_t = TYPE_STRING; return 1;
     }
     if (!strcmp(name, "ord") && n->child_count >= 1) {
         gen_as(L, n->children[0], TYPE_STRING); call_rt1(L, NRT_ORD, V0, V0); *out_t = TYPE_INT; return 1;
@@ -970,8 +983,8 @@ static int try_gen_builtin(LowerCtx *L, ASTNode *n, DataType *out_t) {
     if ((!strcmp(name, "push") || !strcmp(name, "append")) && n->child_count >= 2) {
         int s_a = nir_new_local(L->F);
         gen_expr(L, n->children[0]); nir_st_loc(L->F, s_a, V0);
-        gen_as(L, n->children[1], elem_type_of(L, n->children[0]) == TYPE_FLOAT ? TYPE_FLOAT : TYPE_UNKNOWN);
-        nir_ld_loc(L->F, V1, s_a); call_rt2(L, NRT_ARR_PUSH, V0, V1, V0); *out_t = TYPE_INT; return 1;
+        gen_array_push(L, s_a, n->children[1], elem_type_of(L, n->children[0]));
+        *out_t = TYPE_INT; return 1;
     }
     if (!strcmp(name, "pop") && n->child_count >= 1) {
         gen_expr(L, n->children[0]); call_rt1(L, NRT_ARR_POP, V0, V0);
@@ -1319,12 +1332,8 @@ static DataType gen_expr(LowerCtx *L, ASTNode *n) {
         nir_imm(L->F, V0, n->child_count > 4 ? n->child_count : 4);
         call_rt1(L, NRT_ARR_NEW, V0, V0);
         nir_st_loc(L->F, s_arr, V0);
-        for (int i = 0; i < n->child_count; i++) {
-            if (elem == TYPE_FLOAT) gen_as(L, n->children[i], TYPE_FLOAT);
-            else gen_expr(L, n->children[i]);
-            nir_ld_loc(L->F, V1, s_arr);
-            call_rt2(L, NRT_ARR_PUSH, V0, V1, V0);
-        }
+        for (int i = 0; i < n->child_count; i++)
+            gen_array_push(L, s_arr, n->children[i], elem);
         nir_ld_loc(L->F, V0, s_arr);
         return TYPE_ARRAY;
     }
@@ -1664,7 +1673,7 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
         DataType elem = (shared_elem != TYPE_UNKNOWN && shared_elem != TYPE_AUTO)
                         ? shared_elem : (n->right ? elem_type_of(L, n->right) : TYPE_INT);
         /* A later float push may promote an initially integral array. The
-           untagged slots must all use the inferred representation from birth. */
+           numeric slots must all use the inferred representation from birth. */
         if (n->right && n->right->type == AST_ARRAY_LITERAL && elem == TYPE_FLOAT)
             n->right->elem_type = TYPE_FLOAT;
         if (n->right) gen_as(L, n->right, concrete(decl_t));
@@ -1712,9 +1721,11 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
                 call_rt4(L, NRT_OBJ_SET, V0, V0, V1, V2, V3);
             } else {
                 gen_as(L, n->left->right, TYPE_INT); nir_st_loc(L->F, s_idx, V0);
-                int floating = elem_type_of(L, n->left->left) == TYPE_FLOAT;
+                DataType elem = elem_type_of(L, n->left->left);
+                int floating = elem == TYPE_FLOAT;
+                int tag = floating ? NIR_TAG_FLOAT : NIR_TAG_INT;
                 if (!strcmp(op, "=")) {
-                    gen_as(L, n->right, floating ? TYPE_FLOAT : TYPE_UNKNOWN);
+                    tag = gen_array_value(L, n->right, elem);
                 } else {
                     int s_cur = nir_new_local(L->F);
                     nir_ld_loc(L->F, V0, s_base); nir_ld_loc(L->F, V1, s_idx);
@@ -1735,7 +1746,8 @@ static void gen_stmt(LowerCtx *L, ASTNode *n) {
                 }
                 nir_mov(L->F, V2, V0);
                 nir_ld_loc(L->F, V0, s_base); nir_ld_loc(L->F, V1, s_idx);
-                call_rt3(L, NRT_ARR_SET, V0, V0, V1, V2);
+                nir_imm(L->F, V3, tag);
+                call_rt4(L, NRT_ARR_SET, V0, V0, V1, V2, V3);
             }
         } else if (n->left && n->left->type == AST_MEMBER_ACCESS) {
             int s_base = nir_new_local(L->F);
