@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_native_lifetime import array_workload, chunk_workload, workload
+from test_native_lifetime import array_workload, chunk_workload, object_workload, workload
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUBC = os.path.join(ROOT, "subc")
@@ -454,6 +454,8 @@ def check_windows_heap(tmp, runner):
     source, output = workload(250_000)
     # A second reservation here would mean temporary arrays or records leaked.
     run(build(source), 0, output, "active=1 peak=1 alloc=1 free=0", SUB_TEST_FAIL_ALLOC="2")
+    source, output = object_workload()
+    run(build(source), 0, output, "active=1 peak=1 alloc=1 free=0", SUB_TEST_FAIL_ALLOC="2")
     # A 32 MiB buffer fits in the first reservation if growth occurs in place.
     source, output = array_workload()
     run(build(source), 0, output, "active=1 peak=1 alloc=1 free=0", SUB_TEST_FAIL_ALLOC="2")
@@ -492,6 +494,7 @@ def main():
         assert len(conf_files) >= 26, f"Expected >=26 conformance tests, found {len(conf_files)}"
         conf_files.append(os.path.join(ROOT, "tests", "agent_vectors.sb"))
         conf_files.append(os.path.join(ROOT, "tests", "native_string_iteration.sb"))
+        conf_files.append(os.path.join(ROOT, "tests", "native_formatting.sb"))
         print(f"=== Windows x86-64 PE32+ Zero-Dependency Native Compiler ({len(conf_files)} conformance suites) ===")
         no_cc_env = {"PATH": "/nonexistent"}
         for sb in conf_files:

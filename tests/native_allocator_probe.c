@@ -59,6 +59,51 @@ static void probe_growth(NirModule *m, NirFunc *f, int gap, int count) {
     nir_call(f, V0, m->rt_id[NRT_DIE], 1);
 }
 
+/* A 56-byte array leaves eight bytes for the string and its terminator.
+   The numeric case has one additional word for transient conversions. */
+static void probe_join(NirModule *m, NirFunc *f, int length) {
+    int array = nir_new_local(f), fail = nir_new_label(f);
+    int numbers = length == 3;
+    nir_imm(f, V0, 4);
+    nir_arg(f, 0, V0);
+    nir_call(f, V0, m->rt_id[NRT_ARR_NEW], 1);
+    nir_st_loc(f, array, V0);
+    for (int i = 0; i < 2; i++) {
+        nir_ld_loc(f, V0, array);
+        if (numbers) nir_imm(f, V1, i + 1);
+        else nir_rodata(f, V1, nir_intern_str(m, i ? "def" : "abc"));
+        nir_arg(f, 0, V0);
+        nir_arg(f, 1, V1);
+        nir_call(f, V0, m->rt_id[NRT_ARR_PUSH], 2);
+    }
+    nir_ld_loc(f, V0, array);
+    nir_rodata(f, V1, nir_intern_str(m, length == 8 ? "--" : "-"));
+    nir_imm(f, V2, numbers ? NIR_TAG_INT : NIR_TAG_STRING);
+    nir_arg(f, 0, V0);
+    nir_arg(f, 1, V1);
+    nir_arg(f, 2, V2);
+    nir_call(f, V0, m->rt_id[NRT_JOIN], 3);
+    nir_rodata(f, V1, nir_intern_str(m, numbers ? "1-2" : "abc-def"));
+    nir_arg(f, 0, V0);
+    nir_arg(f, 1, V1);
+    nir_call(f, V0, m->rt_id[NRT_STRCMP], 2);
+    nir_jnz(f, V0, fail);
+    nir_bss(f, V0, NIR_BSS_HEAP_PTR);
+    nir_ld64(f, V1, V0, 0);
+    nir_bss(f, V2, NIR_BSS_SIZE - (numbers ? 8 : 0));
+    nir_bin(f, NIR_NE, V3, V1, V2);
+    nir_jnz(f, V3, fail);
+    if (numbers) {
+        nir_ld64(f, V0, V1, 0);
+        nir_jnz(f, V0, fail);
+    }
+    nir_imm(f, V0, 0);
+    nir_ret(f, V0);
+    nir_label(f, fail);
+    nir_imm(f, V0, 1);
+    nir_ret(f, V0);
+}
+
 /* Branch over an error exit when the preceding comparison matched. */
 static void expect_equal(NCtx *c) {
     size_t ok = e_jcc(&c->text, CC_E);
@@ -138,6 +183,15 @@ int main(int argc, char **argv) {
             e_mov_r_imm64(&c.text, RDI, size);
             e_mov_r_imm64(&c.text, RSI, AK_INT);
             nc_call_rt(&c, RT_ARR_NEW);
+        } else if (argc == 6 && (!strcmp(argv[5], "format_array") ||
+                                 !strcmp(argv[5], "format_object"))) {
+            /* Both formatters must reject an oversized descriptor table
+               before loading any fields or elements. */
+            int object = !strcmp(argv[5], "format_object");
+            nc_load_bss(&c, RDI, 0x10000);
+            e_mov_r_imm64(&c.text, RAX, size);
+            e_mov_mem_r(&c.text, RDI, object ? OBJ_COUNT : ARR_COUNT, RAX);
+            nc_call_rt(&c, object ? RT_OBJ_STR : RT_ARR_STR);
         } else if (argc == 6 && !strcmp(argv[5], "doubling")) {
             /* Rejection must happen before accessing the data buffer. */
             nc_load_bss(&c, RDI, 0x10000);
@@ -170,7 +224,10 @@ int main(int argc, char **argv) {
     nir_bss(f, V1, NIR_BSS_HEAP_PTR);
     nir_bss(f, V0, NIR_BSS_SIZE - remaining);
     nir_st64(f, V1, 0, V0);
-    if (argc == 6 && (!strcmp(argv[5], "array") || !strcmp(argv[5], "gap"))) {
+    if (argc == 6 && !strcmp(argv[5], "join")) {
+        if (size != 3 && size != 7 && size != 8) return 2;
+        probe_join(&m, f, (int)size);
+    } else if (argc == 6 && (!strcmp(argv[5], "array") || !strcmp(argv[5], "gap"))) {
         if (size != 5 && size != 9) return 2;
         probe_growth(&m, f, !strcmp(argv[5], "gap"), (int)size);
     } else {

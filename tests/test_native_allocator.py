@@ -62,10 +62,18 @@ def main():
             check(target, 2**61 + 4, 128, 70, 'capacity')
             if x64:
                 check(target, 2**60 + 2, 128, 70, 'doubling')
+                check(target, 2**60, 128, 70, 'format_array')
+                check(target, 2**59, 128, 70, 'format_object')
                 # Dynamic arrays relocate both the data and the kind bytes.
                 for pushes, needed in ((5, 176), (9, 320)):
                     check(target, pushes, needed, 0, 'dynamic')
                     check(target, pushes, needed - 16, 70, 'dynamic')
+            else:
+                # Join lengths exclude the NUL. Check exact fit, a missing
+                # terminator byte and cleanup of transient integer strings.
+                check(target, 7, 64, 0, 'join')
+                check(target, 8, 64, 70, 'join')
+                check(target, 3, 72, 0, 'join')
         print(f'{count} native allocator checks passed across six CPU architectures')
 
 

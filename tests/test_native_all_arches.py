@@ -1765,6 +1765,7 @@ TEST_CASES = [
     "tests/native_print_lifetime.sb",
     "tests/native_borrow_lifetime.sb",
     "tests/native_string_iteration.sb",
+    "tests/native_formatting.sb",
     "tests/native_block_scopes.sb",
     "tests/agent_vectors.sb",
     "examples/agent_routing.sb",

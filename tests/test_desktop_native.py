@@ -109,9 +109,10 @@ class DesktopNative(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt" and _host_pe_machine(platform.machine()) == 0x8664,
                          "Windows x64 host required")
     def test_windows_temporary_heap(self):
-        from test_native_lifetime import array_workload, chunk_workload, workload
+        from test_native_lifetime import array_workload, chunk_workload, object_workload, workload
 
         for name, (program, expected) in (("local", workload(250_000)),
+                                          ("large object", object_workload()),
                                           ("array growth", array_workload(2**22)),
                                           ("multiple chunks", chunk_workload())):
             with self.subTest(name=name):

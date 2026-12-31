@@ -65,6 +65,18 @@ println(alias[{last}])
     return program, f'{last + 1}\n3\n{last}\n'.encode()
 
 
+def object_workload(count=1800):
+    """Repeated prefix copies would exceed the first 64 MiB reservation."""
+    program = f"""let fields = {{}}
+for item in range({count}) {{
+    fields["field" + str(item)] = item
+}}
+println(fields)
+"""
+    output = ', '.join(f'field{i}: {i}' for i in range(count))
+    return program, ('{' + output + '}\n').encode()
+
+
 def chunk_workload():
     """Two live temporary chunks must be released for each call to wide."""
     lines = ['fn wide(seed) {', '    let s0 = str(seed)']

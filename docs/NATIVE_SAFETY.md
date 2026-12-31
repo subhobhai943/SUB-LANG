@@ -88,6 +88,20 @@ negative offsets from the end. String iteration checks the input length
 once, and splitting on an empty separator scans the input in linear time.
 These operations count bytes. A UTF-8 code point can span several bytes.
 
+## Formatting arrays and objects
+
+Printing a collection and joining an array used to copy the accumulated
+prefix for each entry. The NIR runtime now writes each piece at the end
+of the result. It checks the arena bound for every byte, including the
+terminator. Only a temporary conversion may allocate above this cursor.
+After copying it down, the formatter realigns the heap and clears any
+released words. The input collection and earlier results remain live.
+
+The x86-64 runtime can span multiple heap blocks on Windows. It records
+each formatted piece and its length, then copies the pieces into one
+contiguous result. It checks the descriptor count and the combined byte
+length before allocating. Both approaches avoid retaining old prefixes.
+
 ## Reusing temporary storage in functions and loops
 
 The direct x86-64 and standalone NIR emitters share a

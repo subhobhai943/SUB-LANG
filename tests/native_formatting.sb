@@ -1,0 +1,28 @@
+let empty = []
+println(join(empty, "ignored"))
+println(empty)
+let pieces = ["", "alpha", "", "beta", ""]
+let saved_text = join(pieces, "::")
+let numbers = [0, -71, 809, 1234567890]
+let saved_nums = join(numbers, "-")
+println(numbers)
+println(join([true, false, true], " "))
+println([1.25, 2.5, 3.75])
+let record = {id: 42, title: "ok", scores: [1, 2, 3], nested: {status: true}}
+println(record)
+println(saved_text)
+println(saved_nums)
+println(pieces)
+println(record.title)
+
+# Repeated pieces and a multi-byte separator exercise cursor alignment.
+let repeated = "abcdefghijklmnop"
+let twice = repeated + repeated
+let four = twice + twice
+let eight = four + four
+let chars = split(eight + eight, "")
+let repeated_text = join(chars, "")
+let separated_text = join(chars, "<>")
+println(repeated_text == eight + eight)
+println(len(separated_text))
+println(saved_nums)

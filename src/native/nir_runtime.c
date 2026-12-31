@@ -1397,126 +1397,181 @@ static void build_arrays(NirModule *m) {
     }
 }
 
-/* SPLIT(s, delim) -> Arr* of strings; JOIN(arr, sep) -> string */
-static void build_split_join(NirModule *m) {
-    /* SPLIT */
-    {
-        NirFunc *f = &m->funcs[m->rt_id[NRT_SPLIT]];
-        int s_arr = nir_new_local(f), s_cur = nir_new_local(f), s_dl = nir_new_local(f), s_idx = nir_new_local(f);
-        int L_loop = nir_new_label(f), L_done = nir_new_label(f), L_chars = nir_new_label(f), L_cloop = nir_new_label(f);
-        nir_imm(f, V0, 8); rt_call1(f, m, NRT_ARR_NEW, V0, V0); nir_st_loc(f, s_arr, V0);
-        nir_ld_loc(f, V0, 1); rt_call1(f, m, NRT_STRLEN, V0, V0); nir_st_loc(f, s_dl, V0);
-        nir_jz(f, V0, L_chars);
+/* Private to the three formatters below. The cursor is the terminator of
+   the result at the top of the arena. A piece either precedes the result
+   (input strings and literals) or is the last temporary made by VAL_STR.
+   In the latter case copying forward moves it down safely, even if source
+   and destination overlap. No other live allocation can follow the cursor. */
+static void build_format_append(NirModule *m) {
+    NirFunc *f = &m->funcs[m->rt_id[NRT_FORMAT_APPEND]];
+    int copy = nir_new_label(f), finish = nir_new_label(f), oom = nir_new_label(f);
+    int clear = nir_new_label(f), done = nir_new_label(f);
+    nir_ld_loc(f, V0, 0); /* output cursor */
+    nir_ld_loc(f, V1, 1); /* string to append */
+    nir_bss(f, V2, NIR_BSS_SIZE);
+    nir_imm(f, V3, 1);
+    nir_label(f, copy);
+    /* Check the terminator too. An exact fit is valid. */
+    nir_bin(f, NIR_ULT, V4, V0, V2);
+    nir_jz(f, V4, oom);
+    nir_ld8u(f, V4, V1, 0);
+    nir_st8(f, V0, 0, V4);
+    nir_jz(f, V4, finish);
+    nir_bin(f, NIR_ADD, V0, V0, V3);
+    nir_bin(f, NIR_ADD, V1, V1, V3);
+    nir_jmp(f, copy);
 
-        nir_ld_loc(f, V0, 0); nir_st_loc(f, s_cur, V0);
-        nir_label(f, L_loop);
-        nir_ld_loc(f, V0, s_cur); nir_ld_loc(f, V1, 1);
-        rt_call2(f, m, NRT_FIND, V0, V0, V1); nir_st_loc(f, s_idx, V0);
-        nir_imm(f, V1, 0); nir_bin(f, NIR_LT, V2, V0, V1); nir_jnz(f, V2, L_done);
-        nir_ld_loc(f, V0, s_cur); nir_imm(f, V1, 0); nir_ld_loc(f, V2, s_idx);
-        rt_call3(f, m, NRT_SUBSTR, V1, V0, V1, V2);
-        nir_ld_loc(f, V0, s_arr); rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
-        nir_ld_loc(f, V0, s_cur); nir_ld_loc(f, V1, s_idx); nir_ld_loc(f, V2, s_dl);
-        nir_bin(f, NIR_ADD, V1, V1, V2); nir_bin(f, NIR_ADD, V0, V0, V1);
-        nir_st_loc(f, s_cur, V0);
-        nir_jmp(f, L_loop);
+    /* Align the first free byte after the terminator. Restore zero-filled
+       storage if a numeric or nested conversion occupied more space. */
+    nir_label(f, finish);
+    nir_bss(f, V1, NIR_BSS_HEAP_PTR);
+    nir_ld64(f, V2, V1, 0);
+    nir_imm(f, V3, 8);
+    nir_bin(f, NIR_ADD, V4, V0, V3);
+    nir_imm(f, V5, ~7LL);
+    nir_bin(f, NIR_AND, V4, V4, V5);
+    nir_st64(f, V1, 0, V4);
+    nir_imm(f, V6, 0);
+    nir_label(f, clear);
+    nir_bin(f, NIR_ULT, V5, V4, V2);
+    nir_jz(f, V5, done);
+    nir_st64(f, V4, 0, V6);
+    nir_bin(f, NIR_ADD, V4, V4, V3);
+    nir_jmp(f, clear);
+    nir_label(f, done);
+    nir_ret(f, V0);
 
-        nir_label(f, L_done);
-        nir_ld_loc(f, V0, s_arr); nir_ld_loc(f, V1, s_cur);
-        rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
-        nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
+    nir_label(f, oom);
+    nir_rodata(f, V0, nir_intern_str(m, "RuntimeError: out of memory\n"));
+    rt_call1(f, m, NRT_DIE, V0, V0);
+    nir_ret(f, V0);
+}
 
-        /* Empty delim: split into 1-char strings */
-        nir_label(f, L_chars);
-        nir_ld_loc(f, V0, 0); rt_call1(f, m, NRT_STRLEN, V0, V0); nir_st_loc(f, s_dl, V0);
-        nir_imm(f, V0, 0); nir_st_loc(f, s_idx, V0);
-        int L_cend = nir_new_label(f);
-        nir_label(f, L_cloop);
-        nir_ld_loc(f, V0, s_idx); nir_ld_loc(f, V1, s_dl);
-        nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_cend);
-        nir_ld_loc(f, V1, 0); nir_bin(f, NIR_ADD, V1, V1, V0);
-        nir_ld8u(f, V2, V1, 0);
-        nir_byte_string(m, f, V1, V2);
-        nir_ld_loc(f, V0, s_arr); rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
-        nir_ld_loc(f, V0, s_idx); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1); nir_st_loc(f, s_idx, V0);
-        nir_jmp(f, L_cloop);
-        nir_label(f, L_cend);
-        nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
+/* V1 holds the next piece. Only a call to VAL_STR may allocate between appends. */
+static void format_piece(NirModule *m, NirFunc *f, int cursor) {
+    nir_ld_loc(f, V0, cursor);
+    rt_call2(f, m, NRT_FORMAT_APPEND, V0, V0, V1);
+    nir_st_loc(f, cursor, V0);
+}
+
+/* JOIN(array, separator, tag), ARR_STR(array, tag) and OBJ_STR(object)
+   produce a single contiguous result without rebuilding previous prefixes. */
+static void build_format(NirModule *m, NirRtId id) {
+    NirFunc *f = &m->funcs[m->rt_id[id]];
+    int join = id == NRT_JOIN, object = id == NRT_OBJ_STR;
+    int start = nir_new_local(f), cursor = nir_new_local(f), count = nir_new_local(f);
+    int index = nir_new_local(f), entry = object ? nir_new_local(f) : -1;
+    int nonempty = nir_new_label(f), loop = nir_new_label(f);
+    int value = nir_new_label(f), done = nir_new_label(f);
+
+    nir_ld_loc(f, V0, 0);
+    nir_ld64(f, V1, V0, object ? NIR_OBJ_COUNT : NIR_ARR_COUNT);
+    nir_st_loc(f, count, V1);
+    nir_jnz(f, V1, nonempty);
+    nir_rodata(f, V0, nir_intern_str(m, join ? "" : object ? "{}" : "[]"));
+    nir_ret(f, V0);
+
+    nir_label(f, nonempty);
+    nir_imm(f, V0, 0);
+    nir_st_loc(f, index, V0);
+    rt_call1(f, m, NRT_ALLOC, V0, V0); /* obtain the aligned arena cursor */
+    nir_st_loc(f, start, V0);
+    nir_st_loc(f, cursor, V0);
+    if (!join) {
+        nir_rodata(f, V1, nir_intern_str(m, object ? "{" : "["));
+        format_piece(m, f, cursor);
     }
-    /* JOIN(arr, sep, elem_tag) -> string */
-    {
-        NirFunc *f = &m->funcs[m->rt_id[NRT_JOIN]];
-        int s_res = nir_new_local(f), s_i = nir_new_local(f), s_n = nir_new_local(f);
-        int L_loop = nir_new_label(f), L_nosep = nir_new_label(f), L_end = nir_new_label(f);
-        nir_rodata(f, V0, nir_intern_str(m, "")); nir_st_loc(f, s_res, V0);
-        nir_ld_loc(f, V0, 0); nir_ld64(f, V1, V0, NIR_ARR_COUNT); nir_st_loc(f, s_n, V1);
-        nir_imm(f, V0, 0); nir_st_loc(f, s_i, V0);
-        nir_label(f, L_loop);
-        nir_ld_loc(f, V0, s_i); nir_ld_loc(f, V1, s_n);
-        nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_end);
-        nir_jz(f, V0, L_nosep);
-        nir_ld_loc(f, V0, s_res); nir_ld_loc(f, V1, 1);
-        rt_call2(f, m, NRT_CONCAT, V0, V0, V1); nir_st_loc(f, s_res, V0);
-        nir_label(f, L_nosep);
-        nir_ld_loc(f, V0, 0); nir_ld_loc(f, V1, s_i);
-        rt_call2(f, m, NRT_ARR_GET, V0, V0, V1);
-        nir_ld_loc(f, V1, 2); /* elem_tag */
-        rt_call2(f, m, NRT_VAL_STR, V1, V0, V1);
-        nir_ld_loc(f, V0, s_res);
-        rt_call2(f, m, NRT_CONCAT, V0, V0, V1); nir_st_loc(f, s_res, V0);
-        nir_ld_loc(f, V0, s_i); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1); nir_st_loc(f, s_i, V0);
-        nir_jmp(f, L_loop);
-        nir_label(f, L_end);
-        nir_ld_loc(f, V0, s_res); nir_ret(f, V0);
+
+    nir_label(f, loop);
+    nir_ld_loc(f, V0, index);
+    nir_ld_loc(f, V1, count);
+    nir_bin(f, NIR_LT, V2, V0, V1);
+    nir_jz(f, V2, done);
+    nir_jz(f, V0, value);
+    if (join) nir_ld_loc(f, V1, 1);
+    else nir_rodata(f, V1, nir_intern_str(m, ", "));
+    format_piece(m, f, cursor);
+
+    nir_label(f, value);
+    nir_ld_loc(f, V0, 0);
+    nir_ld64(f, V0, V0, object ? NIR_OBJ_DATA : NIR_ARR_DATA);
+    nir_ld_loc(f, V1, index);
+    nir_imm(f, V2, object ? NIR_OBJ_ENT_SIZE : 8);
+    nir_bin(f, NIR_MUL, V1, V1, V2);
+    nir_bin(f, NIR_ADD, V0, V0, V1);
+    if (object) {
+        nir_st_loc(f, entry, V0);
+        nir_ld64(f, V1, V0, NIR_OBJ_ENT_KEY);
+        format_piece(m, f, cursor);
+        nir_rodata(f, V1, nir_intern_str(m, ": "));
+        format_piece(m, f, cursor);
+        nir_ld_loc(f, V2, entry);
+        nir_ld64(f, V0, V2, NIR_OBJ_ENT_VAL);
+        nir_ld64(f, V1, V2, NIR_OBJ_ENT_TAG);
+    } else {
+        nir_ld64(f, V0, V0, 0);
+        nir_ld_loc(f, V1, join ? 2 : 1);
     }
-    /* ARR_STR(arr, elem_tag) -> "[e0, e1, ...]" */
-    {
-        NirFunc *f = &m->funcs[m->rt_id[NRT_ARR_STR]];
-        nir_ld_loc(f, V0, 0);
-        nir_rodata(f, V1, nir_intern_str(m, ", "));
-        nir_ld_loc(f, V2, 1);
-        rt_call3(f, m, NRT_JOIN, V1, V0, V1, V2);
-        nir_rodata(f, V0, nir_intern_str(m, "["));
-        rt_call2(f, m, NRT_CONCAT, V0, V0, V1);
-        nir_rodata(f, V1, nir_intern_str(m, "]"));
-        rt_call2(f, m, NRT_CONCAT, V0, V0, V1);
-        nir_ret(f, V0);
+    rt_call2(f, m, NRT_VAL_STR, V1, V0, V1);
+    format_piece(m, f, cursor);
+    nir_ld_loc(f, V0, index);
+    nir_imm(f, V1, 1);
+    nir_bin(f, NIR_ADD, V0, V0, V1);
+    nir_st_loc(f, index, V0);
+    nir_jmp(f, loop);
+
+    nir_label(f, done);
+    if (!join) {
+        nir_rodata(f, V1, nir_intern_str(m, object ? "}" : "]"));
+        format_piece(m, f, cursor);
     }
-    /* OBJ_STR(obj) -> "{k0: v0, k1: v1, ...}" */
-    {
-        NirFunc *f = &m->funcs[m->rt_id[NRT_OBJ_STR]];
-        int s_res = nir_new_local(f), s_i = nir_new_local(f), s_n = nir_new_local(f), s_ent = nir_new_local(f);
-        int L_loop = nir_new_label(f), L_nocomma = nir_new_label(f), L_end = nir_new_label(f);
-        nir_rodata(f, V0, nir_intern_str(m, "{")); nir_st_loc(f, s_res, V0);
-        nir_ld_loc(f, V0, 0); nir_ld64(f, V1, V0, NIR_OBJ_COUNT); nir_st_loc(f, s_n, V1);
-        nir_imm(f, V0, 0); nir_st_loc(f, s_i, V0);
-        nir_label(f, L_loop);
-        nir_ld_loc(f, V0, s_i); nir_ld_loc(f, V1, s_n);
-        nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_end);
-        nir_jz(f, V0, L_nocomma);
-        nir_ld_loc(f, V0, s_res); nir_rodata(f, V1, nir_intern_str(m, ", "));
-        rt_call2(f, m, NRT_CONCAT, V0, V0, V1); nir_st_loc(f, s_res, V0);
-        nir_label(f, L_nocomma);
-        nir_ld_loc(f, V0, 0); nir_ld64(f, V1, V0, NIR_OBJ_DATA);
-        nir_ld_loc(f, V2, s_i); nir_imm(f, V3, NIR_OBJ_ENT_SIZE);
-        nir_bin(f, NIR_MUL, V2, V2, V3); nir_bin(f, NIR_ADD, V1, V1, V2);
-        nir_st_loc(f, s_ent, V1);
-        /* res += key + ": " + val_str(val, tag) */
-        nir_ld64(f, V1, V1, NIR_OBJ_ENT_KEY);
-        nir_ld_loc(f, V0, s_res); rt_call2(f, m, NRT_CONCAT, V0, V0, V1);
-        nir_rodata(f, V1, nir_intern_str(m, ": ")); rt_call2(f, m, NRT_CONCAT, V0, V0, V1);
-        nir_st_loc(f, s_res, V0);
-        nir_ld_loc(f, V2, s_ent);
-        nir_ld64(f, V0, V2, NIR_OBJ_ENT_VAL); nir_ld64(f, V1, V2, NIR_OBJ_ENT_TAG);
-        rt_call2(f, m, NRT_VAL_STR, V1, V0, V1);
-        nir_ld_loc(f, V0, s_res); rt_call2(f, m, NRT_CONCAT, V0, V0, V1);
-        nir_st_loc(f, s_res, V0);
-        nir_ld_loc(f, V0, s_i); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1); nir_st_loc(f, s_i, V0);
-        nir_jmp(f, L_loop);
-        nir_label(f, L_end);
-        nir_ld_loc(f, V0, s_res); nir_rodata(f, V1, nir_intern_str(m, "}"));
-        rt_call2(f, m, NRT_CONCAT, V0, V0, V1); nir_ret(f, V0);
-    }
+    nir_ld_loc(f, V0, start);
+    nir_ret(f, V0);
+}
+
+/* SPLIT(s, delim) -> Arr* of strings */
+static void build_split(NirModule *m) {
+    NirFunc *f = &m->funcs[m->rt_id[NRT_SPLIT]];
+    int s_arr = nir_new_local(f), s_cur = nir_new_local(f), s_dl = nir_new_local(f), s_idx = nir_new_local(f);
+    int L_loop = nir_new_label(f), L_done = nir_new_label(f), L_chars = nir_new_label(f), L_cloop = nir_new_label(f);
+    nir_imm(f, V0, 8); rt_call1(f, m, NRT_ARR_NEW, V0, V0); nir_st_loc(f, s_arr, V0);
+    nir_ld_loc(f, V0, 1); rt_call1(f, m, NRT_STRLEN, V0, V0); nir_st_loc(f, s_dl, V0);
+    nir_jz(f, V0, L_chars);
+
+    nir_ld_loc(f, V0, 0); nir_st_loc(f, s_cur, V0);
+    nir_label(f, L_loop);
+    nir_ld_loc(f, V0, s_cur); nir_ld_loc(f, V1, 1);
+    rt_call2(f, m, NRT_FIND, V0, V0, V1); nir_st_loc(f, s_idx, V0);
+    nir_imm(f, V1, 0); nir_bin(f, NIR_LT, V2, V0, V1); nir_jnz(f, V2, L_done);
+    nir_ld_loc(f, V0, s_cur); nir_imm(f, V1, 0); nir_ld_loc(f, V2, s_idx);
+    rt_call3(f, m, NRT_SUBSTR, V1, V0, V1, V2);
+    nir_ld_loc(f, V0, s_arr); rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
+    nir_ld_loc(f, V0, s_cur); nir_ld_loc(f, V1, s_idx); nir_ld_loc(f, V2, s_dl);
+    nir_bin(f, NIR_ADD, V1, V1, V2); nir_bin(f, NIR_ADD, V0, V0, V1);
+    nir_st_loc(f, s_cur, V0);
+    nir_jmp(f, L_loop);
+
+    nir_label(f, L_done);
+    nir_ld_loc(f, V0, s_arr); nir_ld_loc(f, V1, s_cur);
+    rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
+    nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
+
+    /* Empty delim: split into 1-char strings */
+    nir_label(f, L_chars);
+    nir_ld_loc(f, V0, 0); rt_call1(f, m, NRT_STRLEN, V0, V0); nir_st_loc(f, s_dl, V0);
+    nir_imm(f, V0, 0); nir_st_loc(f, s_idx, V0);
+    int L_cend = nir_new_label(f);
+    nir_label(f, L_cloop);
+    nir_ld_loc(f, V0, s_idx); nir_ld_loc(f, V1, s_dl);
+    nir_bin(f, NIR_LT, V2, V0, V1); nir_jz(f, V2, L_cend);
+    nir_ld_loc(f, V1, 0); nir_bin(f, NIR_ADD, V1, V1, V0);
+    nir_ld8u(f, V2, V1, 0);
+    nir_byte_string(m, f, V1, V2);
+    nir_ld_loc(f, V0, s_arr); rt_call2(f, m, NRT_ARR_PUSH, V0, V0, V1);
+    nir_ld_loc(f, V0, s_idx); nir_imm(f, V1, 1); nir_bin(f, NIR_ADD, V0, V0, V1); nir_st_loc(f, s_idx, V0);
+    nir_jmp(f, L_cloop);
+    nir_label(f, L_cend);
+    nir_ld_loc(f, V0, s_arr); nir_ret(f, V0);
 }
 
 /* ------------------------------------------------------------------------
@@ -2524,7 +2579,8 @@ void nir_emit_runtime(NirModule *m) {
         { NRT_VAL_STR,     "__rt_val_str",     2 },
         { NRT_ARR_STR,     "__rt_arr_str",     2 },
         { NRT_OBJ_STR,     "__rt_obj_str",     1 },
-        { NRT_INPUT,       "__rt_input",       0 }
+        { NRT_INPUT,       "__rt_input",       0 },
+        { NRT_FORMAT_APPEND, "__rt_format_append", 2 }
     };
     for (int i = 0; i < NRT_COUNT; i++)
         m->rt_id[defs[i].id] = nir_add_func(m, defs[i].name, defs[i].nparams);
@@ -2556,7 +2612,11 @@ void nir_emit_runtime(NirModule *m) {
     build_strtol(m);
     build_strtod(m);
     build_arrays(m);
-    build_split_join(m);
+    build_split(m);
+    build_format_append(m);
+    build_format(m, NRT_JOIN);
+    build_format(m, NRT_ARR_STR);
+    build_format(m, NRT_OBJ_STR);
     build_objects(m);
     build_fs(m);
     build_sha256(m);
